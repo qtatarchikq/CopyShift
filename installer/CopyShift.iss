@@ -1,10 +1,10 @@
 ﻿#define MyAppName "CopyShift"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.2.0"
+  #define MyAppVersion "2.0.0"
 #endif
 #define MyAppPublisher "qtatarchikq"
 #define MyAppExeName "CopyShift.exe"
-#define MyAppUserModelId "qtatarchikq.CopyShift.Desktop.1.0"
+#define MyAppUserModelId "qtatarchikq.CopyShift.Desktop.2.0"
 
 [Setup]
 AppId={{C8B42D1E-7A4F-4E91-9B12-6F0C5E1A94D2}

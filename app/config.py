@@ -239,6 +239,18 @@ def save_update_prefs(check_on_start: bool) -> Dict[str, Any]:
     return prefs
 
 
+def get_theme() -> str:
+    data = load_settings()
+    raw = str(data.get("theme") or "light").strip().lower()
+    return raw if raw in ("light", "dark") else "light"
+
+
+def set_theme(theme: str) -> str:
+    cleaned = "dark" if str(theme).strip().lower() == "dark" else "light"
+    update_settings({"theme": cleaned})
+    return cleaned
+
+
 for _d in (WORK_DIR, UPLOAD_DIR, _CURRENT_OUTPUT_DIR):
     _d.mkdir(parents=True, exist_ok=True)
 

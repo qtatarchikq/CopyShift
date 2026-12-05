@@ -1,16 +1,18 @@
-"""Single-Instance IPC for CopyShift (Windows Named Mutex + authenticated localhost push)."""
+"""Single-Instance IPC for CopyShift (Windows Named Mutex + authenticated localhost JSON socket)."""
 from __future__ import annotations
 
 import ctypes
+import hmac
 import json
 import os
 import secrets
+import socket
+import socketserver
 import tempfile
+import threading
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import psutil
 
@@ -55,7 +57,6 @@ class SingleInstanceGuard:
         handle = kernel32.CreateMutexW(None, False, self._mutex_name)
         last_err = ctypes.get_last_error()
         if not handle:
-            # Cannot create mutex — fall back to running standalone so the user isn't blocked
             self._is_primary = True
             return True
 
@@ -70,13 +71,14 @@ class SingleInstanceGuard:
         return True
 
     def publish(self, port: int, token: str) -> None:
-        """Atomically record the running primary instance's port and auth token."""
+        """Atomically record the running primary instance's localhost IPC port and auth token."""
         if not self._is_primary:
             return
         payload = {
             "pid": os.getpid(),
             "port": int(port),
             "token": token,
+            "protocol": "json-tcp-v2",
             "started_at": time.time(),
         }
         try:
@@ -122,9 +124,102 @@ def read_instance_state(state_file: Path = INSTANCE_STATE_FILE) -> Optional[Dict
             return None
         if not psutil.pid_exists(pid):
             return None
-        return {"pid": pid, "port": port, "token": token}
+        return {
+            "pid": pid,
+            "port": port,
+            "token": token,
+            "protocol": str(data.get("protocol") or "json-tcp-v2"),
+        }
     except Exception:
         return None
+
+
+class _LocalIPCServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(
+        self,
+        token: str,
+        on_ingest: Callable[[List[Path], bool], None],
+    ) -> None:
+        self._ipc_token = token
+        self._on_ingest = on_ingest
+        super().__init__(("127.0.0.1", 0), _LocalIPCHandler)
+
+
+class _LocalIPCHandler(socketserver.StreamRequestHandler):
+    def handle(self) -> None:
+        try:
+            raw = self.rfile.readline(262144)
+            if not raw:
+                return
+            payload = json.loads(raw.decode("utf-8"))
+            if not isinstance(payload, dict):
+                self._reply({"ok": False, "error": "invalid"})
+                return
+            srv: _LocalIPCServer = self.server  # type: ignore[assignment]
+            token = str(payload.get("token") or "")
+            if not token or not hmac.compare_digest(token, srv._ipc_token):
+                self._reply({"ok": False, "error": "forbidden"})
+                return
+            raw_paths = payload.get("paths")
+            paths: List[Path] = []
+            if isinstance(raw_paths, list):
+                for item in raw_paths[:500]:
+                    p = Path(str(item))
+                    if p.exists():
+                        paths.append(p)
+            focus = bool(payload.get("focus", True))
+            try:
+                srv._on_ingest(paths, focus)
+            except Exception:
+                pass
+            self._reply({"ok": True, "count": len(paths)})
+        except Exception:
+            try:
+                self._reply({"ok": False, "error": "bad_request"})
+            except Exception:
+                pass
+
+    def _reply(self, obj: Dict[str, Any]) -> None:
+        self.wfile.write((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"))
+        self.wfile.flush()
+
+
+class LocalIPCListener:
+    """Zero-HTTP authenticated loopback IPC listener for single-instance file handoff."""
+
+    def __init__(
+        self,
+        token: str,
+        on_ingest: Callable[[List[Path], bool], None],
+    ) -> None:
+        self._server = _LocalIPCServer(token=token, on_ingest=on_ingest)
+        self._thread: Optional[threading.Thread] = None
+
+    @property
+    def port(self) -> int:
+        return int(self._server.server_address[1])
+
+    def start(self) -> int:
+        self._thread = threading.Thread(
+            target=self._server.serve_forever,
+            kwargs={"poll_interval": 0.25},
+            name="copyshift-ipc",
+            daemon=True,
+        )
+        self._thread.start()
+        return self.port
+
+    def stop(self) -> None:
+        try:
+            self._server.shutdown()
+            self._server.server_close()
+        except Exception:
+            pass
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=1.5)
 
 
 def forward_to_running_instance(
@@ -135,37 +230,41 @@ def forward_to_running_instance(
 ) -> bool:
     """
     Forward CLI file/folder paths (and window-focus request) to the already-running
-    CopyShift instance via authenticated localhost HTTP, bypassing any Windows system proxy.
-    Retries briefly to coalesce simultaneous multi-file launches from Explorer context menu.
+    CopyShift instance via authenticated loopback JSON TCP (zero HTTP overhead).
     """
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    body_bytes = json.dumps(
-        {
-            "paths": [str(Path(p).resolve()) for p in paths],
-            "focus": bool(focus),
-        },
-        ensure_ascii=False,
-    ).encode("utf-8")
-
+    resolved_paths = [str(Path(p).resolve()) for p in paths]
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         info = read_instance_state(state_file=state_file)
         if info:
-            url = f"http://127.0.0.1:{info['port']}/api/internal/ingest"
-            req = urllib.request.Request(
-                url,
-                data=body_bytes,
-                method="POST",
-                headers={
-                    "Content-Type": "application/json",
-                    "X-CopyShift-Token": info["token"],
-                },
-            )
+            packet = (
+                json.dumps(
+                    {
+                        "token": info["token"],
+                        "paths": resolved_paths,
+                        "focus": bool(focus),
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n"
+            ).encode("utf-8")
             try:
-                with opener.open(req, timeout=1.8) as resp:
-                    if 200 <= resp.status < 300:
-                        return True
-            except (urllib.error.URLError, OSError, TimeoutError):
+                with socket.create_connection(("127.0.0.1", int(info["port"])), timeout=1.8) as sock:
+                    sock.settimeout(2.0)
+                    sock.sendall(packet)
+                    resp_raw = b""
+                    while not resp_raw.endswith(b"\n") and len(resp_raw) < 4096:
+                        chunk = sock.recv(1024)
+                        if not chunk:
+                            break
+                        resp_raw += chunk
+                    if resp_raw:
+                        resp = json.loads(resp_raw.decode("utf-8", errors="ignore"))
+                        if isinstance(resp, dict) and resp.get("ok"):
+                            return True
+            except OSError:
+                pass
+            except Exception:
                 pass
         time.sleep(0.12)
     return False

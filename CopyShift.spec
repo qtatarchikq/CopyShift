@@ -1,32 +1,19 @@
 # -*- mode: python ; coding: utf-8 -*-
 """
-Optimized PyInstaller spec for CopyShift:
-- Strips ~75 MB of unused bloat (PyMuPDF ONNX models, mupdf-devel static libs,
-  numpy/OpenBLAS, setuptools/wheel, non-Windows webview platforms)
+Optimized PyInstaller spec for CopyShift v2.0 (Pure Native PySide6 / Qt 6):
+- Zero FastAPI / Uvicorn / WebView2 / .NET CLR bloat
+- Strips unused PySide6 modules (Qml, Quick, Sql, Multimedia, Network, OpenGL, Pdf, translations)
+  and unused PyMuPDF ONNX layout models (~45 MB)
+- Keeps QtCore, QtGui, QtWidgets, QtSvg + qwindows/qoffscreen/qsvg/qjpeg/qico plugins + ONNX CPU runtime
 - Builds BOTH:
-  1) dist/CopyShift_Fast/CopyShift.exe  (instant <1s startup — zero temp unpacking!)
+  1) dist/CopyShift_Fast/CopyShift.exe  (instant startup — zero temp unpacking!)
   2) dist/CopyShift.exe                 (slim standalone single-file exe)
 """
 from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
 
-# Only keep Windows WebView2 DLLs (drop unused macOS/Linux/x86/arm64 binaries)
-def _filter_webview_datas(entries):
-    kept = []
-    for src, dst in entries:
-        low = src.lower().replace("\\", "/")
-        if any(bad in low for bad in ("/x86/", "/arm64/", "win-x86", "win-arm64", "/osx", "/linux")):
-            continue
-        kept.append((src, dst))
-    return kept
-
-
 datas = [
-    ("app/static", "app/static"),
     ("assets", "assets"),
 ]
-datas += _filter_webview_datas(collect_data_files("webview"))
-datas += collect_data_files("pythonnet")
-datas += collect_data_files("clr_loader")
 datas += collect_data_files("docx")
 datas += collect_data_files("pptx")
 datas += collect_data_files("pillow_heif")
@@ -35,47 +22,39 @@ binaries = []
 binaries += collect_dynamic_libs("pillow_heif")
 binaries += collect_dynamic_libs("pymupdf")
 binaries += collect_dynamic_libs("onnxruntime")
-binaries += collect_dynamic_libs("pythonnet")
-binaries += collect_dynamic_libs("clr_loader")
 
 hiddenimports = [
-    "uvicorn.logging",
-    "uvicorn.loops",
-    "uvicorn.loops.auto",
-    "uvicorn.loops.asyncio",
-    "uvicorn.protocols",
-    "uvicorn.protocols.http",
-    "uvicorn.protocols.http.auto",
-    "uvicorn.protocols.http.h11_impl",
-    "uvicorn.lifespan",
-    "uvicorn.lifespan.on",
-    "uvicorn.lifespan.off",
     "pythoncom",
     "pywintypes",
     "win32com",
     "win32com.client",
     "win32api",
     "win32timezone",
-    "clr",
-    "pythonnet",
-    "clr_loader",
-    "webview.platforms.edgechromium",
-    "webview.platforms.winforms",
-    "webview.platforms.mshtml",
     "pillow_heif",
     "mammoth",
     "markdown.extensions.tables",
     "markdown.extensions.fenced_code",
     "markdown.extensions.nl2br",
-    "python_multipart",
-    "multipart",
     "lxml.etree",
     "lxml._elementpath",
     "onnxruntime",
     "onnxruntime.capi.onnxruntime_pybind11_state",
+    "PySide6.QtCore",
+    "PySide6.QtGui",
+    "PySide6.QtWidgets",
+    "PySide6.QtSvg",
 ]
 
 excludes = [
+    "fastapi",
+    "starlette",
+    "uvicorn",
+    "webview",
+    "pythonnet",
+    "clr_loader",
+    "bottle",
+    "multipart",
+    "python_multipart",
     "networkx",
     "pymupdf4llm",
     "pymupdf_layout",
@@ -96,17 +75,48 @@ excludes = [
     "PyQt5",
     "PyQt6",
     "PySide2",
-    "PySide6",
     "gi",
     "gtk",
     "qtpy",
-    "webview.platforms.android",
-    "webview.platforms.cocoa",
-    "webview.platforms.gtk",
-    "webview.platforms.qt",
     "lxml.objectify",
     "lxml.isoschematron",
     "lxml.html",
+    # Unused heavy PySide6 modules
+    "PySide6.QtWebEngine",
+    "PySide6.QtWebEngineCore",
+    "PySide6.QtWebEngineWidgets",
+    "PySide6.QtQml",
+    "PySide6.QtQuick",
+    "PySide6.QtQuickWidgets",
+    "PySide6.QtQuickControls2",
+    "PySide6.Qt3DCore",
+    "PySide6.Qt3DRender",
+    "PySide6.QtMultimedia",
+    "PySide6.QtMultimediaWidgets",
+    "PySide6.QtSql",
+    "PySide6.QtNetwork",
+    "PySide6.QtOpenGL",
+    "PySide6.QtOpenGLWidgets",
+    "PySide6.QtPdf",
+    "PySide6.QtPdfWidgets",
+    "PySide6.QtCharts",
+    "PySide6.QtDataVisualization",
+    "PySide6.QtPrintSupport",
+    "PySide6.QtTest",
+    "PySide6.QtDBus",
+    "PySide6.QtBluetooth",
+    "PySide6.QtNfc",
+    "PySide6.QtPositioning",
+    "PySide6.QtSensors",
+    "PySide6.QtSerialPort",
+    "PySide6.QtTextToSpeech",
+    "PySide6.QtWebChannel",
+    "PySide6.QtWebSockets",
+    "PySide6.QtDesigner",
+    "PySide6.QtHelp",
+    "PySide6.QtXml",
+    "PySide6.QtStateMachine",
+    "PySide6.QtSpatialAudio",
 ]
 
 a = Analysis(
@@ -123,7 +133,7 @@ a = Analysis(
     optimize=1,
 )
 
-# Strip unused PyMuPDF ONNX AI models (~45 MB), C++ static dev libs (~4 MB), and non-x64 DLLs
+# Strip unused PyMuPDF ONNX models (~45 MB), C++ static libs, and unused Qt DLLs/plugins/translations
 _DROP_SUBSTRINGS = (
     "layout/resources/onnx",
     "layout\\resources\\onnx",
@@ -132,14 +142,53 @@ _DROP_SUBSTRINGS = (
     "mupdf-devel",
     ".onnx",
     "mupdfcpp64.lib",
-    "pywebview-android.jar",
-    "webbrowserinterop.x86.dll",
-    "win-x86",
-    "win-arm64",
-    "/x86/",
-    "\\x86\\",
-    "/arm64/",
-    "\\arm64\\",
+    "qt6qml",
+    "qt6quick",
+    "qt6pdf",
+    "qt6network",
+    "qt6sql",
+    "qt6opengl",
+    "qt6multimedia",
+    "qt6virtualkeyboard",
+    "qt6designer",
+    "qt6help",
+    "qt6printsupport",
+    "qt6dbus",
+    "qt6shadertools",
+    "opengl32sw.dll",
+    "d3dcompiler_47.dll",
+    "pyside6/translations",
+    "pyside6\\translations",
+    "plugins/qmltooling",
+    "plugins\\qmltooling",
+    "plugins/sqldrivers",
+    "plugins\\sqldrivers",
+    "plugins/networkinformation",
+    "plugins\\networkinformation",
+    "plugins/tls",
+    "plugins\\tls",
+    "plugins/multimedia",
+    "plugins\\multimedia",
+    "plugins/generic",
+    "plugins\\generic",
+    "plugins/platforminputcontexts",
+    "plugins\\platforminputcontexts",
+    "plugins/platforms/qminimal.dll",
+    "plugins\\platforms\\qminimal.dll",
+    "plugins/platforms/qdirect2d.dll",
+    "plugins\\platforms\\qdirect2d.dll",
+    "plugins/imageformats/qgif.dll",
+    "plugins\\imageformats\\qgif.dll",
+    "plugins/imageformats/qicns.dll",
+    "plugins\\imageformats\\qicns.dll",
+    "plugins/imageformats/qtga.dll",
+    "plugins\\imageformats\\qtga.dll",
+    "plugins/imageformats/qtiff.dll",
+    "plugins\\imageformats\\qtiff.dll",
+    "plugins/imageformats/qwbmp.dll",
+    "plugins\\imageformats\\qwbmp.dll",
+    "plugins/imageformats/qwebp.dll",
+    "plugins\\imageformats\\qwebp.dll",
 )
 
 

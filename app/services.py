@@ -1,0 +1,562 @@
+"""Native pure-Python application service layer for CopyShift v2.0 (zero HTTP / zero WebView)."""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+import psutil
+
+from app.config import (
+    ALL_INPUTS,
+    IMAGE_INPUTS,
+    OUTPUT_MATRIX,
+    PDF_INPUTS,
+    WORK_DIR,
+    get_category,
+    get_extension,
+    get_output_dir,
+)
+from app.converters.ai_bg import (
+    composite_on_background,
+    download_bg_model,
+    get_ai_bg_status,
+    is_onnx_available,
+    release_ai_session,
+    remove_background_to_rgba,
+)
+from app.converters.capabilities import detect_capabilities, is_avif_save_available
+from app.converters.id_photo import (
+    ID_PHOTO_PRESETS,
+    IdSheetLayout,
+    generate_id_photo_bundle,
+    get_id_photo_preset,
+)
+from app.converters.images import create_image_thumbnail, load_image, probe_image
+from app.converters.pdf_tools import create_pdf_thumbnail, probe_pdf, release_pdf_memory
+from app.converters.router import humanize_error, run_batch_job, sanitize_filename
+from app.history import (
+    clear_history,
+    delete_history_entry,
+    get_history_output_dir,
+    list_history,
+    record_job_history,
+)
+from app.models import (
+    ConversionOptions,
+    FileConversionResult,
+    FileOverride,
+    HistoryEntry,
+    IdPhotoGenerateRequest,
+    JobStatus,
+    OutputArtifact,
+)
+from app.updater import GitHubUpdaterService
+from app.watcher import WatchFolderService
+
+THUMBS_DIR = WORK_DIR / "thumbs"
+NOBG_DIR = WORK_DIR / "nobg_cache"
+THUMBS_DIR.mkdir(parents=True, exist_ok=True)
+NOBG_DIR.mkdir(parents=True, exist_ok=True)
+
+MAX_INGEST_FILES = 500
+
+
+@dataclass
+class QueuedFile:
+    """In-memory descriptor for a local file in the CopyShift conversion queue (zero-copy!)."""
+
+    id: str
+    path: Path
+    original_name: str
+    ext: str
+    category: str
+    size_bytes: int
+    allowed_targets: List[str]
+    width: Optional[int] = None
+    height: Optional[int] = None
+    page_count: Optional[int] = None
+    thumb_path: Optional[Path] = None
+    rotation: int = 0
+    target_override: Optional[str] = None
+    page_range: str = ""
+    nobg_cache: Dict[str, Path] = field(default_factory=dict)
+
+
+@dataclass
+class IdPhotoBundleResult:
+    job_id: str
+    title: str
+    preset_label: str
+    sheet_summary: str
+    duration_ms: int
+    output_dir: Path
+    primary: OutputArtifact
+    outputs: List[OutputArtifact]
+    zip_path: Optional[Path]
+    layout: IdSheetLayout
+    history_entry: Optional[HistoryEntry]
+
+
+def sweep_stale_temp() -> None:
+    """Remove leftover temp files from crashed previous CopyShift instances."""
+    for d in (THUMBS_DIR, NOBG_DIR):
+        if d.is_dir():
+            for child in d.iterdir():
+                try:
+                    if child.is_file():
+                        child.unlink()
+                except OSError:
+                    pass
+    tmp_root = Path(tempfile.gettempdir())
+    cur_pid = os.getpid()
+    for folder in tmp_root.glob("CopyShift_tmp_*"):
+        if not folder.is_dir():
+            continue
+        suffix = folder.name.rsplit("_", 1)[-1]
+        if suffix.isdigit():
+            pid = int(suffix)
+            if pid != cur_pid and not psutil.pid_exists(pid):
+                shutil.rmtree(folder, ignore_errors=True)
+
+
+def get_dynamic_output_matrix() -> Dict[str, List[str]]:
+    matrix = {k: list(v) for k, v in OUTPUT_MATRIX.items()}
+    if not is_avif_save_available() and "avif" in matrix["image"]:
+        matrix["image"].remove("avif")
+    return matrix
+
+
+def get_allowed_targets_dynamic(ext: str) -> List[str]:
+    cat = get_category(ext)
+    return get_dynamic_output_matrix().get(cat, [])
+
+
+def format_bytes(num_bytes: int) -> str:
+    n = float(max(0, int(num_bytes)))
+    if n < 1024:
+        return f"{int(n)} Б"
+    if n < 1024 * 1024:
+        return f"{n / 1024:.1f} КБ"
+    if n < 1024 * 1024 * 1024:
+        return f"{n / (1024 * 1024):.1f} МБ"
+    return f"{n / (1024 * 1024 * 1024):.2f} ГБ"
+
+
+def expand_local_paths(paths: Sequence[Path | str], limit: int = MAX_INGEST_FILES) -> Tuple[List[Path], int]:
+    """Expand mixed files and folders recursively into supported local file paths."""
+    collected: List[Path] = []
+    skipped = 0
+    seen: set[Path] = set()
+
+    def _consider(p: Path) -> None:
+        nonlocal skipped
+        if len(collected) >= limit:
+            return
+        try:
+            if not p.is_file() or p.stat().st_size <= 0:
+                skipped += 1
+                return
+            name = p.name
+            if name.startswith("~$") or name.startswith("."):
+                return
+            ext = get_extension(name)
+            if ext not in ALL_INPUTS:
+                skipped += 1
+                return
+            rp = p.resolve()
+            if rp not in seen:
+                seen.add(rp)
+                collected.append(rp)
+        except OSError:
+            skipped += 1
+
+    for raw in paths:
+        if len(collected) >= limit:
+            break
+        p = Path(raw)
+        try:
+            if p.is_file():
+                _consider(p)
+            elif p.is_dir():
+                for child in sorted(p.rglob("*")):
+                    if len(collected) >= limit:
+                        break
+                    if child.is_file():
+                        _consider(child)
+            else:
+                skipped += 1
+        except OSError:
+            skipped += 1
+
+    return collected, skipped
+
+
+def probe_local_file(path: Path) -> QueuedFile:
+    """Create a zero-copy QueuedFile descriptor with dimensions/pages and cached thumbnail."""
+    file_id = uuid.uuid4().hex[:12]
+    original_name = path.name
+    ext = get_extension(original_name)
+    cat = get_category(ext)
+    size_bytes = path.stat().st_size if path.is_file() else 0
+
+    width: Optional[int] = None
+    height: Optional[int] = None
+    page_count: Optional[int] = None
+    thumb_path: Optional[Path] = None
+
+    THUMBS_DIR.mkdir(parents=True, exist_ok=True)
+    candidate_thumb = THUMBS_DIR / f"{file_id}_thumb.jpg"
+
+    if ext in IMAGE_INPUTS:
+        width, height = probe_image(path)
+        if create_image_thumbnail(path, candidate_thumb):
+            thumb_path = candidate_thumb
+    elif ext in PDF_INPUTS:
+        page_count, width, height = probe_pdf(path)
+        if create_pdf_thumbnail(path, candidate_thumb):
+            thumb_path = candidate_thumb
+
+    return QueuedFile(
+        id=file_id,
+        path=path,
+        original_name=original_name,
+        ext=ext,
+        category=cat,
+        size_bytes=size_bytes,
+        allowed_targets=get_allowed_targets_dynamic(ext),
+        width=width,
+        height=height,
+        page_count=page_count,
+        thumb_path=thumb_path,
+    )
+
+
+def open_path_in_os(path: Path | str) -> bool:
+    p = Path(path)
+    if not p.exists():
+        return False
+    try:
+        if os.name == "nt":
+            os.startfile(str(p))  # type: ignore[attr-defined]
+        else:
+            subprocess.Popen(["xdg-open", str(p)])
+        return True
+    except OSError:
+        return False
+
+
+def reveal_in_explorer(path: Path | str) -> bool:
+    p = Path(path)
+    if not p.exists():
+        return False
+    try:
+        if os.name == "nt":
+            if p.is_file():
+                subprocess.Popen(["explorer", f"/select,{str(p)}"])
+            else:
+                os.startfile(str(p))  # type: ignore[attr-defined]
+        return True
+    except OSError:
+        return False
+
+
+def copy_artifact_to_dest(src: Path, dest: Path) -> Path:
+    ext = src.suffix.lower()
+    final_dest = dest
+    if ext and final_dest.suffix.lower() != ext:
+        final_dest = final_dest.with_suffix(ext)
+    if src.resolve() != final_dest.resolve():
+        shutil.copy2(src, final_dest)
+    return final_dest
+
+
+def resolve_job_dir(job_id: str, known_dir: Optional[str | Path] = None) -> Optional[Path]:
+    if known_dir:
+        p = Path(known_dir)
+        if p.is_dir():
+            return p
+    cand = get_output_dir() / job_id
+    if cand.is_dir():
+        return cand
+    return get_history_output_dir(job_id)
+
+
+def resolve_artifact_path(output_dir: str | Path, rel_path: str) -> Optional[Path]:
+    try:
+        root = Path(output_dir).resolve()
+        cand = (root / rel_path).resolve()
+        cand.relative_to(root)
+        return cand if cand.is_file() else None
+    except (ValueError, OSError):
+        return None
+
+
+class CopyShiftCore:
+    """Central pure-Python controller shared by the native PySide6 UI and automated tests."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.queue: List[QueuedFile] = []
+        self.watch_service = WatchFolderService()
+        self.update_service = GitHubUpdaterService()
+        self._id_photo_nobg_cache: Dict[Tuple[str, str], Path] = {}
+
+    def ingest_paths(self, paths: Sequence[Path | str]) -> Tuple[List[QueuedFile], int]:
+        """Probe and append local files/folders to the conversion queue."""
+        found_paths, skipped = expand_local_paths(paths)
+        added: List[QueuedFile] = []
+        for p in found_paths:
+            try:
+                qf = probe_local_file(p)
+                added.append(qf)
+            except Exception:
+                skipped += 1
+        with self._lock:
+            self.queue.extend(added)
+        return added, skipped
+
+    def get_queue(self) -> List[QueuedFile]:
+        with self._lock:
+            return list(self.queue)
+
+    def get_file(self, file_id: str) -> Optional[QueuedFile]:
+        with self._lock:
+            for item in self.queue:
+                if item.id == file_id:
+                    return item
+        return None
+
+    def remove_file(self, file_id: str) -> bool:
+        removed: Optional[QueuedFile] = None
+        with self._lock:
+            for idx, item in enumerate(self.queue):
+                if item.id == file_id:
+                    removed = self.queue.pop(idx)
+                    break
+        if removed:
+            self._cleanup_queued_cache(removed)
+            return True
+        return False
+
+    def clear_queue(self) -> None:
+        with self._lock:
+            old = list(self.queue)
+            self.queue.clear()
+        for item in old:
+            self._cleanup_queued_cache(item)
+
+    def reorder_queue(self, ordered_ids: List[str]) -> None:
+        with self._lock:
+            by_id = {f.id: f for f in self.queue}
+            reordered = [by_id[fid] for fid in ordered_ids if fid in by_id]
+            seen = set(ordered_ids)
+            reordered.extend(f for f in self.queue if f.id not in seen)
+            self.queue = reordered
+
+    def _cleanup_queued_cache(self, item: QueuedFile) -> None:
+        paths = [item.thumb_path, *item.nobg_cache.values()]
+        for p in paths:
+            if p and p.is_file():
+                try:
+                    p.unlink()
+                except OSError:
+                    pass
+
+    def run_conversion(
+        self,
+        files: List[QueuedFile],
+        options: ConversionOptions,
+        preset_label: str = "",
+        on_update: Optional[Callable[[JobStatus], None]] = None,
+    ) -> Tuple[JobStatus, Optional[HistoryEntry]]:
+        """Run a batch conversion synchronously (call from QThread worker in UI)."""
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        job_id = f"{stamp}_{uuid.uuid4().hex[:6]}"
+        job = JobStatus(
+            job_id=job_id,
+            status="queued",
+            total_files=len(files),
+        )
+
+        files_map: List[Tuple[str, Path, str]] = []
+        overrides: Dict[str, FileOverride] = {}
+        for qf in files:
+            files_map.append((qf.id, qf.path, qf.original_name))
+            if qf.rotation or qf.target_override or qf.page_range.strip():
+                overrides[qf.id] = FileOverride(
+                    file_id=qf.id,
+                    target_format=qf.target_override,
+                    rotation=qf.rotation if qf.rotation in (0, 90, 180, 270) else 0,  # type: ignore[arg-type]
+                    page_range=qf.page_range.strip() or None,
+                )
+
+        recorded_holder: List[Optional[HistoryEntry]] = [None]
+
+        def _before_finish(j: JobStatus) -> None:
+            if j.completed_files > 0:
+                recorded_holder[0] = record_job_history(
+                    j,
+                    source="manual",
+                    preset_label=preset_label,
+                )
+
+        result_job = run_batch_job(
+            job=job,
+            files_map=files_map,
+            options=options,
+            overrides=overrides,
+            on_update=on_update,
+            on_before_finish=_before_finish,
+        )
+        return result_job, recorded_holder[0]
+
+    def get_or_create_ai_cutout(
+        self,
+        src_path: Path,
+        model_id: str = "silueta",
+        on_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
+    ) -> Path:
+        """Compute (or retrieve cached) high-resolution RGBA portrait cutout via local ONNX."""
+        resolved = src_path.resolve()
+        try:
+            st = resolved.stat()
+            cache_key = (f"{resolved}:{st.st_size}:{st.st_mtime_ns}", model_id)
+        except OSError:
+            cache_key = (str(resolved), model_id)
+
+        with self._lock:
+            existing = self._id_photo_nobg_cache.get(cache_key)
+        if existing and existing.is_file():
+            return existing
+
+        NOBG_DIR.mkdir(parents=True, exist_ok=True)
+        out_rgba_path = NOBG_DIR / f"cutout_{uuid.uuid4().hex[:10]}_{model_id}.png"
+
+        raw = load_image(resolved, dpi=300)
+        try:
+            rgba = remove_background_to_rgba(raw, model_id=model_id, on_progress=on_progress)
+            try:
+                rgba.save(out_rgba_path, format="PNG", compress_level=3)
+            finally:
+                rgba.close()
+        finally:
+            raw.close()
+
+        with self._lock:
+            self._id_photo_nobg_cache[cache_key] = out_rgba_path
+        return out_rgba_path
+
+    def get_cached_ai_cutout(self, src_path: Path, model_id: str) -> Optional[Path]:
+        try:
+            resolved = src_path.resolve()
+            st = resolved.stat()
+            cache_key = (f"{resolved}:{st.st_size}:{st.st_mtime_ns}", model_id)
+        except OSError:
+            return None
+        with self._lock:
+            p = self._id_photo_nobg_cache.get(cache_key)
+        return p if (p and p.is_file()) else None
+
+    def generate_id_photo(
+        self,
+        src_path: Path,
+        req: IdPhotoGenerateRequest,
+        nobg_cache_path: Optional[Path] = None,
+    ) -> IdPhotoBundleResult:
+        """Generate a millimeter-exact ID photo sheet bundle and record it in Shift History."""
+        t0 = time.perf_counter()
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        job_id = f"idphoto_{stamp}_{uuid.uuid4().hex[:5]}"
+        job_out_dir = get_output_dir() / job_id
+
+        if req.bg_replace and nobg_cache_path is None:
+            nobg_cache_path = self.get_cached_ai_cutout(src_path, req.bg_model_id)
+
+        artifacts, zip_url, layout = generate_id_photo_bundle(
+            src_path=src_path,
+            original_name=src_path.name,
+            job_out_dir=job_out_dir,
+            job_id=job_id,
+            req=req,
+            nobg_cache_path=nobg_cache_path,
+        )
+        duration_ms = int((time.perf_counter() - t0) * 1000)
+
+        preset = get_id_photo_preset(req.preset_id)
+        sheet_label = "10×15 см" if req.sheet_size == "10x15" else "A4"
+        preset_label = f"Фото {preset['name']} ({req.count} шт · {sheet_label})"
+        sheet_summary = (
+            f"{layout.cols}×{layout.rows} на листе {int(layout.sheet_w_mm)}×{int(layout.sheet_h_mm)} мм"
+            f" ({req.dpi} DPI)"
+        )
+        primary = artifacts[0]
+        zip_path: Optional[Path] = None
+        if zip_url:
+            cand_zip = job_out_dir / f"CopyShift_{job_id[:8]}.zip"
+            if cand_zip.is_file():
+                zip_path = cand_zip
+
+        job = JobStatus(
+            job_id=job_id,
+            status="done",
+            total_files=1,
+            completed_files=1,
+            failed_files=0,
+            merged_mode=False,
+            output_dir=str(job_out_dir),
+            zip_url=zip_url,
+            total_duration_ms=duration_ms,
+            results=[
+                FileConversionResult(
+                    file_id="idphoto",
+                    original_name=src_path.name,
+                    status="done",
+                    target_format=primary.ext,
+                    original_size=src_path.stat().st_size if src_path.is_file() else 0,
+                    output_size=sum(a.size_bytes for a in artifacts),
+                    duration_ms=duration_ms,
+                    engine="ID Photo Studio" + (" + ONNX AI" if req.bg_replace else ""),
+                    outputs=artifacts,
+                )
+            ],
+            merged_output=primary if len(artifacts) == 1 else None,
+        )
+        entry = record_job_history(job, source="manual", preset_label=preset_label)
+
+        return IdPhotoBundleResult(
+            job_id=job_id,
+            title=primary.name,
+            preset_label=preset_label,
+            sheet_summary=sheet_summary,
+            duration_ms=duration_ms,
+            output_dir=job_out_dir,
+            primary=primary,
+            outputs=artifacts,
+            zip_path=zip_path,
+            layout=layout,
+            history_entry=entry,
+        )
+
+    def shutdown(self) -> None:
+        self.watch_service.stop(persist=False)
+        release_ai_session()
+        release_pdf_memory()
+        self.clear_queue()
+        with self._lock:
+            cached = list(self._id_photo_nobg_cache.values())
+            self._id_photo_nobg_cache.clear()
+        for p in cached:
+            if p and p.is_file():
+                try:
+                    p.unlink()
+                except OSError:
+                    pass

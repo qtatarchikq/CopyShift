@@ -2,8 +2,8 @@
 # Windows PE Version Resource for CopyShift.exe
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 2, 0, 0),
-    prodvers=(1, 2, 0, 0),
+    filevers=(2, 0, 0, 0),
+    prodvers=(2, 0, 0, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -18,13 +18,13 @@ VSVersionInfo(
           '041904b0',
           [
             StringStruct('CompanyName', 'qtatarchikq'),
-            StringStruct('FileDescription', 'CopyShift — Конвертер фото и документов для копицентра'),
-            StringStruct('FileVersion', '1.2.0.0'),
+            StringStruct('FileDescription', 'CopyShift — Нативная рабочая станция копицентра'),
+            StringStruct('FileVersion', '2.0.0.0'),
             StringStruct('InternalName', 'CopyShift'),
             StringStruct('LegalCopyright', '© 2026 qtatarchikq'),
             StringStruct('OriginalFilename', 'CopyShift.exe'),
             StringStruct('ProductName', 'CopyShift'),
-            StringStruct('ProductVersion', '1.2.0'),
+            StringStruct('ProductVersion', '2.0.0'),
           ]
         )
       ]

@@ -1,0 +1,1286 @@
+"""Main Conversion workspace tab («Конвертация») for CopyShift v2.0."""
+from __future__ import annotations
+
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from PySide6.QtCore import QObject, Qt, QThread, Signal
+from PySide6.QtGui import QDragEnterEvent, QDropEvent, QPixmap
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QFileDialog,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QProgressBar,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QSlider,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+from app.config import (
+    ALL_INPUTS,
+    COPY_CENTER_PRESETS,
+    IMAGE_INPUTS,
+    add_custom_preset,
+    delete_custom_preset,
+    get_all_presets,
+    get_output_dir,
+)
+from app.models import ConversionOptions, HistoryEntry, JobStatus
+from app.services import (
+    CopyShiftCore,
+    QueuedFile,
+    copy_artifact_to_dest,
+    format_bytes,
+    open_path_in_os,
+    resolve_artifact_path,
+    reveal_in_explorer,
+)
+from app.ui.dialogs import CustomPresetDialog, NativePreviewDialog
+from app.ui.icons import svg_icon, svg_pixmap
+from app.ui.theme import ThemePalette
+from app.ui.widgets import CollapsibleSection
+
+PRIMARY_FORMATS: List[Tuple[str, str, str]] = [
+    ("pdf", "PDF", "Печать"),
+    ("jpg", "JPG", "Фото"),
+    ("png", "PNG", "Чёткий"),
+    ("docx", "DOCX", "Word"),
+]
+
+SECONDARY_FORMATS: List[Tuple[str, str]] = [
+    ("webp", "WEBP"),
+    ("tiff", "TIFF"),
+    ("xlsx", "XLSX"),
+    ("csv", "CSV"),
+    ("txt", "TXT"),
+    ("bmp", "BMP"),
+    ("html", "HTML"),
+    ("ico", "ICO"),
+]
+
+_PRESET_ICON_META: Dict[str, Tuple[str, str]] = {
+    "passport": ("passport", "accent"),
+    "grid4": ("print_layout", "emerald"),
+    "print-pdf": ("pdf_tools", "accent"),
+    "phone-jpg": ("image", "amber"),
+    "doc-pdf": ("file", "accent"),
+    "bw-scan": ("contrast", "slate"),
+    "compress": ("compress", "emerald"),
+    "pdf-images": ("image", "amber"),
+    "custom": ("star", "purple"),
+}
+
+
+class _IngestWorker(QObject):
+    finished = Signal(list, int)
+
+    def __init__(self, core: CopyShiftCore, paths: List[Path]) -> None:
+        super().__init__()
+        self._core = core
+        self._paths = paths
+
+    def run(self) -> None:
+        added, skipped = self._core.ingest_paths(self._paths)
+        self.finished.emit(added, skipped)
+
+
+class _ConvertWorker(QObject):
+    progress = Signal(object)
+    finished = Signal(object, object)
+    failed = Signal(str)
+
+    def __init__(
+        self,
+        core: CopyShiftCore,
+        files: List[QueuedFile],
+        options: ConversionOptions,
+        preset_label: str,
+    ) -> None:
+        super().__init__()
+        self._core = core
+        self._files = files
+        self._options = options
+        self._preset_label = preset_label
+
+    def run(self) -> None:
+        try:
+            job, entry = self._core.run_conversion(
+                files=self._files,
+                options=self._options,
+                preset_label=self._preset_label,
+                on_update=lambda snap: self.progress.emit(snap),
+            )
+            self.finished.emit(job, entry)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class _PresetCardButton(QPushButton):
+    def __init__(self, preset: Dict[str, Any], palette: ThemePalette, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.preset = preset
+        self._palette = palette
+        self.setObjectName("PresetBtn")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setProperty("selected", "false")
+        self.setToolTip(preset.get("description") or preset["name"])
+        self.setMinimumHeight(56)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(7, 6, 7, 6)
+        lay.setSpacing(7)
+
+        self._badge = QLabel()
+        self._badge.setFixedSize(26, 26)
+        self._badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+
+        text_col = QVBoxLayout()
+        text_col.setContentsMargins(0, 0, 0, 0)
+        text_col.setSpacing(1)
+
+        short_titles = {
+            "passport_a4": "Паспорт → A4",
+            "four_photos_a4": "4 фото на A4",
+            "photos_to_a4_pdf": "Фото → A4 PDF",
+            "heic_to_jpg": "HEIC → JPG",
+            "docs_to_pdf": "Документы → PDF",
+            "bw_laser_print": "Ч/Б для печати",
+            "compress_gosuslugi": "Сжать PDF",
+            "pdf_to_jpg_300": "PDF → JPG",
+        }
+        self._title = QLabel(short_titles.get(str(preset.get("id")), preset["name"]))
+        self._title.setStyleSheet("font-weight: 700; font-size: 12px;")
+        self._title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+
+        short_sub = self._short_subtitle(preset)
+        self._sub = QLabel(short_sub)
+        self._sub.setObjectName("MutedLabel")
+        self._sub.setStyleSheet("font-size: 10.5px;")
+        self._sub.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+
+        text_col.addWidget(self._title)
+        text_col.addWidget(self._sub)
+
+        lay.addWidget(self._badge)
+        lay.addLayout(text_col, 1)
+
+        self.apply_theme(palette)
+
+    @staticmethod
+    def _short_subtitle(preset: Dict[str, Any]) -> str:
+        s = preset.get("settings") or {}
+        fmt = str(s.get("target_format") or "pdf").upper()
+        if s.get("sheet_layout") == "passport_a4":
+            return "2 разворота · Ч/Б"
+        if s.get("sheet_layout") == "grid_2x2_a4":
+            return "Сетка 2×2 · рез"
+        if s.get("pdf_compress") in ("medium", "strong"):
+            return "Для Госуслуг"
+        if s.get("color_mode") == "bw_scan":
+            return "Отбеливание фона"
+        if s.get("merge_to_single_pdf"):
+            return "В 1 PDF · 300 DPI"
+        if fmt == "JPG":
+            return f"JPG · {s.get('dpi', 300)} DPI"
+        return f"Word/Excel → {fmt}"
+
+    def set_selected(self, selected: bool) -> None:
+        self.setProperty("selected", "true" if selected else "false")
+        self.style().unpolish(self)
+        self.style().polish(self)
+
+    def apply_theme(self, palette: ThemePalette) -> None:
+        self._palette = palette
+        icon_key, tone = _PRESET_ICON_META.get(str(self.preset.get("icon") or "custom"), ("star", "accent"))
+        tone_map = {
+            "accent": (palette.accent_soft, palette.accent),
+            "emerald": (palette.emerald_soft, palette.emerald_ink),
+            "amber": (palette.amber_soft, palette.amber_ink),
+            "slate": (palette.slate_soft, palette.slate_ink),
+            "purple": (palette.purple_soft, palette.purple_ink),
+        }
+        bg, fg = tone_map.get(tone, (palette.accent_soft, palette.accent))
+        self._badge.setStyleSheet(f"background-color: {bg}; border-radius: 8px;")
+        self._badge.setPixmap(svg_pixmap(icon_key, color=fg, size=16, accent=palette.accent))
+        self._title.setStyleSheet(f"color: {palette.text}; font-weight: 700; font-size: 12px;")
+        self._sub.setStyleSheet(f"color: {palette.text_muted}; font-size: 10.5px;")
+
+
+class _QueueRowWidget(QFrame):
+    rotate_clicked = Signal(str)
+    remove_clicked = Signal(str)
+    id_photo_clicked = Signal(str)
+
+    def __init__(self, qf: QueuedFile, palette: ThemePalette, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.file_id = qf.id
+        self.setObjectName("QueueItemCard")
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(8, 6, 8, 6)
+        lay.setSpacing(10)
+
+        # Thumbnail or extension badge
+        thumb = QLabel()
+        thumb.setFixedSize(40, 40)
+        thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        if qf.thumb_path and qf.thumb_path.is_file():
+            pm = QPixmap(str(qf.thumb_path))
+            if not pm.isNull():
+                thumb.setPixmap(
+                    pm.scaled(40, 40, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
+                )
+                thumb.setStyleSheet(f"border-radius: 7px; border: 1px solid {palette.border};")
+            else:
+                self._style_ext_thumb(thumb, qf.ext, palette)
+        else:
+            self._style_ext_thumb(thumb, qf.ext, palette)
+        lay.addWidget(thumb)
+
+        # File metadata
+        info = QVBoxLayout()
+        info.setContentsMargins(0, 0, 0, 0)
+        info.setSpacing(2)
+
+        name_lbl = QLabel(qf.original_name)
+        name_lbl.setStyleSheet("font-weight: 600; font-size: 12.5px;")
+        name_lbl.setToolTip(str(qf.path))
+
+        meta_parts = [qf.ext.upper(), format_bytes(qf.size_bytes)]
+        if qf.page_count:
+            meta_parts.insert(1, f"{qf.page_count} стр.")
+        elif qf.width and qf.height:
+            meta_parts.insert(1, f"{qf.width}×{qf.height}")
+        if qf.rotation:
+            meta_parts.append(f"Поворот {qf.rotation}°")
+        meta_lbl = QLabel("  ·  ".join(meta_parts))
+        meta_lbl.setObjectName("MutedLabel")
+        meta_lbl.setStyleSheet("font-size: 11px;")
+
+        info.addWidget(name_lbl)
+        info.addWidget(meta_lbl)
+        lay.addLayout(info, 1)
+
+        # Quick actions
+        if qf.ext in IMAGE_INPUTS:
+            id_btn = QPushButton("Фото 3×4")
+            id_btn.setObjectName("GhostBtn")
+            id_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            id_btn.setToolTip("Открыть это фото в студии «Фото на документы»")
+            id_btn.clicked.connect(lambda: self.id_photo_clicked.emit(self.file_id))
+            lay.addWidget(id_btn)
+
+        rot_btn = QPushButton()
+        rot_btn.setObjectName("GhostBtn")
+        rot_btn.setIcon(svg_icon("rotate", color=palette.text_secondary, size=14))
+        rot_btn.setFixedSize(28, 28)
+        rot_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        rot_btn.setToolTip("Повернуть на 90°")
+        rot_btn.clicked.connect(lambda: self.rotate_clicked.emit(self.file_id))
+        lay.addWidget(rot_btn)
+
+        rm_btn = QPushButton()
+        rm_btn.setObjectName("GhostBtn")
+        rm_btn.setIcon(svg_icon("close", color=palette.text_muted, size=13))
+        rm_btn.setFixedSize(28, 28)
+        rm_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        rm_btn.setToolTip("Убрать из очереди")
+        rm_btn.clicked.connect(lambda: self.remove_clicked.emit(self.file_id))
+        lay.addWidget(rm_btn)
+
+    @staticmethod
+    def _style_ext_thumb(lbl: QLabel, ext: str, palette: ThemePalette) -> None:
+        lbl.setText(ext.upper()[:4])
+        lbl.setStyleSheet(
+            f"background-color: {palette.accent_soft}; color: {palette.accent_text};"
+            f"border-radius: 7px; font-weight: 700; font-size: 10.5px;"
+        )
+
+
+class ConvertPage(QWidget):
+    """Primary native workstation tab for fast file conversion."""
+
+    toast_requested = Signal(str, str)
+    history_changed = Signal()
+    open_id_photo_requested = Signal(Path)
+
+    def __init__(self, core: CopyShiftCore, palette: ThemePalette, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._core = core
+        self._palette = palette
+        self._active_preset_id: Optional[str] = None
+        self._active_preset_name: str = ""
+        self._target_format: str = "pdf"
+        self._busy = False
+        self._last_job: Optional[JobStatus] = None
+        self._worker_thread: Optional[QThread] = None
+        self._ingest_thread: Optional[QThread] = None
+        self._preset_buttons: Dict[str, _PresetCardButton] = {}
+        self._format_buttons: Dict[str, QPushButton] = {}
+
+        self.setAcceptDrops(True)
+        self._build_ui()
+        self._apply_default_options()
+        self.apply_theme(palette)
+
+    def _build_ui(self) -> None:
+        root = QHBoxLayout(self)
+        root.setContentsMargins(16, 14, 16, 14)
+        root.setSpacing(14)
+
+        # ==== LEFT WORKSPACE ====
+        left = QVBoxLayout()
+        left.setSpacing(12)
+
+        # 1. Presets header + 4x2 symmetric grid
+        pres_hdr = QHBoxLayout()
+        pres_hdr.setSpacing(8)
+        pres_title = QLabel("Быстрые задачи")
+        pres_title.setObjectName("SectionTitle")
+        pres_hint = QLabel("нажмите, чтобы сразу подставить настройки")
+        pres_hint.setObjectName("MutedLabel")
+
+        self._btn_save_preset = QPushButton("+ Свой сценарий")
+        self._btn_save_preset.setObjectName("GhostBtn")
+        self._btn_save_preset.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_save_preset.clicked.connect(self._create_custom_preset)
+
+        pres_hdr.addWidget(pres_title)
+        pres_hdr.addWidget(pres_hint)
+        pres_hdr.addStretch(1)
+        pres_hdr.addWidget(self._btn_save_preset)
+        left.addLayout(pres_hdr)
+
+        self._presets_grid_host = QWidget()
+        self._presets_grid = QGridLayout(self._presets_grid_host)
+        self._presets_grid.setContentsMargins(0, 0, 0, 0)
+        self._presets_grid.setHorizontalSpacing(8)
+        self._presets_grid.setVerticalSpacing(8)
+        left.addWidget(self._presets_grid_host)
+
+        # Custom presets strip (shown only when user has saved custom presets)
+        self._custom_strip = QWidget()
+        self._custom_strip_lay = QHBoxLayout(self._custom_strip)
+        self._custom_strip_lay.setContentsMargins(0, 0, 0, 0)
+        self._custom_strip_lay.setSpacing(6)
+        self._custom_strip.setVisible(False)
+        left.addWidget(self._custom_strip)
+
+        self._rebuild_presets()
+
+        # 2. Drop Zone + File Queue Area
+        self._drop_frame = QFrame()
+        self._drop_frame.setObjectName("DropZoneFrame")
+        self._drop_frame.setProperty("dragActive", "false")
+        drop_lay = QVBoxLayout(self._drop_frame)
+        drop_lay.setContentsMargins(14, 14, 14, 14)
+        drop_lay.setSpacing(10)
+
+        # Empty-state view
+        self._empty_box = QWidget()
+        empty_lay = QVBoxLayout(self._empty_box)
+        empty_lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_lay.setContentsMargins(12, 16, 12, 12)
+        empty_lay.setSpacing(10)
+
+        self._drop_icon_lbl = QLabel()
+        self._drop_icon_lbl.setFixedSize(44, 44)
+        self._drop_icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        empty_title = QLabel("Перетащите файлы или папки сюда")
+        empty_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_title.setStyleSheet("font-size: 16px; font-weight: 700;")
+
+        empty_sub = QLabel("Фото (JPG, PNG, HEIC, WEBP, TIFF), PDF, Word, Excel, PowerPoint, TXT — без копирования в браузер")
+        empty_sub.setObjectName("MutedLabel")
+        empty_sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_sub.setWordWrap(True)
+
+        pick_row = QHBoxLayout()
+        pick_row.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        pick_row.setSpacing(8)
+
+        btn_pick_files = QPushButton("Выбрать файлы…")
+        btn_pick_files.setObjectName("PrimaryBtn")
+        btn_pick_files.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_pick_files.clicked.connect(self._choose_files)
+
+        btn_pick_folder = QPushButton("Выбрать папку…")
+        btn_pick_folder.setObjectName("SecondaryBtn")
+        btn_pick_folder.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_pick_folder.clicked.connect(self._choose_folder)
+
+        pick_row.addWidget(btn_pick_files)
+        pick_row.addWidget(btn_pick_folder)
+
+        # 3-step visual workflow strip
+        steps_row = QHBoxLayout()
+        steps_row.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        steps_row.setSpacing(10)
+        for num, txt in (
+            ("1", "Добавьте файлы"),
+            ("2", "Выберите задачу"),
+            ("3", "Нажмите старт"),
+        ):
+            pill = QFrame()
+            pill.setObjectName("StepPill")
+            p_lay = QHBoxLayout(pill)
+            p_lay.setContentsMargins(8, 5, 10, 5)
+            p_lay.setSpacing(7)
+            n_lbl = QLabel(num)
+            n_lbl.setObjectName("StepNum")
+            n_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            t_lbl = QLabel(txt)
+            t_lbl.setStyleSheet("font-size: 11.5px; font-weight: 500;")
+            p_lay.addWidget(n_lbl)
+            p_lay.addWidget(t_lbl)
+            steps_row.addWidget(pill)
+
+        empty_lay.addWidget(self._drop_icon_lbl, 0, Qt.AlignmentFlag.AlignCenter)
+        empty_lay.addWidget(empty_title)
+        empty_lay.addWidget(empty_sub)
+        empty_lay.addSpacing(2)
+        empty_lay.addLayout(pick_row)
+        empty_lay.addSpacing(8)
+        empty_lay.addLayout(steps_row)
+
+        # Loaded queue view
+        self._queue_box = QWidget()
+        self._queue_box.setVisible(False)
+        q_lay = QVBoxLayout(self._queue_box)
+        q_lay.setContentsMargins(0, 0, 0, 0)
+        q_lay.setSpacing(8)
+
+        q_hdr = QHBoxLayout()
+        self._queue_count_lbl = QLabel("Очередь: 0")
+        self._queue_count_lbl.setStyleSheet("font-weight: 700; font-size: 13.5px;")
+        q_drag_hint = QLabel("перетаскивайте строки для порядка страниц")
+        q_drag_hint.setObjectName("MutedLabel")
+
+        btn_add_more = QPushButton("+ Файлы")
+        btn_add_more.setObjectName("SecondaryBtn")
+        btn_add_more.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_add_more.clicked.connect(self._choose_files)
+
+        btn_add_dir = QPushButton("+ Папка")
+        btn_add_dir.setObjectName("SecondaryBtn")
+        btn_add_dir.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_add_dir.clicked.connect(self._choose_folder)
+
+        btn_clear_q = QPushButton("Очистить")
+        btn_clear_q.setObjectName("GhostBtn")
+        btn_clear_q.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_clear_q.clicked.connect(self._clear_queue)
+
+        q_hdr.addWidget(self._queue_count_lbl)
+        q_hdr.addWidget(q_drag_hint)
+        q_hdr.addStretch(1)
+        q_hdr.addWidget(btn_add_more)
+        q_hdr.addWidget(btn_add_dir)
+        q_hdr.addWidget(btn_clear_q)
+
+        self._queue_list = QListWidget()
+        self._queue_list.setSpacing(6)
+        self._queue_list.setDragDropMode(QListWidget.DragDropMode.InternalMove)
+        self._queue_list.setDefaultDropAction(Qt.DropAction.MoveAction)
+        self._queue_list.setSelectionMode(QListWidget.SelectionMode.SingleSelection)
+        self._queue_list.model().rowsMoved.connect(self._on_queue_reordered)
+
+        q_lay.addLayout(q_hdr)
+        q_lay.addWidget(self._queue_list, 1)
+
+        drop_lay.addWidget(self._empty_box, 1)
+        drop_lay.addWidget(self._queue_box, 1)
+        left.addWidget(self._drop_frame, 1)
+
+        # 3. Live Progress & Result Card
+        self._result_card = QFrame()
+        self._result_card.setObjectName("ResultCard")
+        self._result_card.setVisible(False)
+        res_lay = QVBoxLayout(self._result_card)
+        res_lay.setContentsMargins(12, 10, 12, 10)
+        res_lay.setSpacing(8)
+
+        res_top = QHBoxLayout()
+        self._res_title = QLabel("Готово")
+        self._res_title.setStyleSheet("font-weight: 700; font-size: 13px;")
+        self._res_badge = QLabel("")
+        self._res_badge.setObjectName("PillSuccess")
+        res_close = QPushButton("✕")
+        res_close.setObjectName("GhostBtn")
+        res_close.setFixedSize(26, 26)
+        res_close.clicked.connect(lambda: self._result_card.setVisible(False))
+        res_top.addWidget(self._res_title, 1)
+        res_top.addWidget(self._res_badge)
+        res_top.addWidget(res_close)
+
+        self._progress_bar = QProgressBar()
+        self._progress_bar.setRange(0, 100)
+        self._progress_bar.setVisible(False)
+
+        self._res_actions_row = QHBoxLayout()
+        self._res_actions_row.setSpacing(8)
+        self._btn_res_open = QPushButton("Открыть / Печать")
+        self._btn_res_open.setObjectName("SuccessBtn")
+        self._btn_res_open.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_res_open.clicked.connect(self._open_last_primary)
+
+        self._btn_res_preview = QPushButton("Просмотр")
+        self._btn_res_preview.setObjectName("SecondaryBtn")
+        self._btn_res_preview.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_res_preview.clicked.connect(self._preview_last_primary)
+
+        self._btn_res_save = QPushButton("Сохранить на флешку…")
+        self._btn_res_save.setObjectName("SecondaryBtn")
+        self._btn_res_save.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_res_save.clicked.connect(self._save_last_primary)
+
+        self._btn_res_folder = QPushButton("Папка")
+        self._btn_res_folder.setObjectName("GhostBtn")
+        self._btn_res_folder.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_res_folder.clicked.connect(self._open_last_folder)
+
+        self._res_actions_row.addWidget(self._btn_res_open)
+        self._res_actions_row.addWidget(self._btn_res_preview)
+        self._res_actions_row.addWidget(self._btn_res_save)
+        self._res_actions_row.addWidget(self._btn_res_folder)
+        self._res_actions_row.addStretch(1)
+
+        res_lay.addLayout(res_top)
+        res_lay.addWidget(self._progress_bar)
+        res_lay.addLayout(self._res_actions_row)
+        left.addWidget(self._result_card)
+
+        root.addLayout(left, 1)
+
+        # ==== RIGHT CONTEXT-AWARE SETTINGS PANEL ====
+        panel = QFrame()
+        panel.setObjectName("SettingsSidePanel")
+        panel.setFixedWidth(346)
+        p_root = QVBoxLayout(panel)
+        p_root.setContentsMargins(14, 12, 14, 12)
+        p_root.setSpacing(10)
+
+        # Active mode bar + Reset button
+        mode_bar = QFrame()
+        mode_bar.setObjectName("ActiveModeBar")
+        m_lay = QHBoxLayout(mode_bar)
+        m_lay.setContentsMargins(10, 6, 8, 6)
+        self._active_mode_lbl = QLabel("Ручной режим · PDF")
+        self._active_mode_lbl.setObjectName("ActiveModeLabel")
+        btn_reset = QPushButton("Сбросить")
+        btn_reset.setObjectName("GhostBtn")
+        btn_reset.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_reset.clicked.connect(self._apply_default_options)
+        m_lay.addWidget(self._active_mode_lbl, 1)
+        m_lay.addWidget(btn_reset)
+        p_root.addWidget(mode_bar)
+
+        # Scroll area for panel controls (stays zero-scroll when collapsed at 1280x840!)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        body = QWidget()
+        body_lay = QVBoxLayout(body)
+        body_lay.setContentsMargins(0, 0, 2, 0)
+        body_lay.setSpacing(9)
+
+        # Target format label + 4 primary buttons (2x2)
+        fmt_lbl = QLabel("Во что конвертировать")
+        fmt_lbl.setObjectName("FieldLabel")
+        body_lay.addWidget(fmt_lbl)
+
+        fmt_grid = QGridLayout()
+        fmt_grid.setSpacing(6)
+        for idx, (fmt_key, title_txt, sub_txt) in enumerate(PRIMARY_FORMATS):
+            btn = QPushButton(f"{title_txt} · {sub_txt}")
+            btn.setObjectName("FormatCardBtn")
+            btn.setCheckable(True)
+            btn.setMinimumWidth(0)
+            btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            btn.setMinimumHeight(34)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda _c, k=fmt_key: self._select_format(k, user_triggered=True))
+            self._format_buttons[fmt_key] = btn
+            fmt_grid.addWidget(btn, idx // 2, idx % 2)
+        body_lay.addLayout(fmt_grid)
+
+        # Collapsible secondary formats
+        self._more_formats_sec = CollapsibleSection("Другие форматы", "WEBP, TIFF, TXT…", expanded=False)
+        sec_grid = QGridLayout()
+        sec_grid.setSpacing(5)
+        for idx, (fmt_key, title_txt) in enumerate(SECONDARY_FORMATS):
+            btn = QPushButton(title_txt)
+            btn.setObjectName("FormatCardBtn")
+            btn.setCheckable(True)
+            btn.setMinimumWidth(0)
+            btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda _c, k=fmt_key: self._select_format(k, user_triggered=True))
+            self._format_buttons[fmt_key] = btn
+            sec_grid.addWidget(btn, idx // 4, idx % 4)
+        self._more_formats_sec.content_layout.addLayout(sec_grid)
+        body_lay.addWidget(self._more_formats_sec)
+
+        # Merge PDF block (visible only for PDF target)
+        self._merge_box = QFrame()
+        self._merge_box.setObjectName("CollapsibleBox")
+        mg_lay = QVBoxLayout(self._merge_box)
+        mg_lay.setContentsMargins(10, 8, 10, 8)
+        mg_lay.setSpacing(6)
+        self._chk_merge = QCheckBox("Объединить все файлы в один PDF")
+        self._chk_merge.toggled.connect(self._on_option_changed)
+        self._edit_merged_name = QLineEdit("Документ_печать")
+        self._edit_merged_name.setPlaceholderText("Имя итогового PDF")
+        self._edit_merged_name.setVisible(False)
+        mg_lay.addWidget(self._chk_merge)
+        mg_lay.addWidget(self._edit_merged_name)
+        body_lay.addWidget(self._merge_box)
+
+        # Section 1: Quality & Color (collapsed by default!)
+        self._sec_quality = CollapsibleSection("Чёткость и цвет", "300 DPI · Цветной · 92%", expanded=False)
+        q_lay_in = self._sec_quality.content_layout
+
+        row_dpi = QHBoxLayout()
+        row_dpi.addWidget(QLabel("Разрешение:"))
+        self._cmb_dpi = QComboBox()
+        for val, lbl in ((150, "150 DPI (экран)"), (200, "200 DPI (эконом)"), (300, "300 DPI (печать)"), (600, "600 DPI (фото)")):
+            self._cmb_dpi.addItem(lbl, val)
+        self._cmb_dpi.setCurrentIndex(2)
+        self._cmb_dpi.currentIndexChanged.connect(self._on_option_changed)
+        row_dpi.addWidget(self._cmb_dpi, 1)
+        q_lay_in.addLayout(row_dpi)
+
+        row_col = QHBoxLayout()
+        row_col.addWidget(QLabel("Цвет:"))
+        self._cmb_color = QComboBox()
+        for val, lbl in (("original", "Цветной (оригинал)"), ("grayscale", "Оттенки серого"), ("bw_scan", "Ч/Б скан (контраст)")):
+            self._cmb_color.addItem(lbl, val)
+        self._cmb_color.currentIndexChanged.connect(self._on_option_changed)
+        row_col.addWidget(self._cmb_color, 1)
+        q_lay_in.addLayout(row_col)
+
+        self._qual_row_w = QWidget()
+        ql_h = QHBoxLayout(self._qual_row_w)
+        ql_h.setContentsMargins(0, 0, 0, 0)
+        self._lbl_qual = QLabel("Качество: 92%")
+        self._sld_qual = QSlider(Qt.Orientation.Horizontal)
+        self._sld_qual.setRange(40, 100)
+        self._sld_qual.setValue(92)
+        self._sld_qual.valueChanged.connect(self._on_option_changed)
+        ql_h.addWidget(self._lbl_qual)
+        ql_h.addWidget(self._sld_qual, 1)
+        q_lay_in.addWidget(self._qual_row_w)
+        body_lay.addWidget(self._sec_quality)
+
+        # Section 2: Print Sheet & PDF (collapsed by default!)
+        self._sec_pdf = CollapsibleSection("Лист печати и PDF", "A4 авто · поля 6 мм", expanded=False)
+        pdf_in = self._sec_pdf.content_layout
+
+        self._cmb_layout = QComboBox()
+        for val, lbl in (
+            ("single", "1 файл на страницу"),
+            ("passport_a4", "Паспорт (2 разворота на A4)"),
+            ("grid_2x2_a4", "4 фото на лист A4 (2×2)"),
+            ("grid_2x3_a4", "6 фото на лист A4 (2×3)"),
+        ):
+            self._cmb_layout.addItem(lbl, val)
+        self._cmb_layout.currentIndexChanged.connect(self._on_option_changed)
+        pdf_in.addWidget(QLabel("Раскладка на листе:"))
+        pdf_in.addWidget(self._cmb_layout)
+
+        row_pg = QHBoxLayout()
+        self._cmb_page_size = QComboBox()
+        for val, lbl in (
+            ("a4_auto", "A4 авто"),
+            ("a4_portrait", "A4 книжн."),
+            ("a4_landscape", "A4 альб."),
+            ("a3_auto", "A3 авто"),
+            ("photo_10x15", "Фото 10×15"),
+            ("original", "Как исходник"),
+        ):
+            self._cmb_page_size.addItem(lbl, val)
+        self._cmb_page_size.currentIndexChanged.connect(self._on_option_changed)
+        self._spn_margin = QSpinBox()
+        self._spn_margin.setRange(0, 40)
+        self._spn_margin.setValue(6)
+        self._spn_margin.setSuffix(" мм")
+        self._spn_margin.valueChanged.connect(self._on_option_changed)
+        row_pg.addWidget(self._cmb_page_size, 1)
+        row_pg.addWidget(self._spn_margin)
+        pdf_in.addLayout(row_pg)
+
+        row_comp = QHBoxLayout()
+        row_comp.addWidget(QLabel("Сжатие PDF:"))
+        self._cmb_compress = QComboBox()
+        for val, lbl in (("none", "Без сжатия"), ("light", "Лёгкое"), ("medium", "Среднее (Госуслуги)"), ("strong", "Сильное")):
+            self._cmb_compress.addItem(lbl, val)
+        self._cmb_compress.currentIndexChanged.connect(self._on_option_changed)
+        row_comp.addWidget(self._cmb_compress, 1)
+        pdf_in.addLayout(row_comp)
+
+        self._edit_pages = QLineEdit()
+        self._edit_pages.setPlaceholderText("Страницы PDF, напр.: 1-3, 5")
+        pdf_in.addWidget(self._edit_pages)
+
+        self._chk_cut_lines = QCheckBox("Добавить линии реза")
+        self._chk_cut_lines.toggled.connect(self._on_option_changed)
+        self._chk_repeat = QCheckBox("Размножить 1 фото на всю сетку")
+        self._chk_repeat.setChecked(True)
+        self._chk_split_pdf = QCheckBox("Разделить PDF по 1 странице")
+        self._chk_excel_fit = QCheckBox("Вместить Excel по ширине листа")
+        self._chk_excel_fit.setChecked(True)
+        for chk in (self._chk_cut_lines, self._chk_repeat, self._chk_split_pdf, self._chk_excel_fit):
+            pdf_in.addWidget(chk)
+        body_lay.addWidget(self._sec_pdf)
+
+        # Section 3: Image Resize & Rotation (collapsed by default!)
+        self._sec_img = CollapsibleSection("Размер фото и поворот", "Оригинал", expanded=False)
+        img_in = self._sec_img.content_layout
+
+        self._cmb_resize = QComboBox()
+        for val, lbl in (
+            ("original", "Оригинальный размер"),
+            ("a4_300", "Под A4 (300 DPI)"),
+            ("photo_10x15", "Под фото 10×15 см"),
+            ("max_2560", "Макс. сторона 2560 px"),
+            ("max_1920", "Макс. сторона 1920 px"),
+        ):
+            self._cmb_resize.addItem(lbl, val)
+        self._cmb_resize.currentIndexChanged.connect(self._on_option_changed)
+        img_in.addWidget(self._cmb_resize)
+
+        row_rot = QHBoxLayout()
+        row_rot.addWidget(QLabel("Поворот:"))
+        self._cmb_rotation = QComboBox()
+        for val, lbl in ((0, "0° (не менять)"), (90, "90° по часовой"), (180, "180°"), (270, "270°")):
+            self._cmb_rotation.addItem(lbl, val)
+        self._cmb_rotation.currentIndexChanged.connect(self._on_option_changed)
+        row_rot.addWidget(self._cmb_rotation, 1)
+        img_in.addLayout(row_rot)
+
+        self._chk_strip_meta = QCheckBox("Удалить EXIF-метаданные")
+        img_in.addWidget(self._chk_strip_meta)
+        body_lay.addWidget(self._sec_img)
+
+        # Ensure no combobox stretches the right scroll area horizontally
+        for cmb in (
+            self._cmb_dpi,
+            self._cmb_color,
+            self._cmb_layout,
+            self._cmb_page_size,
+            self._cmb_compress,
+            self._cmb_resize,
+            self._cmb_rotation,
+        ):
+            cmb.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            cmb.setMinimumContentsLength(8)
+
+        body_lay.addStretch(1)
+        scroll.setWidget(body)
+        p_root.addWidget(scroll, 1)
+
+        # Sticky bottom Primary CTA
+        self._btn_convert = QPushButton("Конвертировать в PDF")
+        self._btn_convert.setObjectName("PrimaryBtn")
+        self._btn_convert.setMinimumHeight(44)
+        self._btn_convert.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_convert.clicked.connect(self._start_conversion)
+        p_root.addWidget(self._btn_convert)
+
+        root.addWidget(panel)
+
+    # ==== Presets ====
+    def _rebuild_presets(self) -> None:
+        while self._presets_grid.count():
+            item = self._presets_grid.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        while self._custom_strip_lay.count():
+            item = self._custom_strip_lay.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        self._preset_buttons.clear()
+
+        for idx, preset in enumerate(COPY_CENTER_PRESETS):
+            btn = _PresetCardButton(preset, self._palette, self)
+            btn.clicked.connect(lambda _c, p=preset: self._apply_preset(p))
+            self._preset_buttons[preset["id"]] = btn
+            self._presets_grid.addWidget(btn, idx // 4, idx % 4)
+
+        customs = [p for p in get_all_presets() if p.get("is_custom")]
+        self._custom_strip.setVisible(bool(customs))
+        if customs:
+            lbl = QLabel("Свои:")
+            lbl.setObjectName("MutedLabel")
+            self._custom_strip_lay.addWidget(lbl)
+            for cp in customs:
+                wrap = QFrame()
+                wrap.setObjectName("StepPill")
+                wl = QHBoxLayout(wrap)
+                wl.setContentsMargins(6, 2, 4, 2)
+                wl.setSpacing(4)
+                use_btn = QPushButton(cp["name"])
+                use_btn.setObjectName("GhostBtn")
+                use_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                use_btn.clicked.connect(lambda _c, p=cp: self._apply_preset(p))
+                del_btn = QPushButton("×")
+                del_btn.setObjectName("GhostBtn")
+                del_btn.setFixedSize(20, 20)
+                del_btn.setToolTip("Удалить сценарий")
+                del_btn.clicked.connect(lambda _c, pid=cp["id"]: self._delete_custom_preset(pid))
+                wl.addWidget(use_btn)
+                wl.addWidget(del_btn)
+                self._custom_strip_lay.addWidget(wrap)
+            self._custom_strip_lay.addStretch(1)
+
+    def _apply_preset(self, preset: Dict[str, Any]) -> None:
+        s = preset.get("settings") or {}
+        self._active_preset_id = str(preset["id"])
+        self._active_preset_name = str(preset["name"])
+
+        self._select_format(str(s.get("target_format") or "pdf"), user_triggered=False)
+        self._chk_merge.setChecked(bool(s.get("merge_to_single_pdf", False)))
+        if s.get("merged_filename"):
+            self._edit_merged_name.setText(str(s["merged_filename"]))
+        self._set_combo_value(self._cmb_dpi, int(s.get("dpi", 300)))
+        self._set_combo_value(self._cmb_color, str(s.get("color_mode", "original")))
+        self._sld_qual.setValue(int(s.get("quality", 92)))
+        self._set_combo_value(self._cmb_layout, str(s.get("sheet_layout", "single")))
+        self._set_combo_value(self._cmb_page_size, str(s.get("page_size", "a4_auto")))
+        self._spn_margin.setValue(int(s.get("page_margin_mm", 6)))
+        self._set_combo_value(self._cmb_compress, str(s.get("pdf_compress", "none")))
+        self._chk_cut_lines.setChecked(bool(s.get("cut_lines", False)))
+        self._chk_repeat.setChecked(bool(s.get("repeat_single_on_sheet", True)))
+        self._chk_split_pdf.setChecked(bool(s.get("split_pdf_pages", False)))
+        self._chk_excel_fit.setChecked(bool(s.get("fit_excel_width", True)))
+        self._set_combo_value(self._cmb_resize, str(s.get("resize_preset", "original")))
+        self._set_combo_value(self._cmb_rotation, int(s.get("rotation", 0)))
+
+        for pid, btn in self._preset_buttons.items():
+            btn.set_selected(pid == self._active_preset_id)
+        self._sync_ui_state()
+        self.toast_requested.emit(f"Выбран сценарий «{self._active_preset_name}»", "info")
+
+    def _apply_default_options(self) -> None:
+        self._active_preset_id = None
+        self._active_preset_name = ""
+        for btn in self._preset_buttons.values():
+            btn.set_selected(False)
+        self._select_format("pdf", user_triggered=False)
+        self._chk_merge.setChecked(False)
+        self._edit_merged_name.setText("Документ_печать")
+        self._set_combo_value(self._cmb_dpi, 300)
+        self._set_combo_value(self._cmb_color, "original")
+        self._sld_qual.setValue(92)
+        self._set_combo_value(self._cmb_layout, "single")
+        self._set_combo_value(self._cmb_page_size, "a4_auto")
+        self._spn_margin.setValue(6)
+        self._set_combo_value(self._cmb_compress, "none")
+        self._edit_pages.clear()
+        self._chk_cut_lines.setChecked(False)
+        self._chk_repeat.setChecked(True)
+        self._chk_split_pdf.setChecked(False)
+        self._chk_excel_fit.setChecked(True)
+        self._set_combo_value(self._cmb_resize, "original")
+        self._set_combo_value(self._cmb_rotation, 0)
+        self._chk_strip_meta.setChecked(False)
+        self._sync_ui_state()
+
+    def _create_custom_preset(self) -> None:
+        opts = self.build_options()
+        hint = f"{opts.target_format.upper()} · {opts.dpi} DPI"
+        dlg = CustomPresetDialog(hint, self)
+        if dlg.exec():
+            name, desc = dlg.get_values()
+            try:
+                add_custom_preset(
+                    {
+                        "id": f"custom_{uuid.uuid4().hex[:8]}",
+                        "name": name,
+                        "description": desc,
+                        "icon": "custom",
+                        "settings": opts.model_dump(),
+                    }
+                )
+                self._rebuild_presets()
+                self.toast_requested.emit(f"Сценарий «{name}» сохранён", "success")
+            except ValueError as exc:
+                self.toast_requested.emit(str(exc), "warning")
+
+    def _delete_custom_preset(self, preset_id: str) -> None:
+        if delete_custom_preset(preset_id):
+            self._rebuild_presets()
+            self.toast_requested.emit("Сценарий удалён", "info")
+
+    # ==== Options & Context-Aware Panel ====
+    def _select_format(self, fmt: str, user_triggered: bool = True) -> None:
+        self._target_format = fmt.lower()
+        for key, btn in self._format_buttons.items():
+            btn.setChecked(key == self._target_format)
+        if user_triggered:
+            self._active_preset_id = None
+            self._active_preset_name = ""
+            for btn in self._preset_buttons.values():
+                btn.set_selected(False)
+        self._sync_ui_state()
+
+    def _on_option_changed(self) -> None:
+        self._sync_ui_state()
+
+    def _sync_ui_state(self) -> None:
+        fmt = self._target_format
+        is_pdf = fmt == "pdf"
+        is_img = fmt in ("jpg", "png", "webp", "tiff", "bmp", "ico", "avif")
+        is_lossy = fmt in ("jpg", "webp", "pdf", "avif")
+
+        self._merge_box.setVisible(is_pdf)
+        self._edit_merged_name.setVisible(is_pdf and self._chk_merge.isChecked())
+        self._sec_quality.setVisible(is_pdf or is_img)
+        self._qual_row_w.setVisible(is_lossy)
+        self._sec_pdf.setVisible(is_pdf)
+        self._sec_img.setVisible(is_img)
+
+        dpi = int(self._cmb_dpi.currentData() or 300)
+        col_map = {"original": "Цветной", "grayscale": "Серый", "bw_scan": "Ч/Б скан"}
+        col_txt = col_map.get(str(self._cmb_color.currentData()), "Цветной")
+        qual = self._sld_qual.value()
+        self._lbl_qual.setText(f"Качество: {qual}%")
+        q_sum = f"{dpi} DPI · {col_txt}" + (f" · {qual}%" if is_lossy else "")
+        self._sec_quality.set_summary(q_sum)
+
+        layout_val = str(self._cmb_layout.currentData() or "single")
+        if layout_val == "passport_a4":
+            p_sum = "Паспорт на A4"
+        elif layout_val == "grid_2x2_a4":
+            p_sum = "4 на A4 (2×2)"
+        elif layout_val == "grid_2x3_a4":
+            p_sum = "6 на A4 (2×3)"
+        else:
+            p_sum = f"{self._cmb_page_size.currentText()} · {self._spn_margin.value()} мм"
+        self._sec_pdf.set_summary(p_sum)
+
+        res_txt = self._cmb_resize.currentText().split(" (")[0]
+        rot = int(self._cmb_rotation.currentData() or 0)
+        self._sec_img.set_summary(f"{res_txt}" + (f" · {rot}°" if rot else ""))
+
+        if self._active_preset_name:
+            self._active_mode_lbl.setText(f"Сценарий: {self._active_preset_name}")
+        else:
+            self._active_mode_lbl.setText(f"Ручной режим  ·  {fmt.upper()}")
+
+        count = len(self._core.get_queue())
+        if self._busy:
+            self._btn_convert.setText("Конвертация…")
+            self._btn_convert.setEnabled(False)
+        elif count == 0:
+            self._btn_convert.setText(f"Конвертировать в {fmt.upper()}")
+            self._btn_convert.setEnabled(True)
+        else:
+            self._btn_convert.setText(f"Конвертировать ({count}) → {fmt.upper()}")
+            self._btn_convert.setEnabled(True)
+
+    @staticmethod
+    def _set_combo_value(cmb: QComboBox, val: Any) -> None:
+        idx = cmb.findData(val)
+        if idx >= 0:
+            cmb.setCurrentIndex(idx)
+
+    def build_options(self) -> ConversionOptions:
+        return ConversionOptions(
+            target_format=self._target_format,
+            quality=int(self._sld_qual.value()),
+            dpi=int(self._cmb_dpi.currentData() or 300),
+            color_mode=str(self._cmb_color.currentData() or "original"),  # type: ignore[arg-type]
+            rotation=int(self._cmb_rotation.currentData() or 0),  # type: ignore[arg-type]
+            resize_preset=str(self._cmb_resize.currentData() or "original"),  # type: ignore[arg-type]
+            page_size=str(self._cmb_page_size.currentData() or "a4_auto"),  # type: ignore[arg-type]
+            page_margin_mm=int(self._spn_margin.value()),
+            sheet_layout=str(self._cmb_layout.currentData() or "single"),  # type: ignore[arg-type]
+            cut_lines=self._chk_cut_lines.isChecked(),
+            repeat_single_on_sheet=self._chk_repeat.isChecked(),
+            page_range=self._edit_pages.text().strip(),
+            split_pdf_pages=self._chk_split_pdf.isChecked(),
+            pdf_compress=str(self._cmb_compress.currentData() or "none"),  # type: ignore[arg-type]
+            merge_to_single_pdf=self._chk_merge.isChecked(),
+            merged_filename=self._edit_merged_name.text().strip() or "Документ_печать",
+            fit_excel_width=self._chk_excel_fit.isChecked(),
+            strip_metadata=self._chk_strip_meta.isChecked(),
+        )
+
+    # ==== File Ingestion & Queue ====
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        if event.mimeData().hasUrls():
+            self._set_drag_active(True)
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragLeaveEvent(self, event) -> None:
+        self._set_drag_active(False)
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        self._set_drag_active(False)
+        urls = event.mimeData().urls()
+        paths = [Path(u.toLocalFile()) for u in urls if u.isLocalFile() and u.toLocalFile()]
+        if paths:
+            self.add_paths(paths)
+            event.acceptProposedAction()
+
+    def _set_drag_active(self, active: bool) -> None:
+        self._drop_frame.setProperty("dragActive", "true" if active else "false")
+        self._drop_frame.style().unpolish(self._drop_frame)
+        self._drop_frame.style().polish(self._drop_frame)
+
+    def _choose_files(self) -> None:
+        exts = " ".join(f"*.{e}" for e in sorted(ALL_INPUTS))
+        files, _ = QFileDialog.getOpenFileNames(
+            self,
+            "Выберите файлы для конвертации",
+            "",
+            f"Поддерживаемые файлы ({exts});;Все файлы (*.*)",
+        )
+        if files:
+            self.add_paths([Path(f) for f in files])
+
+    def _choose_folder(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Выберите папку с файлами")
+        if folder:
+            self.add_paths([Path(folder)])
+
+    def add_paths(self, paths: List[Path]) -> None:
+        if not paths:
+            return
+        if self._ingest_thread and self._ingest_thread.isRunning():
+            # Synchronously queue if previous ingest is still running
+            added, skipped = self._core.ingest_paths(paths)
+            self._on_ingest_done(added, skipped)
+            return
+
+        thread = QThread(self)
+        worker = _IngestWorker(self._core, paths)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.finished.connect(self._on_ingest_done)
+        worker.finished.connect(thread.quit)
+        worker.finished.connect(worker.deleteLater)
+        thread.finished.connect(thread.deleteLater)
+        self._ingest_thread = thread
+        self._ingest_worker = worker
+        thread.start()
+
+    def _on_ingest_done(self, added: List[QueuedFile], skipped: int) -> None:
+        self.refresh_queue_ui()
+        if added:
+            msg = f"Добавлено файлов: {len(added)}"
+            if skipped:
+                msg += f" (пропущено неподдерживаемых: {skipped})"
+            self.toast_requested.emit(msg, "success")
+        elif skipped:
+            self.toast_requested.emit("Не найдено поддерживаемых файлов для конвертации", "warning")
+
+    def refresh_queue_ui(self) -> None:
+        queue = self._core.get_queue()
+        has_files = len(queue) > 0
+        self._empty_box.setVisible(not has_files)
+        self._queue_box.setVisible(has_files)
+
+        total_bytes = sum(f.size_bytes for f in queue)
+        self._queue_count_lbl.setText(f"Очередь: {len(queue)} · {format_bytes(total_bytes)}")
+
+        self._queue_list.clear()
+        for qf in queue:
+            item = QListWidgetItem(self._queue_list)
+            item.setData(Qt.ItemDataRole.UserRole, qf.id)
+            row_w = _QueueRowWidget(qf, self._palette)
+            row_w.rotate_clicked.connect(self._rotate_file)
+            row_w.remove_clicked.connect(self._remove_file)
+            row_w.id_photo_clicked.connect(self._send_to_id_photo)
+            item.setSizeHint(row_w.sizeHint())
+            self._queue_list.addItem(item)
+            self._queue_list.setItemWidget(item, row_w)
+
+        self._sync_ui_state()
+
+    def _on_queue_reordered(self) -> None:
+        ordered_ids: List[str] = []
+        for idx in range(self._queue_list.count()):
+            it = self._queue_list.item(idx)
+            fid = it.data(Qt.ItemDataRole.UserRole)
+            if fid:
+                ordered_ids.append(str(fid))
+        self._core.reorder_queue(ordered_ids)
+
+    def _rotate_file(self, file_id: str) -> None:
+        qf = self._core.get_file(file_id)
+        if qf:
+            qf.rotation = (qf.rotation + 90) % 360
+            self.refresh_queue_ui()
+
+    def _remove_file(self, file_id: str) -> None:
+        self._core.remove_file(file_id)
+        self.refresh_queue_ui()
+
+    def _clear_queue(self) -> None:
+        self._core.clear_queue()
+        self.refresh_queue_ui()
+
+    def _send_to_id_photo(self, file_id: str) -> None:
+        qf = self._core.get_file(file_id)
+        if qf and qf.path.is_file():
+            self.open_id_photo_requested.emit(qf.path)
+
+    # ==== Conversion Execution ====
+    def _start_conversion(self) -> None:
+        queue = self._core.get_queue()
+        if not queue:
+            self._choose_files()
+            return
+        if self._busy:
+            return
+
+        self._busy = True
+        self._last_job = None
+        self._result_card.setVisible(True)
+        self._res_title.setText(f"Обработка {len(queue)} файл(ов)…")
+        self._res_badge.setText("Выполняется")
+        self._res_badge.setObjectName("PillInfo")
+        self._res_badge.style().unpolish(self._res_badge)
+        self._res_badge.style().polish(self._res_badge)
+        self._progress_bar.setValue(0)
+        self._progress_bar.setVisible(True)
+        self._set_result_actions_visible(False)
+        self._sync_ui_state()
+
+        opts = self.build_options()
+        thread = QThread(self)
+        worker = _ConvertWorker(self._core, queue, opts, self._active_preset_name)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.progress.connect(self._on_job_progress)
+        worker.finished.connect(self._on_job_finished)
+        worker.failed.connect(self._on_job_failed)
+        worker.finished.connect(thread.quit)
+        worker.failed.connect(thread.quit)
+        worker.finished.connect(worker.deleteLater)
+        worker.failed.connect(worker.deleteLater)
+        thread.finished.connect(thread.deleteLater)
+        self._worker_thread = thread
+        self._convert_worker = worker
+        thread.start()
+
+    def _on_job_progress(self, snap: JobStatus) -> None:
+        done = snap.completed_files + snap.failed_files
+        total = max(1, snap.total_files)
+        pct = min(98, int((done / total) * 100))
+        self._progress_bar.setValue(pct)
+        self._res_title.setText(f"Обработано {done} из {total}…")
+
+    def _on_job_finished(self, job: JobStatus, _entry: Optional[HistoryEntry]) -> None:
+        self._busy = False
+        self._last_job = job
+        self._progress_bar.setValue(100)
+        self._progress_bar.setVisible(False)
+        self._sync_ui_state()
+        self.history_changed.emit()
+
+        sec = job.total_duration_ms / 1000.0
+        primary = self._get_last_primary_path()
+        if job.completed_files > 0 and primary:
+            self._res_title.setText(f"Готово: {primary.name}")
+            self._res_badge.setText(f"{sec:.1f} с · {format_bytes(primary.stat().st_size)}")
+            self._res_badge.setObjectName("PillSuccess")
+            self._set_result_actions_visible(True)
+            self.toast_requested.emit(f"Конвертация завершена за {sec:.1f} с", "success")
+        else:
+            err = job.error or (job.results[0].error if job.results and job.results[0].error else "Ошибка конвертации")
+            self._res_title.setText(f"Ошибка: {err}")
+            self._res_badge.setText("Ошибка")
+            self._res_badge.setObjectName("PillDanger")
+            self._set_result_actions_visible(False)
+            self.toast_requested.emit(err, "error")
+        self._res_badge.style().unpolish(self._res_badge)
+        self._res_badge.style().polish(self._res_badge)
+
+    def _on_job_failed(self, err: str) -> None:
+        self._busy = False
+        self._progress_bar.setVisible(False)
+        self._res_title.setText(f"Ошибка: {err}")
+        self._res_badge.setText("Ошибка")
+        self._res_badge.setObjectName("PillDanger")
+        self._res_badge.style().unpolish(self._res_badge)
+        self._res_badge.style().polish(self._res_badge)
+        self._set_result_actions_visible(False)
+        self._sync_ui_state()
+        self.toast_requested.emit(err, "error")
+
+    def _set_result_actions_visible(self, visible: bool) -> None:
+        for b in (self._btn_res_open, self._btn_res_preview, self._btn_res_save, self._btn_res_folder):
+            b.setVisible(visible)
+
+    def _get_last_primary_path(self) -> Optional[Path]:
+        if not self._last_job or not self._last_job.output_dir:
+            return None
+        if self._last_job.merged_output:
+            return resolve_artifact_path(self._last_job.output_dir, self._last_job.merged_output.rel_path)
+        for res in self._last_job.results:
+            if res.outputs:
+                p = resolve_artifact_path(self._last_job.output_dir, res.outputs[0].rel_path)
+                if p:
+                    return p
+        return None
+
+    def _open_last_primary(self) -> None:
+        p = self._get_last_primary_path()
+        if p:
+            open_path_in_os(p)
+
+    def _preview_last_primary(self) -> None:
+        p = self._get_last_primary_path()
+        if p:
+            dlg = NativePreviewDialog(p, parent=self)
+            dlg.exec()
+
+    def _save_last_primary(self) -> None:
+        p = self._get_last_primary_path()
+        if not p:
+            return
+        ext = p.suffix.lstrip(".")
+        filt = f"Файл .{ext.upper()} (*.{ext});;Все файлы (*.*)" if ext else "Все файлы (*.*)"
+        dest, _ = QFileDialog.getSaveFileName(self, "Сохранить файл на флешку или диск", str(get_output_dir() / p.name), filt)
+        if dest:
+            try:
+                saved = copy_artifact_to_dest(p, Path(dest))
+                self.toast_requested.emit(f"Сохранено: {saved.name}", "success")
+            except OSError as exc:
+                self.toast_requested.emit(f"Не удалось сохранить: {exc}", "error")
+
+    def _open_last_folder(self) -> None:
+        p = self._get_last_primary_path()
+        if p:
+            reveal_in_explorer(p)
+        elif self._last_job and self._last_job.output_dir:
+            open_path_in_os(self._last_job.output_dir)
+
+    def apply_theme(self, palette: ThemePalette) -> None:
+        self._palette = palette
+        self._drop_icon_lbl.setStyleSheet(f"background-color: {palette.accent_soft}; border-radius: 12px;")
+        self._drop_icon_lbl.setPixmap(svg_pixmap("upload", color=palette.accent, size=22, accent=palette.accent))
+        for btn in self._preset_buttons.values():
+            btn.apply_theme(palette)
+        self.refresh_queue_ui()

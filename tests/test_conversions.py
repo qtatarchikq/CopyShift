@@ -1,9 +1,9 @@
 """End-to-end verification tests for CopyShift conversion pipelines."""
 from __future__ import annotations
 
-import asyncio
 import io
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -15,7 +15,6 @@ import openpyxl
 import pptx
 import psutil
 import pymupdf
-from fastapi import UploadFile
 from PIL import Image, ImageDraw
 
 import app.config as app_config
@@ -27,22 +26,10 @@ from app.converters.id_photo import compute_id_sheet_layout, generate_id_photo_b
 from app.converters.images import MM_TO_PT, convert_image_file
 from app.converters.pdf_tools import convert_pdf_file, parse_page_range, release_pdf_memory
 from app.converters.router import run_batch_job, sanitize_filename
-from app.ipc import SingleInstanceGuard, generate_ipc_token
-from app.main import (
-    _resolve_job_dir,
-    clear_uploads,
-    configure_ipc,
-    create_custom_preset,
-    generate_id_photo,
-    get_capabilities,
-    ingest_local_paths,
-    ingest_local_paths_with_stats,
-    internal_ipc_ingest,
-    list_uploaded_files,
-    remove_custom_preset,
-    upload_files,
-)
-from app.models import ConversionOptions, CustomPresetCreate, IdPhotoGenerateRequest, InternalIngestRequest, JobStatus
+from app.ipc import LocalIPCListener, SingleInstanceGuard, forward_to_running_instance, generate_ipc_token
+from app.meta import APP_AUTHOR, APP_VERSION
+from app.models import ConversionOptions, IdPhotoGenerateRequest, JobStatus
+from app.services import CopyShiftCore, expand_local_paths, resolve_job_dir
 from app.updater import (
     _select_installer_asset,
     is_newer_version,
@@ -377,34 +364,27 @@ def main() -> None:
             print(f"  [OK] Invalid page range message: {exc}")
 
         # Test 15: FastAPI endpoints mixed upload (valid + unsupported + empty) & CLI ingest
-        async def _verify_api() -> None:
-            caps_resp = await get_capabilities()
-            caps_json = json.loads(caps_resp.body.decode("utf-8"))
-            assert caps_json["app"]["author"] == "qtatarchikq"
+        # Test 15: Native CopyShiftCore zero-copy ingest + skip + reorder + queue cleanup
+        assert APP_AUTHOR == "qtatarchikq" and APP_VERSION.startswith("2.")
+        junk_file = tmp / "junk.xyz"
+        junk_file.write_bytes(b"1234")
+        core = CopyShiftCore()
+        try:
+            added, skipped = core.ingest_paths([fx["png"], fx["jpg"], junk_file, tmp / "missing.jpg"])
+            assert len(added) == 2 and skipped == 2
+            assert len(core.get_queue()) == 2
+            ids_orig = [q.id for q in core.get_queue()]
+            core.reorder_queue(list(reversed(ids_orig)))
+            assert [q.id for q in core.get_queue()] == list(reversed(ids_orig))
+            assert core.remove_file(ids_orig[0]) is True
+            assert len(core.get_queue()) == 1
+            core.clear_queue()
+            assert len(core.get_queue()) == 0
+        finally:
+            core.shutdown()
+        print("  [OK] Native CopyShiftCore zero-copy ingest, skip, reorder & cleanup verified")
 
-            up_resp = await upload_files(
-                files=[
-                    UploadFile(filename="ok.png", file=io.BytesIO(fx["png"].read_bytes())),
-                    UploadFile(filename="junk.xyz", file=io.BytesIO(b"1234")),
-                    UploadFile(filename="empty.txt", file=io.BytesIO(b"")),
-                ]
-            )
-            up_body = json.loads(up_resp.body.decode("utf-8"))
-            assert len(up_body["uploaded"]) == 1 and len(up_body["skipped"]) == 2
-            listed = await list_uploaded_files()
-            assert len(listed) == 1
-            await clear_uploads()
-            assert len(await list_uploaded_files()) == 0
-
-            ingested = ingest_local_paths([fx["png"], tmp / "missing.jpg"])
-            assert len(ingested) == 1
-            assert len(await list_uploaded_files()) == 1
-            await clear_uploads()
-
-        asyncio.run(_verify_api())
-        print("  [OK] FastAPI mixed upload + skip + CLI ingest + cleanup verified")
-
-        # Test 16: Atomic settings.json + Custom Presets CRUD (isolated temp settings file)
+        # Test 16: Atomic settings.json + Custom Presets CRUD + Theme persistence + Zero-HTTP JSON-TCP IPC
         orig_settings_file = app_config._SETTINGS_FILE
         orig_out_dir = app_config.get_output_dir()
         orig_history_file = app_history._HISTORY_FILE
@@ -412,70 +392,71 @@ def main() -> None:
             app_config._SETTINGS_FILE = tmp / "test_settings.json"
             app_history._HISTORY_FILE = tmp / "test_history.json"
 
-            async def _verify_v11_presets_and_ipc() -> None:
-                # Create custom preset
-                res = await create_custom_preset(
-                    CustomPresetCreate(
-                        name="Тест Договор Ч/Б",
-                        description="",
-                        settings=ConversionOptions(target_format="pdf", color_mode="bw_scan", dpi=300),
-                    )
-                )
-                body = json.loads(res.body.decode("utf-8"))
-                created_id = body["preset"]["id"]
-                assert created_id.startswith("custom_")
-                assert "PDF" in body["preset"]["description"] and "Ч/Б скан" in body["preset"]["description"]
+            # Theme persistence
+            assert app_config.get_theme() == "light"
+            assert app_config.set_theme("dark") == "dark"
+            assert app_config.get_theme() == "dark"
+            assert app_config.set_theme("light") == "light"
 
-                # Changing output_dir must NOT wipe custom_presets!
-                alt_out = tmp / "alt_output"
-                app_config.set_output_dir(alt_out)
-                assert any(p["id"] == created_id for p in app_config.get_custom_presets())
+            # Create custom preset
+            created = app_config.add_custom_preset(
+                {
+                    "id": "custom_unit_01",
+                    "name": "Тест Договор Ч/Б",
+                    "description": "PDF · Ч/Б скан · 300 DPI",
+                    "icon": "custom",
+                    "settings": ConversionOptions(target_format="pdf", color_mode="bw_scan", dpi=300).model_dump(),
+                }
+            )
+            created_id = created["id"]
+            assert created_id == "custom_unit_01"
 
-                # Cannot delete built-in preset
-                from fastapi import HTTPException
-                try:
-                    await remove_custom_preset("passport_a4")
-                    raise AssertionError("Should reject deleting built-in preset")
-                except HTTPException as exc:
-                    assert exc.status_code == 400
+            # Changing output_dir must NOT wipe custom_presets!
+            alt_out = tmp / "alt_output"
+            app_config.set_output_dir(alt_out)
+            assert any(p["id"] == created_id for p in app_config.get_custom_presets())
+            assert app_config.delete_custom_preset("passport_a4") is False
+            assert app_config.delete_custom_preset(created_id) is True
+            assert not any(p["id"] == created_id for p in app_config.get_custom_presets())
 
-                # Delete custom preset cleanly
-                del_res = await remove_custom_preset(created_id)
-                del_body = json.loads(del_res.body.decode("utf-8"))
-                assert del_body["ok"] is True
-                assert not any(p["id"] == created_id for p in app_config.get_custom_presets())
-
-                # Single-Instance IPC auth + focus callback + recursive folder ingest
-                focused = []
-                tok = generate_ipc_token()
-                configure_ipc(tok, on_focus=lambda: focused.append(True))
-
-                try:
-                    await internal_ipc_ingest(InternalIngestRequest(paths=[str(fx["png"])]), x_copyshift_token="wrong")
-                    raise AssertionError("Should reject bad IPC token")
-                except HTTPException as exc:
-                    assert exc.status_code == 403
-
+            # Zero-HTTP LocalIPCListener + forward_to_running_instance + recursive folder expand
+            received_ipc: list[tuple[list[Path], bool]] = []
+            tok = generate_ipc_token()
+            ipc_srv = LocalIPCListener(
+                token=tok,
+                on_ingest=lambda paths, focus: received_ipc.append((paths, focus)),
+            )
+            ipc_port = ipc_srv.start()
+            try:
                 folder_drop = tmp / "client_folder"
                 (folder_drop / "sub").mkdir(parents=True)
                 shutil.copy2(fx["png"], folder_drop / "a.png")
                 shutil.copy2(fx["jpg"], folder_drop / "sub" / "b.jpg")
                 (folder_drop / "ignore.xyz").write_text("nope", encoding="utf-8")
                 (folder_drop / ".hidden.png").write_bytes(fx["png"].read_bytes())
-                (folder_drop / "empty.txt").write_bytes(b"")
 
-                ipc_res = await internal_ipc_ingest(
-                    InternalIngestRequest(paths=[str(folder_drop)], focus=True),
-                    x_copyshift_token=tok,
+                # Wrong token must fail cleanly
+                bad_state = tmp / "bad_inst.json"
+                bad_state.write_text(
+                    json.dumps({"pid": os.getpid(), "port": ipc_port, "token": "wrong_token"}),
+                    encoding="utf-8",
                 )
-                ipc_body = json.loads(ipc_res.body.decode("utf-8"))
-                assert ipc_body["ok"] is True and ipc_body["added"] == 2
-                time.sleep(0.05)
-                assert focused == [True]
-                await clear_uploads()
+                assert forward_to_running_instance([folder_drop], focus=True, timeout=0.4, state_file=bad_state) is False
+                assert received_ipc == []
 
-            asyncio.run(_verify_v11_presets_and_ipc())
-            print("  [OK] Atomic settings.json + Custom Presets CRUD + IPC token auth + recursive folder ingest verified")
+                # Valid token forwards folder + focus
+                good_state = tmp / "good_inst.json"
+                good_state.write_text(
+                    json.dumps({"pid": os.getpid(), "port": ipc_port, "token": tok}),
+                    encoding="utf-8",
+                )
+                assert forward_to_running_instance([folder_drop], focus=True, timeout=2.0, state_file=good_state) is True
+                assert len(received_ipc) == 1 and received_ipc[0][1] is True
+                expanded, exp_skipped = expand_local_paths(received_ipc[0][0])
+                assert len(expanded) == 2 and exp_skipped == 1
+            finally:
+                ipc_srv.stop()
+            print("  [OK] Atomic settings.json + Theme + Custom Presets CRUD + Zero-HTTP JSON-TCP IPC verified")
 
             # Test 17: Single-Instance Named Mutex behavior
             test_mutex = f"Local\\CopyShift_UnitTest_{int(time.time() * 1000)}"
@@ -498,8 +479,8 @@ def main() -> None:
             run_batch_job(h_job, [("h1", fx["png"], fx["png"].name)], ConversionOptions(target_format="jpg"), {})
             entry = app_history.record_job_history(h_job, source="manual", preset_label="Тест JPG")
             assert entry is not None and entry.folder_exists and entry.primary_exists
-            # _resolve_job_dir must find the folder via history even when job is not in in-memory _JOBS
-            resolved_dir = _resolve_job_dir("hist_test_001")
+            # resolve_job_dir must find the folder via history across restarts
+            resolved_dir = resolve_job_dir("hist_test_001")
             assert resolved_dir == Path(h_job.output_dir).resolve()
             # Simulate operator deleting output folder -> history flags gracefully update
             shutil.rmtree(Path(h_job.output_dir), ignore_errors=True)
@@ -617,13 +598,12 @@ def main() -> None:
             id_out_dir = tmp / "id_photo_out"
             app_config.set_output_dir(id_out_dir)
 
-            async def _verify_id_photo_api() -> None:
-                added = ingest_local_paths([portrait_path])
-                assert len(added) == 1
-                fid = added[0].id
-                resp = await generate_id_photo(
-                    IdPhotoGenerateRequest(
-                        file_id=fid,
+            id_core = CopyShiftCore()
+            try:
+                resp = id_core.generate_id_photo(
+                    src_path=portrait_path,
+                    req=IdPhotoGenerateRequest(
+                        file_id="studio",
                         preset_id="35x45",
                         zoom=1.35,
                         fine_angle=4.5,
@@ -640,13 +620,13 @@ def main() -> None:
                         output_format="both",
                         dpi=300,
                         include_single_digital=True,
-                    )
+                    ),
                 )
                 assert len(resp.outputs) == 3  # PDF + JPG + single digital JPG
-                assert resp.zip_url is not None
-                pdf_file = Path(resp.output_dir) / resp.outputs[0].rel_path
-                jpg_file = Path(resp.output_dir) / resp.outputs[1].rel_path
-                single_file = Path(resp.output_dir) / resp.outputs[2].rel_path
+                assert resp.zip_path is not None and resp.zip_path.is_file()
+                pdf_file = resp.output_dir / resp.outputs[0].rel_path
+                jpg_file = resp.output_dir / resp.outputs[1].rel_path
+                single_file = resp.output_dir / resp.outputs[2].rel_path
 
                 # Verify exact millimeter PDF dimensions (100 x 150 mm portrait 2x3 in points)
                 with pymupdf.open(str(pdf_file)) as doc:
@@ -672,10 +652,9 @@ def main() -> None:
                 # Verify shift history recorded the ID photo order
                 hlist = app_history.list_history()
                 assert hlist and hlist[0].job_id == resp.job_id and "3.5×4.5" in hlist[0].preset_label
-                await clear_uploads()
-
-            asyncio.run(_verify_id_photo_api())
-            print("  [OK] ID Photo Studio exact mm PDF (150x100) + 300 DPI JPG + white corner fade + single photo + history verified")
+            finally:
+                id_core.shutdown()
+            print("  [OK] ID Photo Studio exact mm PDF (100x150) + 300 DPI JPG + white corner fade + single photo + history verified")
 
             # Test 22: ONNX AI background remover status, URL allowlist & compositing
             assert ai_bg.is_onnx_available() is True
@@ -691,6 +670,31 @@ def main() -> None:
                 comp.close()
                 dummy_rgba.close()
             print("  [OK] ONNX AI background remover runtime check, URL security & RGBA compositing verified")
+
+            # Test 23: Native PySide6 UI offscreen smoke test (all 8 tabs, themes, preset & ID photo canvas)
+            os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+            from PySide6.QtWidgets import QApplication
+            from app.ui.main_window import CopyShiftMainWindow
+
+            ui_core = CopyShiftCore()
+            qt_app = QApplication.instance() or QApplication(["CopyShiftTest"])
+            win = CopyShiftMainWindow(ui_core)
+            try:
+                for tab_id in ("convert", "id_photo", "watch", "history", "pdf_tools", "ai_tools", "print_layouts", "settings"):
+                    win.navigate_to(tab_id)
+                win.toggle_theme()
+                win.toggle_theme()
+                win.navigate_to("convert")
+                win.convert_page._apply_preset(app_config.COPY_CENTER_PRESETS[0])
+                assert win.convert_page.build_options().sheet_layout == "passport_a4"
+                win.navigate_to("id_photo")
+                win.id_photo_page.load_photo(portrait_path)
+                assert win.id_photo_page._canvas.effective_dpi() >= 250
+                qt_app.processEvents()
+            finally:
+                win.close()
+                ui_core.shutdown()
+            print("  [OK] Native PySide6 UI offscreen test (all 8 tabs, themes, preset & ID photo canvas) verified")
         finally:
             app_config._SETTINGS_FILE = orig_settings_file
             app_config._CURRENT_OUTPUT_DIR = orig_out_dir

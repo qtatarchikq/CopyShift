@@ -51,11 +51,11 @@ jobs:
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
-      - name: Verify JS syntax & Python test suite
+      - name: Run Python & PySide6 test suite
         shell: pwsh
         run: |
-          node --check app/static/app.js
           $env:PYTHONPATH = "."
+          $env:QT_QPA_PLATFORM = "offscreen"
           $env:COPYSHIFT_DISABLE_AUTO_UPDATE = "1"
           python tests/test_conversions.py
 
