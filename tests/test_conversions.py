@@ -5,6 +5,7 @@ import asyncio
 import io
 import json
 import shutil
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -149,6 +150,10 @@ def _make_fixtures(root: Path) -> dict[str, Path]:
 
 
 def main() -> None:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     caps = detect_capabilities()
     print("=== Detected Capabilities ===")
     for k, v in caps.to_public_dict().items():
