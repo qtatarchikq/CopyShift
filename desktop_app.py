@@ -93,7 +93,7 @@ def _run_smoke_test() -> None:
     core = CopyShiftCore()
     qt_app = QApplication.instance() or QApplication(["CopyShift", "--smoke-test"])
     win = CopyShiftMainWindow(core)
-    for page_id in ("convert", "id_photo", "watch", "history", "pdf_tools", "ai_tools", "print_layouts", "settings"):
+    for page_id in ("convert", "id_photo", "watch", "history", "pdf_tools", "ai_tools", "print_layouts", "help", "settings"):
         win.navigate_to(page_id)
     qt_app.processEvents()
     win.close()

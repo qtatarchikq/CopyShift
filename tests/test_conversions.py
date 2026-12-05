@@ -725,8 +725,13 @@ def main() -> None:
             qt_app = QApplication.instance() or QApplication(["CopyShiftTest"])
             win = CopyShiftMainWindow(ui_core)
             try:
-                for tab_id in ("convert", "id_photo", "watch", "history", "pdf_tools", "ai_tools", "print_layouts", "settings"):
+                for tab_id in ("convert", "id_photo", "watch", "history", "pdf_tools", "ai_tools", "print_layouts", "help", "settings"):
                     win.navigate_to(tab_id)
+                win.navigate_to("help")
+                win.help_page._filter_sections("паспорт")
+                assert sum(1 for _, card, _ in win.help_page._cards if not card.isHidden()) >= 2
+                win.help_page._filter_sections("")
+                assert sum(1 for _, card, _ in win.help_page._cards if not card.isHidden()) == 6
                 win.toggle_theme()
                 win.toggle_theme()
                 win.navigate_to("convert")

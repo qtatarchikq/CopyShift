@@ -22,6 +22,7 @@ class CustomTitleBar(QFrame):
     """Seamless frameless header merging cleanly with the left rail and floating workspace sheet."""
 
     theme_toggle_requested = Signal()
+    help_requested = Signal()
     update_chip_clicked = Signal()
     watch_chip_clicked = Signal()
     minimize_requested = Signal()
@@ -89,6 +90,13 @@ class CustomTitleBar(QFrame):
         lay.addWidget(self._update_chip)
         lay.addSpacing(4)
 
+        self._help_btn = QPushButton()
+        self._help_btn.setObjectName("TitleIconBtn")
+        self._help_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._help_btn.setToolTip("Инструкция оператора (F1)")
+        self._help_btn.clicked.connect(self.help_requested.emit)
+        lay.addWidget(self._help_btn)
+
         self._theme_btn = QPushButton()
         self._theme_btn.setObjectName("TitleIconBtn")
         self._theme_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -149,6 +157,7 @@ class CustomTitleBar(QFrame):
     def _refresh_icons(self) -> None:
         p = self._palette
         theme_icon = "sun" if p.is_dark else "moon"
+        self._help_btn.setIcon(svg_icon("help", color=p.text_secondary, size=15))
         self._theme_btn.setIcon(svg_icon(theme_icon, color=p.text_secondary, size=15))
         self._min_btn.setIcon(svg_icon("minimize", color=p.text_secondary, size=13))
         self._max_btn.setIcon(svg_icon("restore" if self._is_maximized else "maximize", color=p.text_secondary, size=13))

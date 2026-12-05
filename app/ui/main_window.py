@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from PySide6.QtCore import QEvent, QPoint, Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QMouseEvent
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QMouseEvent, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -22,6 +22,7 @@ from app.models import HistoryEntry, UpdateStatus, WatchFolderStatus
 from app.services import CopyShiftCore
 from app.ui.icons import clear_icon_cache
 from app.ui.pages.convert_page import ConvertPage
+from app.ui.pages.help_page import HelpPage
 from app.ui.pages.history_page import HistoryPage
 from app.ui.pages.id_photo_page import IdPhotoPage
 from app.ui.pages.settings_page import SettingsPage
@@ -122,6 +123,7 @@ class CopyShiftMainWindow(QMainWindow):
         self.id_photo_page = IdPhotoPage(self._core, self._palette, self)
         self.watch_page = WatchPage(self._core, self._palette, self)
         self.history_page = HistoryPage(self._palette, self)
+        self.help_page = HelpPage(self._palette, self)
         self.settings_page = SettingsPage(self._core, self._palette, self)
 
         self._add_page("convert", self.convert_page)
@@ -134,6 +136,7 @@ class CopyShiftMainWindow(QMainWindow):
             page.navigate_requested.connect(self.navigate_to)
             self._add_page(mod_id, page)
 
+        self._add_page("help", self.help_page)
         self._add_page("settings", self.settings_page)
         self.navigate_to("convert")
 
@@ -143,13 +146,19 @@ class CopyShiftMainWindow(QMainWindow):
 
     def _connect_signals(self) -> None:
         self._titlebar.theme_toggle_requested.connect(self.toggle_theme)
+        self._titlebar.help_requested.connect(lambda: self.navigate_to("help"))
         self._titlebar.watch_chip_clicked.connect(lambda: self.navigate_to("watch"))
         self._titlebar.update_chip_clicked.connect(lambda: self.navigate_to("settings"))
         self._titlebar.minimize_requested.connect(self.showMinimized)
         self._titlebar.maximize_restore_requested.connect(self._toggle_maximize_restore)
         self._titlebar.close_requested.connect(self.close)
 
+        # Global F1 hotkey opens built-in Operator Guide from any tab
+        self._help_shortcut = QShortcut(QKeySequence("F1"), self)
+        self._help_shortcut.activated.connect(lambda: self.navigate_to("help"))
+
         self._sidebar.page_selected.connect(self.navigate_to)
+        self.help_page.navigate_requested.connect(self.navigate_to)
 
         self.convert_page.toast_requested.connect(self.show_toast)
         self.convert_page.history_changed.connect(self._on_history_changed)

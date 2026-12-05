@@ -36,6 +36,7 @@ NAV_ITEMS: List[NavItemSpec] = [
     NavItemSpec("pdf_tools", "PDF-инструменты", "pdf_tools", "upcoming", upcoming=True),
     NavItemSpec("ai_tools", "ИИ-обработка", "ai_tools", "upcoming", upcoming=True),
     NavItemSpec("print_layouts", "Макеты печати", "print_layout", "upcoming", upcoming=True),
+    NavItemSpec("help", "Инструкция", "help", "system"),
     NavItemSpec("settings", "Настройки", "settings", "system"),
 ]
 
