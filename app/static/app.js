@@ -1,6 +1,21 @@
 // CopyShift — Modern Copy-Center Converter Frontend
 
-const TARGET_FORMATS = ["pdf", "jpg", "png", "docx", "webp", "tiff", "xlsx", "csv", "txt", "bmp", "html", "ico"];
+const PRIMARY_FORMATS = ["pdf", "jpg", "png", "docx"];
+const SECONDARY_FORMATS = ["webp", "tiff", "xlsx", "csv", "txt", "bmp", "html", "ico"];
+const TARGET_FORMATS = [...PRIMARY_FORMATS, ...SECONDARY_FORMATS];
+const PRIMARY_FORMAT_HINTS = {
+  pdf: "Печать / A4",
+  jpg: "Фото",
+  png: "Без потерь",
+  docx: "Word",
+};
+const PRESET_ICON_TONES = {
+  "phone-jpg": "tone-emerald",
+  "pdf-images": "tone-emerald",
+  "doc-pdf": "tone-amber",
+  "compress": "tone-amber",
+  "bw-scan": "tone-slate",
+};
 
 const PRESET_ICONS = {
   "passport": `<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3.5" y="2.5" width="13" height="15" rx="1.8"/><rect x="5.5" y="4.5" width="9" height="4.5" rx=".8"/><rect x="5.5" y="11" width="9" height="4.5" rx=".8"/></svg>`,
@@ -84,6 +99,7 @@ const els = {
   queueSection: document.getElementById("queueSection"),
   queueCountBadge: document.getElementById("queueCountBadge"),
   queueTotalSize: document.getElementById("queueTotalSize"),
+  queueReorderHint: document.getElementById("queueReorderHint"),
   fileList: document.getElementById("fileList"),
   resultBanner: document.getElementById("resultBanner"),
   resultBannerTitle: document.getElementById("resultBannerTitle"),
@@ -103,9 +119,22 @@ const els = {
   btnOpenHelp: document.getElementById("btnOpenHelp"),
   btnOpenSettings: document.getElementById("btnOpenSettings"),
   convertForm: document.getElementById("convertForm"),
+  activeModeText: document.getElementById("activeModeText"),
+  btnResetOptions: document.getElementById("btnResetOptions"),
   targetFormatGrid: document.getElementById("targetFormatGrid"),
+  btnToggleMoreFormats: document.getElementById("btnToggleMoreFormats"),
+  moreFormatsGrid: document.getElementById("moreFormatsGrid"),
   activeFormatPill: document.getElementById("activeFormatPill"),
   mergeBlock: document.getElementById("mergeBlock"),
+  qualityColorBlock: document.getElementById("qualityColorBlock"),
+  qualitySummaryText: document.getElementById("qualitySummaryText"),
+  dpiFieldGroup: document.getElementById("dpiFieldGroup"),
+  colorFieldGroup: document.getElementById("colorFieldGroup"),
+  qualityFieldGroup: document.getElementById("qualityFieldGroup"),
+  pdfToolsDisclosure: document.getElementById("pdfToolsDisclosure"),
+  pdfSummaryText: document.getElementById("pdfSummaryText"),
+  imageToolsDisclosure: document.getElementById("imageToolsDisclosure"),
+  imageSummaryText: document.getElementById("imageSummaryText"),
   optSheetLayout: document.getElementById("optSheetLayout"),
   sheetLayoutExtras: document.getElementById("sheetLayoutExtras"),
   optSheetGapMm: document.getElementById("optSheetGapMm"),
@@ -501,8 +530,9 @@ function renderPresets(presets) {
     btn.className = `preset-card${isCustom ? " is-custom" : ""}`;
     btn.dataset.presetId = preset.id;
     btn.setAttribute("aria-pressed", state.activePresetId === preset.id ? "true" : "false");
+    const iconTone = PRESET_ICON_TONES[preset.icon] || "";
     btn.innerHTML = `
-      <span class="preset-icon">${PRESET_ICONS[preset.icon] || PRESET_ICONS["doc-pdf"]}</span>
+      <span class="preset-icon ${iconTone}">${PRESET_ICONS[preset.icon] || PRESET_ICONS["doc-pdf"]}</span>
       <span>
         <span class="preset-name-row">
           <span class="preset-name"></span>
@@ -513,6 +543,7 @@ function renderPresets(presets) {
     `;
     btn.querySelector(".preset-name").textContent = preset.name;
     btn.querySelector(".preset-desc").textContent = preset.description || "";
+    if (preset.description) btn.title = preset.description;
     btn.addEventListener("click", () => applyPreset(preset));
     wrap.appendChild(btn);
 
@@ -597,8 +628,139 @@ function applyPreset(preset) {
   }
 
   renderFileList();
+  syncControlPanelContext();
   updateConvertButton();
   showToast(`Включён сценарий «${preset.name}»`);
+}
+
+function resetConversionOptions() {
+  setActivePresetHighlight(null);
+  state.targetFormat = "pdf";
+  els.activeFormatPill.textContent = "PDF";
+  els.optSheetLayout.value = "single";
+  els.sheetLayoutExtras.hidden = true;
+  els.optSheetGapMm.value = "6";
+  els.optCutLines.checked = false;
+  els.optAutoRotateLayout.checked = true;
+  els.optRepeatSingle.checked = true;
+  els.optMergePdf.checked = false;
+  els.mergedNameWrap.hidden = true;
+  els.optMergedFilename.value = "Документ_печать";
+  els.optQuality.value = "92";
+  els.qualityOutput.textContent = "92%";
+  updateRangeProgress(els.optQuality);
+  const dpi300 = document.querySelector('input[name="dpi"][value="300"]');
+  if (dpi300) dpi300.checked = true;
+  els.optColorMode.value = "original";
+  els.optPageSize.value = "a4_auto";
+  els.optMarginMm.value = "6";
+  els.optFitMode.value = "contain";
+  els.optPdfCompress.value = "none";
+  els.optPageRange.value = "";
+  els.optSplitPages.checked = false;
+  els.optFitExcel.checked = true;
+  els.optResizePreset.value = "original";
+  els.customSizeFields.hidden = true;
+  els.optCustomW.value = "";
+  els.optCustomH.value = "";
+  els.optRotation.value = "0";
+  els.optMultipageTiff.checked = false;
+
+  for (const [fid, ov] of state.overrides.entries()) {
+    delete ov.target_format;
+    if (Object.keys(ov).length === 0) state.overrides.delete(fid);
+  }
+
+  if (els.moreFormatsGrid) {
+    els.moreFormatsGrid.hidden = true;
+    els.btnToggleMoreFormats?.setAttribute("aria-expanded", "false");
+  }
+
+  renderTargetFormatGrid();
+  renderFileList();
+  syncControlPanelContext();
+  updateConvertButton();
+  showToast("Параметры сброшены к стандартным");
+}
+
+function syncControlPanelContext() {
+  const fmt = state.targetFormat;
+  const isPdf = fmt === "pdf";
+  const isTextOrTable = ["docx", "xlsx", "csv", "txt", "html"].includes(fmt);
+  const isLosslessImg = ["png", "bmp", "ico", "tiff"].includes(fmt);
+  const hasPdfOrOfficeInput = state.files.some((f) => f.category !== "image");
+
+  if (els.mergeBlock) els.mergeBlock.hidden = !isPdf;
+  if (els.qualityColorBlock) els.qualityColorBlock.hidden = isTextOrTable;
+  if (els.qualityFieldGroup) els.qualityFieldGroup.hidden = isTextOrTable || isLosslessImg;
+  if (els.pdfToolsDisclosure) {
+    els.pdfToolsDisclosure.hidden = !isPdf && !hasPdfOrOfficeInput;
+  }
+  if (els.imageToolsDisclosure) {
+    els.imageToolsDisclosure.hidden = isTextOrTable;
+  }
+
+  if (els.qualitySummaryText) {
+    const dpiVal = document.querySelector('input[name="dpi"]:checked')?.value || "300";
+    const colorMap = { original: "Цветной", grayscale: "Ч/Б", bw_scan: "Ч/Б скан" };
+    const qParts = [`${dpiVal} DPI`, colorMap[els.optColorMode.value] || "Цветной"];
+    if (!isLosslessImg) qParts.push(`${els.optQuality.value}%`);
+    els.qualitySummaryText.textContent = qParts.join(" · ");
+  }
+
+  // Live 1-line summary badges inside collapsed <summary> triggers
+  if (els.pdfSummaryText) {
+    const pageMap = {
+      a4_auto: "A4 авто",
+      a4_portrait: "A4 книжн.",
+      a4_landscape: "A4 альб.",
+      a3_auto: "A3 авто",
+      photo_10x15: "10×15 см",
+      original: "Как фото",
+    };
+    const compMap = { light: "лёгкое сжатие", medium: "Госуслуги", strong: "сильное сжатие" };
+    const pParts = [pageMap[els.optPageSize.value] || "A4", `поля ${els.optMarginMm.value} мм`];
+    if (els.optPdfCompress.value !== "none") pParts.push(compMap[els.optPdfCompress.value]);
+    if (els.optPageRange.value.trim()) pParts.push(`стр. ${els.optPageRange.value.trim()}`);
+    if (els.optSplitPages.checked) pParts.push("разбить");
+    els.pdfSummaryText.textContent = pParts.join(" · ");
+  }
+
+  if (els.imageSummaryText) {
+    const resMap = {
+      original: "Оригинал",
+      a4_300: "A4 300 DPI",
+      photo_10x15: "10×15 см",
+      max_2560: "≤2560 px",
+      max_1920: "≤1920 px",
+      custom: "Свой размер",
+    };
+    const iParts = [resMap[els.optResizePreset.value] || "Оригинал"];
+    if (els.optRotation.value !== "0") iParts.push(`↻ ${els.optRotation.value}°`);
+    if (els.optMultipageTiff.checked && fmt === "tiff") iParts.push("многостр. TIFF");
+    els.imageSummaryText.textContent = iParts.join(" · ");
+  }
+
+  // Active mode bar & Reset button visibility
+  if (els.activeModeText) {
+    const opts = collectConversionPayload().options;
+    els.activeModeText.textContent = state.activePresetName
+      ? `Сценарий: ${state.activePresetName}`
+      : summarizeCurrentOptions(opts);
+  }
+  if (els.btnResetOptions) {
+    const isNonDefault =
+      Boolean(state.activePresetId) ||
+      fmt !== "pdf" ||
+      els.optSheetLayout.value !== "single" ||
+      els.optMergePdf.checked ||
+      els.optColorMode.value !== "original" ||
+      els.optPdfCompress.value !== "none" ||
+      els.optRotation.value !== "0" ||
+      els.optResizePreset.value !== "original" ||
+      Boolean(els.optPageRange.value.trim());
+    els.btnResetOptions.hidden = !isNonDefault;
+  }
 }
 
 function summarizeCurrentOptions(opts) {
@@ -693,7 +855,6 @@ function setTargetFormat(fmt, clearPreset = true) {
   if (clearPreset) setActivePresetHighlight(null);
 
   const isPdf = state.targetFormat === "pdf";
-  els.mergeBlock.hidden = !isPdf;
   if (!isPdf) {
     els.optSheetLayout.value = "single";
     els.sheetLayoutExtras.hidden = true;
@@ -701,8 +862,14 @@ function setTargetFormat(fmt, clearPreset = true) {
     els.mergedNameWrap.hidden = true;
   }
 
+  if (SECONDARY_FORMATS.includes(state.targetFormat) && els.moreFormatsGrid?.hidden) {
+    els.moreFormatsGrid.hidden = false;
+    els.btnToggleMoreFormats?.setAttribute("aria-expanded", "true");
+  }
+
   renderTargetFormatGrid();
   renderFileList();
+  syncControlPanelContext();
   updateConvertButton();
 }
 
@@ -718,22 +885,37 @@ function getCommonOrAnyAllowedTargets() {
 function renderTargetFormatGrid() {
   const allowed = getCommonOrAnyAllowedTargets();
   const matrix = state.capabilities?.output_matrix;
-  const availableFormats = TARGET_FORMATS.filter((fmt) => {
+  const isAvailable = (fmt) => {
     if (!matrix) return true;
     return Object.values(matrix).some((arr) => arr.includes(fmt));
-  });
+  };
 
   els.targetFormatGrid.innerHTML = "";
-  for (const fmt of availableFormats) {
+  for (const fmt of PRIMARY_FORMATS.filter(isAvailable)) {
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "fmt-btn";
+    btn.className = "fmt-btn is-primary";
     btn.setAttribute("role", "radio");
     btn.setAttribute("aria-checked", state.targetFormat === fmt ? "true" : "false");
-    btn.textContent = fmt.toUpperCase();
     btn.disabled = state.files.length > 0 && !allowed.has(fmt);
+    btn.innerHTML = `<span class="fmt-code">${fmt.toUpperCase()}</span><span class="fmt-hint">${PRIMARY_FORMAT_HINTS[fmt] || ""}</span>`;
     btn.addEventListener("click", () => setTargetFormat(fmt));
     els.targetFormatGrid.appendChild(btn);
+  }
+
+  if (els.moreFormatsGrid) {
+    els.moreFormatsGrid.innerHTML = "";
+    for (const fmt of SECONDARY_FORMATS.filter(isAvailable)) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "fmt-btn";
+      btn.setAttribute("role", "radio");
+      btn.setAttribute("aria-checked", state.targetFormat === fmt ? "true" : "false");
+      btn.textContent = fmt.toUpperCase();
+      btn.disabled = state.files.length > 0 && !allowed.has(fmt);
+      btn.addEventListener("click", () => setTargetFormat(fmt));
+      els.moreFormatsGrid.appendChild(btn);
+    }
   }
 }
 
@@ -755,6 +937,7 @@ function appendUploadedFilesToQueue(uploaded, { silent = false, toastText = "" }
 
   renderTargetFormatGrid();
   renderFileList();
+  syncControlPanelContext();
   updateConvertButton();
   if (!silent) {
     showToast(toastText || `Добавлено файлов: ${fresh.length}`, "success");
@@ -1007,6 +1190,9 @@ function renderFileList() {
   els.queueCountBadge.textContent = String(state.files.length);
   const totalBytes = state.files.reduce((sum, f) => sum + (f.size_bytes || 0), 0);
   els.queueTotalSize.textContent = hasFiles ? formatBytes(totalBytes) : "";
+  if (els.queueReorderHint) {
+    els.queueReorderHint.hidden = state.files.length < 2;
+  }
 
   els.fileList.innerHTML = "";
   const isMergeMode = isUnifiedPdfMode();
@@ -1374,6 +1560,7 @@ async function removeFile(fileId) {
   }
   renderTargetFormatGrid();
   renderFileList();
+  syncControlPanelContext();
   updateConvertButton();
 }
 
@@ -1385,6 +1572,7 @@ async function clearQueue() {
   await fetch("/api/files", { method: "DELETE" }).catch(() => {});
   renderTargetFormatGrid();
   renderFileList();
+  syncControlPanelContext();
   updateConvertButton();
 }
 
@@ -3243,6 +3431,13 @@ function initEvents() {
     }
   });
 
+  els.btnResetOptions.addEventListener("click", resetConversionOptions);
+  els.btnToggleMoreFormats.addEventListener("click", () => {
+    const nextOpen = els.moreFormatsGrid.hidden;
+    els.moreFormatsGrid.hidden = !nextOpen;
+    els.btnToggleMoreFormats.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+  });
+
   // Controls
   els.optSheetLayout.addEventListener("change", () => {
     const layout = els.optSheetLayout.value;
@@ -3265,6 +3460,7 @@ function initEvents() {
     }
     setActivePresetHighlight(null);
     renderFileList();
+    syncControlPanelContext();
     updateConvertButton();
   });
 
@@ -3276,6 +3472,7 @@ function initEvents() {
     els.mergedNameWrap.hidden = !els.optMergePdf.checked;
     setActivePresetHighlight(null);
     renderFileList();
+    syncControlPanelContext();
     updateConvertButton();
   });
 
@@ -3283,12 +3480,14 @@ function initEvents() {
     els.qualityOutput.textContent = `${els.optQuality.value}%`;
     updateRangeProgress(els.optQuality);
     setActivePresetHighlight(null);
+    syncControlPanelContext();
   });
   updateRangeProgress(els.optQuality);
 
   els.optResizePreset.addEventListener("change", () => {
     els.customSizeFields.hidden = els.optResizePreset.value !== "custom";
     setActivePresetHighlight(null);
+    syncControlPanelContext();
   });
 
   // Clear preset highlight when user tweaks any manual parameter
@@ -3308,11 +3507,18 @@ function initEvents() {
     els.optAutoRotateLayout,
     els.optRepeatSingle,
   ]) {
-    ctrl.addEventListener("change", () => setActivePresetHighlight(null));
+    ctrl.addEventListener("change", () => {
+      setActivePresetHighlight(null);
+      syncControlPanelContext();
+    });
   }
   for (const r of document.querySelectorAll('input[name="dpi"]')) {
-    r.addEventListener("change", () => setActivePresetHighlight(null));
+    r.addEventListener("change", () => {
+      setActivePresetHighlight(null);
+      syncControlPanelContext();
+    });
   }
+  syncControlPanelContext();
 
   els.convertForm.addEventListener("submit", runConversion);
 
