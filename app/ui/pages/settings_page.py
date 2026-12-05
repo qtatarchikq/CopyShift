@@ -8,7 +8,6 @@ from typing import Optional
 from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QCheckBox,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -29,7 +28,7 @@ from app.meta import APP_AUTHOR, APP_COPYRIGHT, APP_DESCRIPTION, APP_NAME, APP_V
 from app.models import UpdateStatus
 from app.services import CopyShiftCore, format_bytes, open_path_in_os
 from app.ui.theme import ThemePalette
-from app.ui.widgets import SegmentedControl
+from app.ui.widgets import SegmentedControl, ToggleSwitch
 
 
 class SettingsPage(QWidget):
@@ -140,8 +139,10 @@ class SettingsPage(QWidget):
         self._upd_progress.setVisible(False)
         ul.addWidget(self._upd_progress)
 
-        self._chk_upd_start = QCheckBox("Тихо проверять обновления при запуске программы")
-        self._chk_upd_start.setChecked(self._core.update_service.get_status().check_on_start)
+        self._chk_upd_start = ToggleSwitch(
+            "Тихо проверять обновления при запуске программы",
+            checked=self._core.update_service.get_status().check_on_start,
+        )
         self._chk_upd_start.toggled.connect(self._on_upd_pref_toggled)
         ul.addWidget(self._chk_upd_start)
 
@@ -256,7 +257,7 @@ class SettingsPage(QWidget):
         ]
         for idx, (title, detail, ok) in enumerate(rows):
             box = QFrame()
-            box.setObjectName("CollapsibleBox")
+            box.setObjectName("TonalCard")
             bl = QHBoxLayout(box)
             bl.setContentsMargins(10, 8, 10, 8)
             col = QVBoxLayout()
@@ -324,3 +325,5 @@ class SettingsPage(QWidget):
     def apply_theme(self, palette: ThemePalette) -> None:
         self._palette = palette
         self._seg_theme.set_value(palette.name, emit=False)
+        self._seg_theme.set_theme(palette.is_dark, palette.accent)
+        self._chk_upd_start.set_theme(palette.accent, palette.is_dark, palette.text_secondary)

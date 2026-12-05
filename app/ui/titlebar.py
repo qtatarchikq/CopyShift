@@ -1,4 +1,4 @@
-"""Custom frameless top titlebar with brand emblem, breadcrumb, status chips and window controls."""
+"""Unified seamless frameless titlebar for CopyShift v2.0 Light/Dark Pro shell."""
 from __future__ import annotations
 
 from typing import Optional
@@ -19,7 +19,7 @@ from app.ui.theme import ThemePalette
 
 
 class CustomTitleBar(QFrame):
-    """Native-feeling frameless desktop titlebar supporting Qt 6 system move & double-click maximize."""
+    """Seamless frameless header merging cleanly with the left rail and floating workspace sheet."""
 
     theme_toggle_requested = Signal()
     update_chip_clicked = Signal()
@@ -31,16 +31,22 @@ class CustomTitleBar(QFrame):
     def __init__(self, palette: ThemePalette, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setObjectName("CustomTitleBar")
-        self.setFixedHeight(44)
+        self.setFixedHeight(46)
         self._palette = palette
         self._is_maximized = False
         self._close_hovered = False
 
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(14, 0, 10, 0)
+        lay.setContentsMargins(16, 4, 12, 2)
         lay.setSpacing(8)
 
-        # Brand emblem + name + version
+        # Left brand cluster aligned cleanly over sidebar width
+        brand_box = QWidget()
+        brand_box.setFixedWidth(232)
+        b_lay = QHBoxLayout(brand_box)
+        b_lay.setContentsMargins(0, 0, 0, 0)
+        b_lay.setSpacing(8)
+
         self._logo_lbl = QLabel()
         self._logo_lbl.setFixedSize(24, 24)
         self._logo_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
@@ -49,33 +55,31 @@ class CustomTitleBar(QFrame):
         self._brand_lbl.setObjectName("BrandNameLabel")
         self._brand_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 
-        self._ver_chip = QLabel(f"v{APP_VERSION}")
+        self._ver_chip = QLabel(APP_VERSION[:3])
         self._ver_chip.setObjectName("VersionChip")
         self._ver_chip.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 
-        self._sep_lbl = QLabel("·")
-        self._sep_lbl.setObjectName("TitleBreadcrumb")
-        self._sep_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        b_lay.addWidget(self._logo_lbl)
+        b_lay.addWidget(self._brand_lbl)
+        b_lay.addWidget(self._ver_chip)
+        b_lay.addStretch(1)
 
         self._breadcrumb_lbl = QLabel("Конвертация")
         self._breadcrumb_lbl.setObjectName("TitleBreadcrumb")
         self._breadcrumb_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 
-        lay.addWidget(self._logo_lbl)
-        lay.addWidget(self._brand_lbl)
-        lay.addWidget(self._ver_chip)
-        lay.addWidget(self._sep_lbl)
+        lay.addWidget(brand_box)
         lay.addWidget(self._breadcrumb_lbl)
         lay.addStretch(1)
 
-        # Live status chips (Watch active / Update ready)
+        # Live status chips
         self._watch_chip = QPushButton("● Автопапка активна")
         self._watch_chip.setObjectName("TitleStatusChip")
         self._watch_chip.setCursor(Qt.CursorShape.PointingHandCursor)
         self._watch_chip.setVisible(False)
         self._watch_chip.clicked.connect(self.watch_chip_clicked.emit)
 
-        self._update_chip = QPushButton("Доступно обновление")
+        self._update_chip = QPushButton("Обновление")
         self._update_chip.setObjectName("TitleUpdateChip")
         self._update_chip.setCursor(Qt.CursorShape.PointingHandCursor)
         self._update_chip.setVisible(False)
@@ -85,7 +89,6 @@ class CustomTitleBar(QFrame):
         lay.addWidget(self._update_chip)
         lay.addSpacing(4)
 
-        # Quick theme toggle
         self._theme_btn = QPushButton()
         self._theme_btn.setObjectName("TitleIconBtn")
         self._theme_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -93,7 +96,6 @@ class CustomTitleBar(QFrame):
         self._theme_btn.clicked.connect(self.theme_toggle_requested.emit)
         lay.addWidget(self._theme_btn)
 
-        # Window controls
         self._min_btn = QPushButton()
         self._min_btn.setObjectName("TitleIconBtn")
         self._min_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -130,16 +132,13 @@ class CustomTitleBar(QFrame):
 
     def set_update_available(self, version: str) -> None:
         if version:
-            self._update_chip.setText(f"Обновление v{version}")
+            self._update_chip.setText(f"Доступна v{version}")
             self._update_chip.setVisible(True)
         else:
             self._update_chip.setVisible(False)
 
     def set_maximized_state(self, maximized: bool) -> None:
         self._is_maximized = bool(maximized)
-        self.setProperty("maximized", "true" if maximized else "false")
-        self.style().unpolish(self)
-        self.style().polish(self)
         self._refresh_icons()
 
     def apply_theme(self, palette: ThemePalette) -> None:
@@ -149,12 +148,12 @@ class CustomTitleBar(QFrame):
 
     def _refresh_icons(self) -> None:
         p = self._palette
-        theme_icon = "sun" if p.name == "dark" else "moon"
-        self._theme_btn.setIcon(svg_icon(theme_icon, color=p.text_secondary, size=16))
-        self._min_btn.setIcon(svg_icon("minimize", color=p.text_secondary, size=14))
-        self._max_btn.setIcon(svg_icon("restore" if self._is_maximized else "maximize", color=p.text_secondary, size=14))
+        theme_icon = "sun" if p.is_dark else "moon"
+        self._theme_btn.setIcon(svg_icon(theme_icon, color=p.text_secondary, size=15))
+        self._min_btn.setIcon(svg_icon("minimize", color=p.text_secondary, size=13))
+        self._max_btn.setIcon(svg_icon("restore" if self._is_maximized else "maximize", color=p.text_secondary, size=13))
         close_col = "#FFFFFF" if self._close_hovered else p.text_secondary
-        self._close_btn.setIcon(svg_icon("close", color=close_col, size=14))
+        self._close_btn.setIcon(svg_icon("close", color=close_col, size=13))
 
     def eventFilter(self, obj, event) -> bool:
         if obj is self._close_btn:

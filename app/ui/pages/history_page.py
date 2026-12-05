@@ -255,3 +255,4 @@ class HistoryPage(QWidget):
 
     def apply_theme(self, palette: ThemePalette) -> None:
         self._palette = palette
+        self._seg_source.set_theme(palette.is_dark, palette.accent)

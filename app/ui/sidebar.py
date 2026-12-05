@@ -1,10 +1,10 @@
-"""Declarative left navigation sidebar with active workspaces and future roadmap categories."""
+"""Seamless categorized left sidebar with raised animated sliding accent indicator pill."""
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Dict, List, Optional
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEasingCurve, Qt, QVariantAnimation, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -48,14 +48,14 @@ class _NavButton(QPushButton):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setProperty("active", "false")
         self.setProperty("upcoming", "true" if spec.upcoming else "false")
-        self.setMinimumHeight(38)
+        self.setMinimumHeight(36)
 
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(9, 6, 8, 6)
+        lay.setContentsMargins(13, 5, 8, 5)
         lay.setSpacing(8)
 
         self._icon_lbl = QLabel()
-        self._icon_lbl.setFixedSize(18, 18)
+        self._icon_lbl.setFixedSize(17, 17)
         self._icon_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 
         self._text_lbl = QLabel(spec.title)
@@ -86,11 +86,9 @@ class _NavButton(QPushButton):
             col = palette.accent if not self.spec.upcoming else palette.text
         else:
             col = palette.text_muted if self.spec.upcoming else palette.text_secondary
-        self._icon_lbl.setPixmap(svg_pixmap(self.spec.icon_name, color=col, size=17, accent=palette.accent))
-        text_col = palette.accent_text if (active and not self.spec.upcoming) else (
-            palette.text if active else (palette.text_muted if self.spec.upcoming else palette.text_secondary)
-        )
-        weight = "700" if active else ("500" if self.spec.upcoming else "600")
+        self._icon_lbl.setPixmap(svg_pixmap(self.spec.icon_name, color=col, size=16, accent=palette.accent))
+        text_col = palette.text if active else (palette.text_muted if self.spec.upcoming else palette.text_secondary)
+        weight = "600" if active else "500"
         self._text_lbl.setStyleSheet(f"color: {text_col}; font-weight: {weight}; font-size: 13px;")
 
     def set_badge(self, text: str, green: bool = False) -> None:
@@ -107,21 +105,27 @@ class _NavButton(QPushButton):
 
 
 class NavigationSidebar(QFrame):
-    """Fixed-width categorized sidebar rail for CopyShift v2.0."""
+    """Seamless left rail with a raised sliding Indigo accent indicator capsule."""
 
     page_selected = Signal(str)
 
     def __init__(self, palette: ThemePalette, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setObjectName("NavSidebar")
-        self.setFixedWidth(244)
+        self.setFixedWidth(250)
         self._palette = palette
         self._active_id = "convert"
         self._buttons: Dict[str, _NavButton] = {}
+        self._indicator_y: float = -1.0
+
+        self._ind_anim = QVariantAnimation(self)
+        self._ind_anim.setDuration(175)
+        self._ind_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._ind_anim.valueChanged.connect(self._on_ind_move)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(10, 10, 10, 10)
-        root.setSpacing(3)
+        root.setContentsMargins(10, 4, 8, 12)
+        root.setSpacing(2)
 
         work_hdr = QLabel("РАБОТА")
         work_hdr.setObjectName("NavSectionHeader")
@@ -129,39 +133,43 @@ class NavigationSidebar(QFrame):
 
         for spec in NAV_ITEMS:
             if spec.group == "work":
-                btn = self._create_btn(spec)
-                root.addWidget(btn)
+                root.addWidget(self._create_btn(spec))
 
-        root.addSpacing(10)
-        soon_hdr = QLabel("СКОРО В COPYSHIFT")
+        root.addSpacing(12)
+        soon_hdr = QLabel("В РАЗРАБОТКЕ")
         soon_hdr.setObjectName("NavSectionHeader")
         root.addWidget(soon_hdr)
 
         for spec in NAV_ITEMS:
             if spec.group == "upcoming":
-                btn = self._create_btn(spec)
-                root.addWidget(btn)
+                root.addWidget(self._create_btn(spec))
 
         root.addStretch(1)
 
         sep = QFrame()
         sep.setFrameShape(QFrame.Shape.HLine)
         sep.setFixedHeight(1)
-        sep.setStyleSheet(f"background-color: {palette.sidebar_border}; border: none;")
+        sep.setStyleSheet(f"background-color: {palette.hairline}; border: none;")
         self._sep = sep
         root.addWidget(sep)
         root.addSpacing(6)
 
         for spec in NAV_ITEMS:
             if spec.group == "system":
-                btn = self._create_btn(spec)
-                root.addWidget(btn)
+                root.addWidget(self._create_btn(spec))
 
-        footer = QLabel(f"CopyShift v{APP_VERSION} · Офлайн")
+        footer = QLabel(f"CopyShift {APP_VERSION} · Офлайн")
         footer.setObjectName("SidebarFooter")
         root.addWidget(footer)
 
-        self.set_active_page("convert")
+        # Raised floating accent capsule (renders cleanly ON TOP of active white button!)
+        self._indicator_pill = QFrame(self)
+        self._indicator_pill.setFixedSize(3, 18)
+        self._indicator_pill.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._indicator_pill.setStyleSheet(f"background-color: {palette.accent}; border-radius: 1.5px; border: none;")
+        self._indicator_pill.raise_()
+
+        self.set_active_page("convert", animate=False)
 
     def _create_btn(self, spec: NavItemSpec) -> _NavButton:
         btn = _NavButton(spec, self)
@@ -169,16 +177,59 @@ class NavigationSidebar(QFrame):
         self._buttons[spec.page_id] = btn
         return btn
 
-    def set_active_page(self, page_id: str) -> None:
+    def _place_pill(self, y: float) -> None:
+        if y < 0:
+            self._indicator_pill.setVisible(False)
+            return
+        self._indicator_pill.setVisible(True)
+        self._indicator_pill.move(13, int(round(y)))
+        self._indicator_pill.raise_()
+
+    def _on_ind_move(self, val: object) -> None:
+        self._indicator_y = float(val)  # type: ignore[arg-type]
+        self._place_pill(self._indicator_y)
+
+    def _target_indicator_y(self) -> float:
+        btn = self._buttons.get(self._active_id)
+        if not btn or btn.height() <= 0:
+            return -1.0
+        return float(btn.y()) + (btn.height() - 18.0) / 2.0
+
+    def set_active_page(self, page_id: str, animate: bool = True) -> None:
         self._active_id = page_id
         for pid, btn in self._buttons.items():
             btn.set_active(pid == page_id, self._palette)
 
+        target_y = self._target_indicator_y()
+        if target_y < 0:
+            return
+        if animate and self._indicator_y >= 0:
+            self._ind_anim.stop()
+            self._ind_anim.setStartValue(self._indicator_y)
+            self._ind_anim.setEndValue(target_y)
+            self._ind_anim.start()
+        else:
+            self._ind_anim.stop()
+            self._indicator_y = target_y
+            self._place_pill(self._indicator_y)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._indicator_y = self._target_indicator_y()
+        self._place_pill(self._indicator_y)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._indicator_y = self._target_indicator_y()
+        self._place_pill(self._indicator_y)
+
     def apply_theme(self, palette: ThemePalette) -> None:
         self._palette = palette
-        self._sep.setStyleSheet(f"background-color: {palette.sidebar_border}; border: none;")
+        self._sep.setStyleSheet(f"background-color: {palette.hairline}; border: none;")
+        self._indicator_pill.setStyleSheet(f"background-color: {palette.accent}; border-radius: 1.5px; border: none;")
         for pid, btn in self._buttons.items():
             btn.apply_theme(palette, pid == self._active_id)
+        self._indicator_pill.raise_()
 
     def set_badge(self, page_id: str, text: str, green: bool = False) -> None:
         btn = self._buttons.get(page_id)

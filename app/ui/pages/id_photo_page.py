@@ -22,7 +22,6 @@ from PySide6.QtGui import (
     QWheelEvent,
 )
 from PySide6.QtWidgets import (
-    QCheckBox,
     QColorDialog,
     QComboBox,
     QFileDialog,
@@ -34,7 +33,6 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
-    QSlider,
     QVBoxLayout,
     QWidget,
 )
@@ -66,7 +64,7 @@ from app.services import (
 )
 from app.ui.dialogs import NativePreviewDialog
 from app.ui.theme import ThemePalette
-from app.ui.widgets import SegmentedControl, pil_to_qpixmap
+from app.ui.widgets import ModernSlider, SegmentedControl, ToggleSwitch, apply_soft_shadow, pil_to_qpixmap
 
 
 class _AiCutoutWorker(QObject):
@@ -274,7 +272,8 @@ class IdPhotoCanvasWidget(QWidget):
 
         if self._display_pm is None or self._src_w <= 0 or self._src_h <= 0:
             # Clean empty drop prompt inside frame
-            p.setPen(QPen(QColor(self._palette.border_strong), 2, Qt.PenStyle.DashLine))
+            dash_col = QColor(255, 255, 255, 36) if self._palette.is_dark else QColor(15, 23, 42, 40)
+            p.setPen(QPen(dash_col, 1.5, Qt.PenStyle.DashLine))
             p.setBrush(QColor(self._palette.card_bg))
             p.drawRoundedRect(frame, 12, 12)
             p.setPen(QColor(self._palette.text_secondary))
@@ -465,14 +464,16 @@ class SheetDiagramWidget(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
+        # Clean borderless tonal diagram box with delicate native hairline
         outer = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
-        p.setPen(QPen(QColor(self._palette.border), 1))
-        p.setBrush(QColor(self._palette.surface_alt))
-        p.drawRoundedRect(outer, 9, 9)
+        hair_col = QColor(255, 255, 255, 20) if self._palette.is_dark else QColor(15, 23, 42, 20)
+        p.setPen(QPen(hair_col, 1.0))
+        p.setBrush(QColor(self._palette.tile_bg))
+        p.drawRoundedRect(outer, 10, 10)
 
         if self._layout is None:
             p.setPen(QColor(self._palette.danger))
-            p.setFont(QFont("Segoe UI", 9))
+            p.setFont(QFont("Inter", 9))
             p.drawText(outer.adjusted(10, 6, -10, -6), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, self._error)
             p.end()
             return
@@ -486,12 +487,14 @@ class SheetDiagramWidget(QWidget):
         sx = box.left() + (box.width() - sw) / 2.0
         sy = box.top() + (box.height() - sh) / 2.0
 
-        p.setPen(QPen(QColor(self._palette.border_strong), 1))
+        sheet_edge = QColor(255, 255, 255, 40) if self._palette.is_dark else QColor(15, 23, 42, 36)
+        p.setPen(QPen(sheet_edge, 1.0))
         p.setBrush(QColor("#FFFFFF"))
         p.drawRect(QRectF(sx, sy, sw, sh))
 
+        slot_fill = QColor(79, 70, 229, 44) if self._palette.is_dark else QColor(79, 70, 229, 26)
         p.setPen(QPen(QColor(self._palette.accent), 0.9))
-        p.setBrush(QColor(self._palette.accent_soft))
+        p.setBrush(slot_fill)
         for x0, y0, x1, y1 in ly.slot_rects_mm():
             r = QRectF(sx + x0 * scale, sy + y0 * scale, (x1 - x0) * scale, (y1 - y0) * scale)
             p.drawRect(r)
@@ -547,23 +550,25 @@ class IdPhotoPage(QWidget):
 
     def _build_ui(self) -> None:
         root = QHBoxLayout(self)
-        root.setContentsMargins(16, 12, 16, 12)
-        root.setSpacing(14)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
         # ==== LEFT / CENTER INTERACTIVE STUDIO STAGE ====
-        stage = QVBoxLayout()
+        stage_wrap = QWidget()
+        stage = QVBoxLayout(stage_wrap)
+        stage.setContentsMargins(18, 14, 16, 16)
         stage.setSpacing(10)
 
-        # Top toolbar
+        # Clean tonal top toolbar
         bar = QFrame()
-        bar.setObjectName("Card")
+        bar.setObjectName("TonalCard")
         bar_lay = QHBoxLayout(bar)
         bar_lay.setContentsMargins(10, 7, 10, 7)
-        bar_lay.setSpacing(8)
+        bar_lay.setSpacing(10)
 
         btn_pick = QPushButton("Выбрать фото")
         btn_pick.setObjectName("PrimaryBtn")
-        btn_pick.setStyleSheet("padding: 7px 14px; font-size: 12.5px;")
+        btn_pick.setStyleSheet("padding: 6px 14px; font-size: 12.5px;")
         btn_pick.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_pick.clicked.connect(self._choose_photo)
 
@@ -575,8 +580,7 @@ class IdPhotoPage(QWidget):
         self._dpi_badge = QLabel("ГОСТ 1:1")
         self._dpi_badge.setObjectName("PillNeutral")
 
-        self._chk_guides = QCheckBox("Сетка ГОСТ")
-        self._chk_guides.setChecked(True)
+        self._chk_guides = ToggleSwitch("Сетка ГОСТ", checked=True)
         self._chk_guides.toggled.connect(self._toggle_guides)
 
         btn_rot = QPushButton("↻ 90°")
@@ -597,52 +601,49 @@ class IdPhotoPage(QWidget):
         bar_lay.addWidget(btn_reset)
         stage.addWidget(bar)
 
-        # Interactive QPainter Canvas
+        # Interactive QPainter Canvas (clean rounded studio viewport)
         canvas_wrap = QFrame()
         canvas_wrap.setObjectName("Card")
         cw_lay = QVBoxLayout(canvas_wrap)
-        cw_lay.setContentsMargins(6, 6, 6, 6)
+        cw_lay.setContentsMargins(0, 0, 0, 0)
         self._canvas = IdPhotoCanvasWidget(self._palette)
         self._canvas.transform_changed.connect(self._sync_sliders_from_canvas)
         self._canvas.file_dropped.connect(self.load_photo)
         cw_lay.addWidget(self._canvas, 1)
         stage.addWidget(canvas_wrap, 1)
 
-        # Bottom framing & retouch bar
+        # Bottom framing & retouch bar with custom ModernSliders & sliding SegmentedControls
         adj = QFrame()
-        adj.setObjectName("Card")
+        adj.setObjectName("TonalCard")
         adj_lay = QGridLayout(adj)
-        adj_lay.setContentsMargins(12, 8, 12, 8)
+        adj_lay.setContentsMargins(14, 10, 14, 10)
         adj_lay.setHorizontalSpacing(14)
-        adj_lay.setVerticalSpacing(6)
+        adj_lay.setVerticalSpacing(7)
 
-        # Zoom slider
         self._lbl_zoom = QLabel("Масштаб: 100%")
         self._lbl_zoom.setObjectName("FieldLabel")
-        self._sld_zoom = QSlider(Qt.Orientation.Horizontal)
+        self._sld_zoom = ModernSlider(Qt.Orientation.Horizontal)
         self._sld_zoom.setRange(50, 400)
         self._sld_zoom.setValue(100)
         self._sld_zoom.valueChanged.connect(self._on_zoom_slider)
 
-        # Tilt slider
         self._lbl_angle = QLabel("Наклон: 0.0°")
         self._lbl_angle.setObjectName("FieldLabel")
-        self._sld_angle = QSlider(Qt.Orientation.Horizontal)
+        self._sld_angle = ModernSlider(Qt.Orientation.Horizontal)
         self._sld_angle.setRange(-150, 150)
         self._sld_angle.setValue(0)
         self._sld_angle.valueChanged.connect(self._on_angle_slider)
 
-        # Brightness & Contrast
         self._lbl_bright = QLabel("Яркость: 100%")
         self._lbl_bright.setObjectName("FieldLabel")
-        self._sld_bright = QSlider(Qt.Orientation.Horizontal)
+        self._sld_bright = ModernSlider(Qt.Orientation.Horizontal)
         self._sld_bright.setRange(70, 140)
         self._sld_bright.setValue(100)
         self._sld_bright.valueChanged.connect(self._on_tone_slider)
 
         self._lbl_contrast = QLabel("Контраст: 100%")
         self._lbl_contrast.setObjectName("FieldLabel")
-        self._sld_contrast = QSlider(Qt.Orientation.Horizontal)
+        self._sld_contrast = ModernSlider(Qt.Orientation.Horizontal)
         self._sld_contrast.setRange(70, 140)
         self._sld_contrast.setValue(100)
         self._sld_contrast.valueChanged.connect(self._on_tone_slider)
@@ -657,7 +658,6 @@ class IdPhotoPage(QWidget):
         adj_lay.addWidget(self._lbl_contrast, 1, 2)
         adj_lay.addWidget(self._sld_contrast, 1, 3)
 
-        # Quick style row (Color/BW + Corner fade)
         style_row = QHBoxLayout()
         style_row.setSpacing(10)
         self._seg_bw = SegmentedControl([("original", "Цветное"), ("grayscale", "Ч/Б")], initial="original")
@@ -674,14 +674,14 @@ class IdPhotoPage(QWidget):
         adj_lay.addLayout(style_row, 2, 0, 1, 4)
 
         stage.addWidget(adj)
-        root.addLayout(stage, 1)
+        root.addWidget(stage_wrap, 1)
 
-        # ==== RIGHT STUDIO INSPECTOR ====
+        # ==== RIGHT SEAMLESS STUDIO INSPECTOR ====
         panel = QFrame()
-        panel.setObjectName("SettingsSidePanel")
-        panel.setFixedWidth(378)
+        panel.setObjectName("InspectorPane")
+        panel.setFixedWidth(366)
         p_root = QVBoxLayout(panel)
-        p_root.setContentsMargins(14, 12, 14, 12)
+        p_root.setContentsMargins(16, 14, 16, 16)
         p_root.setSpacing(10)
 
         scroll = QScrollArea()
@@ -689,12 +689,12 @@ class IdPhotoPage(QWidget):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         body = QWidget()
         b_lay = QVBoxLayout(body)
-        b_lay.setContentsMargins(0, 0, 4, 0)
+        b_lay.setContentsMargins(0, 0, 2, 0)
         b_lay.setSpacing(11)
 
         # 1. Document standard
-        s1_lbl = QLabel("1. Формат документа")
-        s1_lbl.setObjectName("SectionTitle")
+        s1_lbl = QLabel("1 · ФОРМАТ ДОКУМЕНТА")
+        s1_lbl.setObjectName("MicroHeader")
         b_lay.addWidget(s1_lbl)
 
         p_grid = QGridLayout()
@@ -720,14 +720,13 @@ class IdPhotoPage(QWidget):
         b_lay.addLayout(p_grid)
 
         # 2. Local ONNX AI Background Replacement
-        s2_lbl = QLabel("2. Фон (локальный ИИ · ONNX)")
-        s2_lbl.setObjectName("SectionTitle")
+        s2_lbl = QLabel("2 · ФОН (ЛОКАЛЬНЫЙ ИИ · ONNX)")
+        s2_lbl.setObjectName("MicroHeader")
         b_lay.addWidget(s2_lbl)
 
-        ai_box = QFrame()
-        ai_box.setObjectName("CollapsibleBox")
+        ai_box = QWidget()
         ai_lay = QVBoxLayout(ai_box)
-        ai_lay.setContentsMargins(10, 9, 10, 9)
+        ai_lay.setContentsMargins(0, 0, 0, 0)
         ai_lay.setSpacing(7)
 
         self._cmb_ai_model = QComboBox()
@@ -748,14 +747,14 @@ class IdPhotoPage(QWidget):
 
         sw_row = QHBoxLayout()
         sw_row.setSpacing(5)
-        for key, title, hex_col in (
+        for key, title, _hex_col in (
             ("orig", "Ориг", None),
             ("#FFFFFF", "Белый", "#FFFFFF"),
             ("#F0F2F5", "Серый", "#F0F2F5"),
             ("#E2F0FF", "Голуб", "#E2F0FF"),
         ):
             sb = QPushButton(title)
-            sb.setObjectName("SegBtn")
+            sb.setObjectName("SwatchBtn")
             sb.setCheckable(True)
             sb.setMinimumWidth(0)
             sb.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
@@ -774,7 +773,7 @@ class IdPhotoPage(QWidget):
         sw_row.addWidget(btn_custom_col)
         ai_lay.addLayout(sw_row)
 
-        self._ai_hint = QLabel("ИИ работает на CPU без облака; модель докачивается 1 раз.")
+        self._ai_hint = QLabel("Локальный CPU без облака · модель докачивается 1 раз")
         self._ai_hint.setObjectName("MutedLabel")
         self._ai_hint.setWordWrap(True)
         self._ai_hint.setStyleSheet("font-size: 11px;")
@@ -782,8 +781,8 @@ class IdPhotoPage(QWidget):
         b_lay.addWidget(ai_box)
 
         # 3. Sheet & Print settings
-        s3_lbl = QLabel("3. Лист печати (масштаб 1:1)")
-        s3_lbl.setObjectName("SectionTitle")
+        s3_lbl = QLabel("3 · ЛИСТ ПЕЧАТИ (МАСШТАБ 1:1)")
+        s3_lbl.setObjectName("MicroHeader")
         b_lay.addWidget(s3_lbl)
 
         self._diagram = SheetDiagramWidget(self._palette)
@@ -826,16 +825,16 @@ class IdPhotoPage(QWidget):
         row_fmt_dpi.addWidget(self._seg_dpi, 2)
         b_lay.addLayout(row_fmt_dpi)
 
-        self._chk_digital = QCheckBox("Добавить 1 цифровое фото (для Госуслуг)")
+        self._chk_digital = ToggleSwitch("Добавить 1 фото для Госуслуг", checked=False)
         b_lay.addWidget(self._chk_digital)
 
         b_lay.addStretch(1)
         scroll.setWidget(body)
         p_root.addWidget(scroll, 1)
 
-        # Result strip (shown right after generation)
+        # Result strip
         self._res_box = QFrame()
-        self._res_box.setObjectName("CollapsibleBox")
+        self._res_box.setObjectName("TonalCard")
         self._res_box.setVisible(False)
         rl = QVBoxLayout(self._res_box)
         rl.setContentsMargins(10, 8, 10, 8)
@@ -867,6 +866,7 @@ class IdPhotoPage(QWidget):
         self._btn_generate.setMinimumHeight(44)
         self._btn_generate.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_generate.clicked.connect(self._generate_sheet)
+        apply_soft_shadow(self._btn_generate, blur=18.0, offset_y=4.0, color=QColor(79, 70, 229, 60))
         p_root.addWidget(self._btn_generate)
 
         root.addWidget(panel)
@@ -1233,3 +1233,9 @@ class IdPhotoPage(QWidget):
         self._palette = palette
         self._canvas.apply_theme(palette)
         self._diagram.apply_theme(palette)
+        for sld in (self._sld_zoom, self._sld_angle, self._sld_bright, self._sld_contrast):
+            sld.set_theme(palette.is_dark, palette.accent)
+        for seg in (self._seg_bw, self._seg_corner, self._seg_sheet, self._seg_count, self._seg_out, self._seg_dpi):
+            seg.set_theme(palette.is_dark, palette.accent)
+        for sw in (self._chk_guides, self._chk_digital):
+            sw.set_theme(palette.accent, palette.is_dark, palette.text_secondary)

@@ -1,4 +1,4 @@
-"""Bespoke Light & Dark QSS design system for CopyShift v2.0 native Windows desktop UI."""
+"""Light Pro & Obsidian Dark Pro design system for CopyShift v2.0 (Inter + tonal layering)."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -10,24 +10,31 @@ from app.config import ASSETS_DIR
 @dataclass(frozen=True)
 class ThemePalette:
     name: str
-    window_bg: str
+    is_dark: bool
+    shell_bg: str          # Unified outer frame + sidebar + titlebar
     window_border: str
-    titlebar_bg: str
-    sidebar_bg: str
-    sidebar_border: str
+    sheet_bg: str          # Floating elevated workspace canvas
+    sheet_border: str
+    inspector_bg: str      # Seamless right dock inside sheet
+    tile_bg: str           # Soft tonal tile (no heavy border!)
+    tile_hover: str
     surface: str
     surface_alt: str
     surface_hover: str
     card_bg: str
     card_border: str
-    border: str
+    hairline: str
     border_strong: str
     text: str
     text_secondary: str
     text_muted: str
     accent: str
-    accent_hover: str
+    accent_top: str
+    accent_bottom: str
+    accent_hover_top: str
+    accent_hover_bottom: str
     accent_pressed: str
+    accent_edge: str
     accent_soft: str
     accent_text: str
     success: str
@@ -50,113 +57,127 @@ class ThemePalette:
     scrollbar_hover: str
 
 
-LIGHT_PALETTE = ThemePalette(
+LIGHT_PRO_PALETTE = ThemePalette(
     name="light",
-    window_bg="#F3F5F9",
-    window_border="#CBD5E1",
-    titlebar_bg="#FFFFFF",
-    sidebar_bg="#EBF0F6",
-    sidebar_border="#DCE3ED",
+    is_dark=False,
+    shell_bg="#EFF1F5",
+    window_border="#D5D9E2",
+    sheet_bg="#FFFFFF",
+    sheet_border="rgba(15, 23, 42, 0.085)",
+    inspector_bg="#F9FAFC",
+    tile_bg="#F4F5F9",
+    tile_hover="#ECEEF5",
     surface="#FFFFFF",
-    surface_alt="#F7F9FC",
-    surface_hover="#EDF2F8",
+    surface_alt="#F6F7FA",
+    surface_hover="#ECEEF4",
     card_bg="#FFFFFF",
-    card_border="#DFE6F0",
-    border="#DDE4EE",
-    border_strong="#C4D0DF",
-    text="#0F172A",
-    text_secondary="#334155",
-    text_muted="#64748B",
-    accent="#2563EB",
-    accent_hover="#1D4ED8",
-    accent_pressed="#1E40AF",
-    accent_soft="#E8F0FE",
-    accent_text="#1D4ED8",
+    card_border="rgba(15, 23, 42, 0.08)",
+    hairline="rgba(15, 23, 42, 0.075)",
+    border_strong="rgba(15, 23, 42, 0.14)",
+    text="#111318",
+    text_secondary="#454C59",
+    text_muted="#7A8291",
+    accent="#4F46E5",
+    accent_top="#5B54EE",
+    accent_bottom="#4338CA",
+    accent_hover_top="#4F46E5",
+    accent_hover_bottom="#3730A3",
+    accent_pressed="#312E81",
+    accent_edge="#3730A3",
+    accent_soft="#EEF0FF",
+    accent_text="#4338CA",
     success="#059669",
-    success_soft="#DCFCE7",
+    success_soft="#E6F8F0",
     warning="#D97706",
-    warning_soft="#FEF3C7",
+    warning_soft="#FEF5E6",
     danger="#DC2626",
-    danger_soft="#FEE2E2",
-    amber_soft="#FEF3C7",
+    danger_soft="#FEECEC",
+    amber_soft="#FEF3D9",
     amber_ink="#B45309",
-    emerald_soft="#D1FAE5",
+    emerald_soft="#DFF7EC",
     emerald_ink="#047857",
-    purple_soft="#EDE9FE",
+    purple_soft="#EFEAFE",
     purple_ink="#6D28D9",
-    slate_soft="#E2E8F0",
-    slate_ink="#334155",
-    canvas_bg="#E5EAF2",
+    slate_soft="#E9ECF2",
+    slate_ink="#475569",
+    canvas_bg="#EAECEF",
     input_bg="#FFFFFF",
-    scrollbar_handle="#C5D0DF",
-    scrollbar_hover="#94A3B8",
+    scrollbar_handle="rgba(15, 23, 42, 0.16)",
+    scrollbar_hover="rgba(15, 23, 42, 0.30)",
 )
 
-DARK_PALETTE = ThemePalette(
+DARK_PRO_PALETTE = ThemePalette(
     name="dark",
-    window_bg="#10141C",
-    window_border="#283244",
-    titlebar_bg="#141923",
-    sidebar_bg="#131822",
-    sidebar_border="#222B3B",
-    surface="#181F2B",
-    surface_alt="#141A24",
-    surface_hover="#222C3D",
-    card_bg="#1A2230",
-    card_border="#283347",
-    border="#263144",
-    border_strong="#384760",
-    text="#F1F5F9",
-    text_secondary="#CBD5E1",
-    text_muted="#8A9BB3",
-    accent="#3B82F6",
-    accent_hover="#2563EB",
-    accent_pressed="#1D4ED8",
-    accent_soft="#1B2E4E",
-    accent_text="#93C5FD",
+    is_dark=True,
+    shell_bg="#0D0F14",
+    window_border="#242834",
+    sheet_bg="#14171F",
+    sheet_border="rgba(255, 255, 255, 0.075)",
+    inspector_bg="#11141B",
+    tile_bg="#1B1F2A",
+    tile_hover="#232836",
+    surface="#1A1E28",
+    surface_alt="#161A23",
+    surface_hover="#222735",
+    card_bg="#181C25",
+    card_border="rgba(255, 255, 255, 0.075)",
+    hairline="rgba(255, 255, 255, 0.07)",
+    border_strong="rgba(255, 255, 255, 0.13)",
+    text="#F3F4F6",
+    text_secondary="#B8C0CE",
+    text_muted="#798294",
+    accent="#6366F1",
+    accent_top="#6F72F6",
+    accent_bottom="#4F46E5",
+    accent_hover_top="#6366F1",
+    accent_hover_bottom="#4338CA",
+    accent_pressed="#3730A3",
+    accent_edge="#4338CA",
+    accent_soft="rgba(99, 102, 241, 0.18)",
+    accent_text="#A5B4FC",
     success="#10B981",
-    success_soft="#11382B",
+    success_soft="rgba(16, 185, 129, 0.15)",
     warning="#F59E0B",
-    warning_soft="#3A2B11",
+    warning_soft="rgba(245, 158, 11, 0.15)",
     danger="#EF4444",
-    danger_soft="#3D191D",
-    amber_soft="#382A14",
+    danger_soft="rgba(239, 68, 68, 0.16)",
+    amber_soft="rgba(245, 158, 11, 0.16)",
     amber_ink="#FBBF24",
-    emerald_soft="#133429",
+    emerald_soft="rgba(16, 185, 129, 0.16)",
     emerald_ink="#34D399",
-    purple_soft="#2A1F47",
+    purple_soft="rgba(139, 92, 246, 0.18)",
     purple_ink="#C4B5FD",
-    slate_soft="#232D3F",
+    slate_soft="rgba(148, 163, 184, 0.14)",
     slate_ink="#CBD5E1",
-    canvas_bg="#0B0E14",
-    input_bg="#131924",
-    scrollbar_handle="#334155",
-    scrollbar_hover="#475569",
+    canvas_bg="#0A0C10",
+    input_bg="#11141B",
+    scrollbar_handle="rgba(255, 255, 255, 0.15)",
+    scrollbar_hover="rgba(255, 255, 255, 0.28)",
 )
 
 PALETTES: Dict[str, ThemePalette] = {
-    "light": LIGHT_PALETTE,
-    "dark": DARK_PALETTE,
+    "light": LIGHT_PRO_PALETTE,
+    "dark": DARK_PRO_PALETTE,
 }
 
 
 def get_palette(theme_name: str) -> ThemePalette:
-    return PALETTES.get(theme_name, LIGHT_PALETTE)
+    return PALETTES.get(theme_name, LIGHT_PRO_PALETTE)
 
 
-def build_stylesheet(p: ThemePalette) -> str:
+def build_stylesheet(p: ThemePalette, font_family: str = "Inter") -> str:
     check_url = (ASSETS_DIR / "check_white.svg").as_posix()
     chevron_url = (ASSETS_DIR / "chevron_down.svg").as_posix()
     return f"""
-/* ==== Base Typography & Window Frame ==== */
+/* ==== Base Typography (Inter Pro) ==== */
 QWidget {{
-    font-family: "Segoe UI", "Segoe UI Variable Text", sans-serif;
+    font-family: "{font_family}", "Segoe UI", sans-serif;
     font-size: 13px;
     color: {p.text};
 }}
 
 QMainWindow, #AppRootFrame {{
-    background-color: {p.window_bg};
+    background-color: {p.shell_bg};
 }}
 
 #AppRootFrame {{
@@ -169,32 +190,25 @@ QMainWindow, #AppRootFrame {{
     border-radius: 0px;
 }}
 
-/* ==== Custom Frameless Titlebar ==== */
+/* ==== Unified Seamless Titlebar ==== */
 #CustomTitleBar {{
-    background-color: {p.titlebar_bg};
-    border-bottom: 1px solid {p.border};
-    border-top-left-radius: 9px;
-    border-top-right-radius: 9px;
-}}
-
-#CustomTitleBar[maximized="true"] {{
-    border-top-left-radius: 0px;
-    border-top-right-radius: 0px;
+    background-color: transparent;
+    border: none;
 }}
 
 #BrandNameLabel {{
     font-size: 14px;
     font-weight: 700;
     color: {p.text};
-    letter-spacing: -0.2px;
+    letter-spacing: -0.3px;
 }}
 
 #VersionChip {{
     background-color: {p.accent_soft};
     color: {p.accent_text};
-    border-radius: 9px;
+    border-radius: 8px;
     padding: 2px 7px;
-    font-size: 11px;
+    font-size: 10.5px;
     font-weight: 700;
 }}
 
@@ -207,9 +221,10 @@ QMainWindow, #AppRootFrame {{
 #TitleStatusChip {{
     background-color: {p.success_soft};
     color: {p.success};
-    border-radius: 11px;
+    border: none;
+    border-radius: 10px;
     padding: 3px 10px;
-    font-size: 11.5px;
+    font-size: 11px;
     font-weight: 600;
 }}
 
@@ -217,9 +232,9 @@ QMainWindow, #AppRootFrame {{
     background-color: {p.accent_soft};
     color: {p.accent_text};
     border: 1px solid {p.accent};
-    border-radius: 11px;
+    border-radius: 10px;
     padding: 3px 10px;
-    font-size: 11.5px;
+    font-size: 11px;
     font-weight: 600;
 }}
 
@@ -231,10 +246,10 @@ QMainWindow, #AppRootFrame {{
 QPushButton#TitleIconBtn {{
     background: transparent;
     border: none;
-    border-radius: 6px;
+    border-radius: 7px;
     padding: 0px;
-    min-width: 32px;
-    max-width: 32px;
+    min-width: 30px;
+    max-width: 30px;
     min-height: 28px;
     max-height: 28px;
 }}
@@ -246,10 +261,10 @@ QPushButton#TitleIconBtn:hover {{
 QPushButton#TitleCloseBtn {{
     background: transparent;
     border: none;
-    border-radius: 6px;
+    border-radius: 7px;
     padding: 0px;
-    min-width: 34px;
-    max-width: 34px;
+    min-width: 32px;
+    max-width: 32px;
     min-height: 28px;
     max-height: 28px;
 }}
@@ -258,34 +273,29 @@ QPushButton#TitleCloseBtn:hover {{
     background-color: {p.danger};
 }}
 
-/* ==== Left Sidebar Navigation ==== */
+/* ==== Left Sidebar Navigation (Seamless Rail) ==== */
 #NavSidebar {{
-    background-color: {p.sidebar_bg};
-    border-right: 1px solid {p.sidebar_border};
-    border-bottom-left-radius: 9px;
-}}
-
-#NavSidebar[maximized="true"] {{
-    border-bottom-left-radius: 0px;
+    background-color: transparent;
+    border: none;
 }}
 
 #NavSectionHeader {{
     color: {p.text_muted};
-    font-size: 10.5px;
+    font-size: 10px;
     font-weight: 700;
-    letter-spacing: 0.7px;
+    letter-spacing: 0.8px;
     padding: 10px 12px 4px 12px;
 }}
 
 QPushButton#NavItemBtn {{
     background: transparent;
-    border: 1px solid transparent;
+    border: none;
     border-radius: 9px;
-    padding: 8px 10px;
+    padding: 7px 10px;
     text-align: left;
     color: {p.text_secondary};
     font-size: 13px;
-    font-weight: 600;
+    font-weight: 500;
 }}
 
 QPushButton#NavItemBtn:hover {{
@@ -296,87 +306,114 @@ QPushButton#NavItemBtn:hover {{
 QPushButton#NavItemBtn[active="true"] {{
     background-color: {p.surface};
     border: 1px solid {p.card_border};
-    color: {p.accent_text};
+    color: {p.text};
 }}
 
 QPushButton#NavItemBtn[upcoming="true"] {{
     color: {p.text_muted};
-    font-weight: 500;
-}}
-
-QPushButton#NavItemBtn[upcoming="true"]:hover {{
-    color: {p.text_secondary};
-    background-color: {p.surface_hover};
 }}
 
 QPushButton#NavItemBtn[upcoming="true"][active="true"] {{
     background-color: {p.surface};
     border: 1px solid {p.card_border};
     color: {p.text};
-    font-weight: 600;
 }}
 
 #NavBadge {{
     background-color: {p.accent_soft};
     color: {p.accent_text};
-    border-radius: 8px;
+    border-radius: 7px;
     padding: 1px 6px;
-    font-size: 10.5px;
+    font-size: 10px;
     font-weight: 700;
 }}
 
 #NavBadgeGreen {{
     background-color: {p.success_soft};
     color: {p.success};
-    border-radius: 8px;
+    border-radius: 7px;
     padding: 1px 6px;
-    font-size: 10.5px;
+    font-size: 10px;
     font-weight: 700;
 }}
 
 #NavSoonBadge {{
     background-color: {p.slate_soft};
     color: {p.text_muted};
-    border-radius: 7px;
+    border-radius: 6px;
     padding: 1px 6px;
-    font-size: 10px;
+    font-size: 9.5px;
     font-weight: 600;
 }}
 
 #SidebarFooter {{
     color: {p.text_muted};
     font-size: 11px;
-    padding: 4px 10px;
+    padding: 4px 12px;
 }}
 
-/* ==== Cards & Panels ==== */
-#Card, #PanelCard, #PresetCard, #QueueItemCard, #ResultCard, #HistoryCard, #RoadmapCard {{
+/* ==== Floating Elevated Workspace Sheet (Linear / Figma Light Pro!) ==== */
+#WorkspaceSheet {{
+    background-color: {p.sheet_bg};
+    border: 1px solid {p.sheet_border};
+    border-radius: 14px;
+}}
+
+#InspectorPane {{
+    background-color: {p.inspector_bg};
+    border: none;
+    border-left: 1px solid {p.hairline};
+    border-top-right-radius: 13px;
+    border-bottom-right-radius: 13px;
+}}
+
+/* ==== Hairline-Separated Cards & Surfaces ==== */
+#Card, #HistoryCard, #RoadmapCard, #ResultCard {{
     background-color: {p.card_bg};
     border: 1px solid {p.card_border};
     border-radius: 12px;
 }}
 
-#SettingsSidePanel {{
-    background-color: {p.card_bg};
-    border: 1px solid {p.card_border};
-    border-radius: 14px;
+#TonalCard {{
+    background-color: {p.tile_bg};
+    border: none;
+    border-radius: 11px;
 }}
 
-#SectionTitle {{
-    font-size: 15px;
-    font-weight: 700;
-    color: {p.text};
+#QueueItemCard {{
+    background-color: {p.tile_bg};
+    border: 1px solid transparent;
+    border-radius: 10px;
+}}
+
+#QueueItemCard:hover {{
+    background-color: {p.tile_hover};
+    border-color: {p.card_border};
 }}
 
 #PageTitle {{
     font-size: 20px;
     font-weight: 700;
     color: {p.text};
-    letter-spacing: -0.3px;
+    letter-spacing: -0.4px;
 }}
 
 #PageSubtitle {{
     font-size: 12.5px;
+    color: {p.text_muted};
+}}
+
+#SectionTitle {{
+    font-size: 14px;
+    font-weight: 700;
+    color: {p.text};
+    letter-spacing: -0.2px;
+}}
+
+#MicroHeader {{
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.65px;
     color: {p.text_muted};
 }}
 
@@ -393,7 +430,7 @@ QPushButton#NavItemBtn[upcoming="true"][active="true"] {{
 
 #ActiveModeBar {{
     background-color: {p.accent_soft};
-    border: 1px solid {p.border};
+    border: none;
     border-radius: 9px;
 }}
 
@@ -403,50 +440,39 @@ QPushButton#NavItemBtn[upcoming="true"][active="true"] {{
     font-weight: 600;
 }}
 
-/* ==== Preset Grid Cards ==== */
+/* ==== Tonal Borderless Preset Tiles (Zero Clutter!) ==== */
 QPushButton#PresetBtn {{
-    background-color: {p.card_bg};
-    border: 1px solid {p.card_border};
+    background-color: {p.tile_bg};
+    border: 1px solid transparent;
     border-radius: 11px;
-    padding: 8px 10px;
+    padding: 8px 9px;
     text-align: left;
     color: {p.text};
 }}
 
 QPushButton#PresetBtn:hover {{
-    border-color: {p.accent};
-    background-color: {p.surface_alt};
+    background-color: {p.surface};
+    border-color: {p.border_strong};
 }}
 
 QPushButton#PresetBtn[selected="true"] {{
+    background-color: {p.accent_soft};
     border: 1.5px solid {p.accent};
-    background-color: {p.accent_soft};
 }}
 
-/* ==== Drop Zone ==== */
-#DropZoneFrame {{
-    background-color: {p.card_bg};
-    border: 1.5px dashed {p.border_strong};
-    border-radius: 14px;
-}}
-
-#DropZoneFrame[dragActive="true"] {{
-    border: 2px dashed {p.accent};
-    background-color: {p.accent_soft};
-}}
-
+/* ==== Step Pills ==== */
 #StepPill {{
-    background-color: {p.surface_alt};
-    border: 1px solid {p.border};
+    background-color: {p.surface};
+    border: 1px solid {p.card_border};
     border-radius: 9px;
-    padding: 6px 10px;
+    padding: 5px 10px;
 }}
 
 #StepNum {{
-    background-color: {p.accent};
-    color: #FFFFFF;
+    background-color: {p.accent_soft};
+    color: {p.accent_text};
     border-radius: 9px;
-    font-size: 11px;
+    font-size: 10.5px;
     font-weight: 700;
     min-width: 18px;
     max-width: 18px;
@@ -454,19 +480,19 @@ QPushButton#PresetBtn[selected="true"] {{
     max-height: 18px;
 }}
 
-/* ==== Buttons ==== */
+/* ==== Specular Tactile Primary & Secondary Buttons ==== */
 QPushButton#PrimaryBtn {{
-    background-color: {p.accent};
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {p.accent_top}, stop:1 {p.accent_bottom});
     color: #FFFFFF;
-    border: none;
+    border: 1px solid {p.accent_edge};
     border-radius: 10px;
-    padding: 10px 16px;
-    font-size: 13.5px;
-    font-weight: 700;
+    padding: 9px 16px;
+    font-size: 13px;
+    font-weight: 600;
 }}
 
 QPushButton#PrimaryBtn:hover {{
-    background-color: {p.accent_hover};
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {p.accent_hover_top}, stop:1 {p.accent_hover_bottom});
 }}
 
 QPushButton#PrimaryBtn:pressed {{
@@ -474,7 +500,8 @@ QPushButton#PrimaryBtn:pressed {{
 }}
 
 QPushButton#PrimaryBtn:disabled {{
-    background-color: {p.border_strong};
+    background-color: {p.tile_bg};
+    border-color: {p.hairline};
     color: {p.text_muted};
 }}
 
@@ -489,19 +516,19 @@ QPushButton#SecondaryBtn {{
 }}
 
 QPushButton#SecondaryBtn:hover {{
-    background-color: {p.surface_hover};
+    background-color: {p.surface_alt};
     border-color: {p.accent};
 }}
 
 QPushButton#SecondaryBtn:disabled {{
     color: {p.text_muted};
-    border-color: {p.border};
+    border-color: {p.hairline};
 }}
 
 QPushButton#GhostBtn {{
     background: transparent;
     color: {p.text_secondary};
-    border: 1px solid transparent;
+    border: none;
     border-radius: 8px;
     padding: 5px 9px;
     font-size: 12px;
@@ -516,9 +543,9 @@ QPushButton#GhostBtn:hover {{
 QPushButton#DangerBtn {{
     background-color: {p.danger_soft};
     color: {p.danger};
-    border: 1px solid transparent;
-    border-radius: 8px;
-    padding: 6px 11px;
+    border: none;
+    border-radius: 9px;
+    padding: 7px 12px;
     font-size: 12px;
     font-weight: 600;
 }}
@@ -535,82 +562,57 @@ QPushButton#SuccessBtn {{
     border-radius: 9px;
     padding: 8px 14px;
     font-size: 12.5px;
-    font-weight: 700;
+    font-weight: 600;
 }}
 
 QPushButton#SuccessBtn:hover {{
     background-color: #047857;
 }}
 
-/* ==== Format / Segmented Buttons ==== */
+/* ==== Format Pill Tiles ==== */
 QPushButton#FormatCardBtn {{
-    background-color: {p.surface_alt};
-    border: 1px solid {p.border};
+    background-color: {p.tile_bg};
+    border: 1px solid transparent;
     border-radius: 9px;
     padding: 7px 8px;
     text-align: center;
-    color: {p.text};
+    color: {p.text_secondary};
     font-weight: 600;
-    font-size: 12.5px;
+    font-size: 12px;
 }}
 
 QPushButton#FormatCardBtn:hover {{
-    border-color: {p.accent};
-    background-color: {p.surface_hover};
-}}
-
-QPushButton#FormatCardBtn:checked {{
-    background-color: {p.accent};
-    border-color: {p.accent};
-    color: #FFFFFF;
-}}
-
-QPushButton#SegBtn {{
-    background-color: {p.surface_alt};
-    border: 1px solid {p.border};
-    border-radius: 8px;
-    padding: 5px 5px;
-    color: {p.text_secondary};
-    font-size: 12px;
-    font-weight: 600;
-}}
-
-QPushButton#SegBtn:hover {{
-    border-color: {p.accent};
+    background-color: {p.surface};
+    border-color: {p.border_strong};
     color: {p.text};
 }}
 
-QPushButton#SegBtn:checked {{
-    background-color: {p.accent};
-    border-color: {p.accent};
-    color: #FFFFFF;
+QPushButton#FormatCardBtn:checked {{
+    background-color: {p.accent_soft};
+    border: 1.5px solid {p.accent};
+    color: {p.accent_text};
 }}
 
-QPushButton#SegBtn:disabled {{
-    color: {p.text_muted};
-    background-color: {p.surface_alt};
-    border-color: {p.border};
-}}
-
-/* ==== Collapsible Sections ==== */
-#CollapsibleBox {{
-    background-color: {p.surface_alt};
-    border: 1px solid {p.border};
-    border-radius: 10px;
-}}
-
-QPushButton#CollapsibleHeader {{
+/* ==== Seamless Borderless Inspector Disclosures ==== */
+#InspectorSection {{
     background: transparent;
     border: none;
-    border-radius: 9px;
-    padding: 8px 10px;
+    border-top: 1px solid {p.hairline};
+    border-radius: 0px;
+}}
+
+QPushButton#InspectorHeader {{
+    background: transparent;
+    border: none;
+    border-radius: 8px;
+    padding: 6px 4px;
     text-align: left;
     color: {p.text};
     font-weight: 600;
     font-size: 12.5px;
 }}
 
-QPushButton#CollapsibleHeader:hover {{
+QPushButton#InspectorHeader:hover {{
     background-color: {p.surface_hover};
 }}
 
@@ -620,7 +622,29 @@ QPushButton#CollapsibleHeader:hover {{
     font-weight: 500;
 }}
 
-/* ==== Form Inputs ==== */
+/* ==== Swatch Buttons ==== */
+QPushButton#SwatchBtn {{
+    background-color: {p.tile_bg};
+    border: 1px solid transparent;
+    border-radius: 8px;
+    padding: 5px 4px;
+    color: {p.text_secondary};
+    font-size: 11.5px;
+    font-weight: 600;
+}}
+
+QPushButton#SwatchBtn:hover {{
+    background-color: {p.surface};
+    border-color: {p.border_strong};
+}}
+
+QPushButton#SwatchBtn:checked {{
+    background-color: {p.accent_soft};
+    border: 1.5px solid {p.accent};
+    color: {p.accent_text};
+}}
+
+/* ==== Clean Modern Inputs ==== */
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
     background-color: {p.input_bg};
     color: {p.text};
@@ -648,10 +672,10 @@ QComboBox::down-arrow {{
 }}
 
 QComboBox QAbstractItemView {{
-    background-color: {p.card_bg};
+    background-color: {p.surface};
     color: {p.text};
     border: 1px solid {p.border_strong};
-    border-radius: 8px;
+    border-radius: 9px;
     padding: 4px;
     selection-background-color: {p.accent_soft};
     selection-color: {p.accent_text};
@@ -671,53 +695,23 @@ QCheckBox::indicator {{
     background-color: {p.input_bg};
 }}
 
-QCheckBox::indicator:hover {{
-    border-color: {p.accent};
-}}
-
 QCheckBox::indicator:checked {{
     background-color: {p.accent};
     border-color: {p.accent};
     image: url("{check_url}");
 }}
 
-/* ==== Sliders ==== */
-QSlider::groove:horizontal {{
-    border: none;
-    height: 5px;
-    background-color: {p.border_strong};
-    border-radius: 3px;
-}}
-
-QSlider::sub-page:horizontal {{
-    background-color: {p.accent};
-    border-radius: 3px;
-}}
-
-QSlider::handle:horizontal {{
-    background-color: {p.surface};
-    border: 2px solid {p.accent};
-    width: 14px;
-    height: 14px;
-    margin: -5px 0;
-    border-radius: 8px;
-}}
-
-QSlider::handle:horizontal:hover {{
-    background-color: {p.accent};
-}}
-
 /* ==== Progress Bar ==== */
 QProgressBar {{
-    background-color: {p.surface_alt};
-    border: 1px solid {p.border};
-    border-radius: 6px;
+    background-color: {p.tile_bg};
+    border: none;
+    border-radius: 5px;
     text-align: center;
     color: {p.text_secondary};
-    font-size: 11px;
+    font-size: 10.5px;
     font-weight: 600;
-    min-height: 14px;
-    max-height: 16px;
+    min-height: 10px;
+    max-height: 12px;
 }}
 
 QProgressBar::chunk {{
@@ -725,7 +719,7 @@ QProgressBar::chunk {{
     border-radius: 5px;
 }}
 
-/* ==== Lists & Scroll Areas ==== */
+/* ==== Scrollbars & Lists ==== */
 QScrollArea {{
     border: none;
     background: transparent;
@@ -745,18 +739,17 @@ QListWidget::item {{
     background: transparent;
     border: none;
     padding: 0px;
-    margin: 0px;
 }}
 
 QScrollBar:vertical {{
     background: transparent;
-    width: 8px;
+    width: 7px;
     margin: 2px 1px;
 }}
 
 QScrollBar::handle:vertical {{
     background-color: {p.scrollbar_handle};
-    border-radius: 4px;
+    border-radius: 3.5px;
     min-height: 28px;
 }}
 
@@ -768,24 +761,6 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
     background: none;
     height: 0px;
-}}
-
-QScrollBar:horizontal {{
-    background: transparent;
-    height: 8px;
-    margin: 1px 2px;
-}}
-
-QScrollBar::handle:horizontal {{
-    background-color: {p.scrollbar_handle};
-    border-radius: 4px;
-    min-width: 28px;
-}}
-
-QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal,
-QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{
-    background: none;
-    width: 0px;
 }}
 
 /* ==== Status Pills ==== */
@@ -834,25 +809,24 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{
     font-weight: 600;
 }}
 
-/* ==== Toast & Dialogs ==== */
+/* ==== High-Contrast Sonner/Linear Floating Toast ==== */
 #ToastWidget {{
-    background-color: {p.card_bg};
-    border: 1.5px solid {p.accent};
-    border-radius: 11px;
-    padding: 8px 14px;
+    background-color: #161822;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 10px;
 }}
 
 QDialog {{
-    background-color: {p.window_bg};
+    background-color: {p.shell_bg};
     color: {p.text};
 }}
 
 QToolTip {{
-    background-color: {p.card_bg};
-    color: {p.text};
-    border: 1px solid {p.border_strong};
-    border-radius: 6px;
-    padding: 5px 8px;
+    background-color: #161822;
+    color: #F8FAFC;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 7px;
+    padding: 5px 9px;
     font-size: 12px;
 }}
 """

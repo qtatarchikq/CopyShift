@@ -6,9 +6,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import QObject, Qt, QThread, Signal
-from PySide6.QtGui import QDragEnterEvent, QDropEvent, QPixmap
+from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QPixmap
 from PySide6.QtWidgets import (
-    QCheckBox,
     QComboBox,
     QFileDialog,
     QFrame,
@@ -22,7 +21,6 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
-    QSlider,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -50,7 +48,14 @@ from app.services import (
 from app.ui.dialogs import CustomPresetDialog, NativePreviewDialog
 from app.ui.icons import svg_icon, svg_pixmap
 from app.ui.theme import ThemePalette
-from app.ui.widgets import CollapsibleSection
+from app.ui.widgets import (
+    AmbientDropZone,
+    CollapsibleSection,
+    FannedFormatArtwork,
+    ModernSlider,
+    ToggleSwitch,
+    apply_soft_shadow,
+)
 
 PRIMARY_FORMATS: List[Tuple[str, str, str]] = [
     ("pdf", "PDF", "Печать"),
@@ -157,7 +162,7 @@ class _PresetCardButton(QPushButton):
             "four_photos_a4": "4 фото на A4",
             "photos_to_a4_pdf": "Фото → A4 PDF",
             "heic_to_jpg": "HEIC → JPG",
-            "docs_to_pdf": "Документы → PDF",
+            "docs_to_pdf": "Офис → PDF",
             "bw_laser_print": "Ч/Б для печати",
             "compress_gosuslugi": "Сжать PDF",
             "pdf_to_jpg_300": "PDF → JPG",
@@ -196,7 +201,7 @@ class _PresetCardButton(QPushButton):
             return "В 1 PDF · 300 DPI"
         if fmt == "JPG":
             return f"JPG · {s.get('dpi', 300)} DPI"
-        return f"Word/Excel → {fmt}"
+        return "Word · Excel · PPT"
 
     def set_selected(self, selected: bool) -> None:
         self.setProperty("selected", "true" if selected else "false")
@@ -244,7 +249,7 @@ class _QueueRowWidget(QFrame):
                 thumb.setPixmap(
                     pm.scaled(40, 40, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
                 )
-                thumb.setStyleSheet(f"border-radius: 7px; border: 1px solid {palette.border};")
+                thumb.setStyleSheet(f"border-radius: 7px; border: 1px solid {palette.card_border};")
             else:
                 self._style_ext_thumb(thumb, qf.ext, palette)
         else:
@@ -339,19 +344,21 @@ class ConvertPage(QWidget):
 
     def _build_ui(self) -> None:
         root = QHBoxLayout(self)
-        root.setContentsMargins(16, 14, 16, 14)
-        root.setSpacing(14)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
-        # ==== LEFT WORKSPACE ====
-        left = QVBoxLayout()
-        left.setSpacing(12)
+        # ==== LEFT WORKSPACE CANVAS ====
+        left_wrap = QWidget()
+        left = QVBoxLayout(left_wrap)
+        left.setContentsMargins(20, 16, 18, 18)
+        left.setSpacing(13)
 
-        # 1. Presets header + 4x2 symmetric grid
+        # 1. Presets header + 4x2 symmetric tonal tiles
         pres_hdr = QHBoxLayout()
         pres_hdr.setSpacing(8)
         pres_title = QLabel("Быстрые задачи")
         pres_title.setObjectName("SectionTitle")
-        pres_hint = QLabel("нажмите, чтобы сразу подставить настройки")
+        pres_hint = QLabel("нажмите для мгновенной настройки")
         pres_hint.setObjectName("MutedLabel")
 
         self._btn_save_preset = QPushButton("+ Свой сценарий")
@@ -372,7 +379,7 @@ class ConvertPage(QWidget):
         self._presets_grid.setVerticalSpacing(8)
         left.addWidget(self._presets_grid_host)
 
-        # Custom presets strip (shown only when user has saved custom presets)
+        # Custom presets strip
         self._custom_strip = QWidget()
         self._custom_strip_lay = QHBoxLayout(self._custom_strip)
         self._custom_strip_lay.setContentsMargins(0, 0, 0, 0)
@@ -382,42 +389,39 @@ class ConvertPage(QWidget):
 
         self._rebuild_presets()
 
-        # 2. Drop Zone + File Queue Area
-        self._drop_frame = QFrame()
-        self._drop_frame.setObjectName("DropZoneFrame")
-        self._drop_frame.setProperty("dragActive", "false")
+        # 2. Ambient Drop Zone + File Queue Area
+        self._drop_frame = AmbientDropZone()
         drop_lay = QVBoxLayout(self._drop_frame)
-        drop_lay.setContentsMargins(14, 14, 14, 14)
+        drop_lay.setContentsMargins(16, 16, 16, 16)
         drop_lay.setSpacing(10)
 
-        # Empty-state view
+        # Empty-state hero view with fanned format artwork
         self._empty_box = QWidget()
         empty_lay = QVBoxLayout(self._empty_box)
         empty_lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        empty_lay.setContentsMargins(12, 16, 12, 12)
-        empty_lay.setSpacing(10)
+        empty_lay.setContentsMargins(12, 10, 12, 10)
+        empty_lay.setSpacing(9)
 
-        self._drop_icon_lbl = QLabel()
-        self._drop_icon_lbl.setFixedSize(44, 44)
-        self._drop_icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._artwork = FannedFormatArtwork()
 
         empty_title = QLabel("Перетащите файлы или папки сюда")
         empty_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        empty_title.setStyleSheet("font-size: 16px; font-weight: 700;")
+        empty_title.setStyleSheet("font-size: 16.5px; font-weight: 700; letter-spacing: -0.3px;")
 
-        empty_sub = QLabel("Фото (JPG, PNG, HEIC, WEBP, TIFF), PDF, Word, Excel, PowerPoint, TXT — без копирования в браузер")
+        empty_sub = QLabel("JPG, PNG, HEIC, WEBP, PDF, Word, Excel, PowerPoint — мгновенная локальная обработка")
         empty_sub.setObjectName("MutedLabel")
         empty_sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
         empty_sub.setWordWrap(True)
 
         pick_row = QHBoxLayout()
         pick_row.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        pick_row.setSpacing(8)
+        pick_row.setSpacing(9)
 
         btn_pick_files = QPushButton("Выбрать файлы…")
         btn_pick_files.setObjectName("PrimaryBtn")
         btn_pick_files.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_pick_files.clicked.connect(self._choose_files)
+        apply_soft_shadow(btn_pick_files, blur=16.0, offset_y=4.0, color=QColor(79, 70, 229, 55))
 
         btn_pick_folder = QPushButton("Выбрать папку…")
         btn_pick_folder.setObjectName("SecondaryBtn")
@@ -439,7 +443,7 @@ class ConvertPage(QWidget):
             pill = QFrame()
             pill.setObjectName("StepPill")
             p_lay = QHBoxLayout(pill)
-            p_lay.setContentsMargins(8, 5, 10, 5)
+            p_lay.setContentsMargins(8, 4, 10, 4)
             p_lay.setSpacing(7)
             n_lbl = QLabel(num)
             n_lbl.setObjectName("StepNum")
@@ -450,12 +454,13 @@ class ConvertPage(QWidget):
             p_lay.addWidget(t_lbl)
             steps_row.addWidget(pill)
 
-        empty_lay.addWidget(self._drop_icon_lbl, 0, Qt.AlignmentFlag.AlignCenter)
+        empty_lay.addWidget(self._artwork, 0, Qt.AlignmentFlag.AlignCenter)
+        empty_lay.addSpacing(2)
         empty_lay.addWidget(empty_title)
         empty_lay.addWidget(empty_sub)
-        empty_lay.addSpacing(2)
+        empty_lay.addSpacing(4)
         empty_lay.addLayout(pick_row)
-        empty_lay.addSpacing(8)
+        empty_lay.addSpacing(10)
         empty_lay.addLayout(steps_row)
 
         # Loaded queue view
@@ -565,15 +570,15 @@ class ConvertPage(QWidget):
         res_lay.addLayout(self._res_actions_row)
         left.addWidget(self._result_card)
 
-        root.addLayout(left, 1)
+        root.addWidget(left_wrap, 1)
 
-        # ==== RIGHT CONTEXT-AWARE SETTINGS PANEL ====
+        # ==== RIGHT SEAMLESS PRO INSPECTOR ====
         panel = QFrame()
-        panel.setObjectName("SettingsSidePanel")
-        panel.setFixedWidth(346)
+        panel.setObjectName("InspectorPane")
+        panel.setFixedWidth(340)
         p_root = QVBoxLayout(panel)
-        p_root.setContentsMargins(14, 12, 14, 12)
-        p_root.setSpacing(10)
+        p_root.setContentsMargins(16, 16, 16, 16)
+        p_root.setSpacing(12)
 
         # Active mode bar + Reset button
         mode_bar = QFrame()
@@ -590,36 +595,36 @@ class ConvertPage(QWidget):
         m_lay.addWidget(btn_reset)
         p_root.addWidget(mode_bar)
 
-        # Scroll area for panel controls (stays zero-scroll when collapsed at 1280x840!)
+        # Scroll area for inspector controls
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         body = QWidget()
         body_lay = QVBoxLayout(body)
         body_lay.setContentsMargins(0, 0, 2, 0)
-        body_lay.setSpacing(9)
+        body_lay.setSpacing(10)
 
         # Target format label + 4 primary buttons (2x2)
-        fmt_lbl = QLabel("Во что конвертировать")
-        fmt_lbl.setObjectName("FieldLabel")
+        fmt_lbl = QLabel("ЦЕЛЕВОЙ ФОРМАТ")
+        fmt_lbl.setObjectName("MicroHeader")
         body_lay.addWidget(fmt_lbl)
 
         fmt_grid = QGridLayout()
-        fmt_grid.setSpacing(6)
+        fmt_grid.setSpacing(7)
         for idx, (fmt_key, title_txt, sub_txt) in enumerate(PRIMARY_FORMATS):
             btn = QPushButton(f"{title_txt} · {sub_txt}")
             btn.setObjectName("FormatCardBtn")
             btn.setCheckable(True)
             btn.setMinimumWidth(0)
             btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-            btn.setMinimumHeight(34)
+            btn.setMinimumHeight(36)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(lambda _c, k=fmt_key: self._select_format(k, user_triggered=True))
             self._format_buttons[fmt_key] = btn
             fmt_grid.addWidget(btn, idx // 2, idx % 2)
         body_lay.addLayout(fmt_grid)
 
-        # Collapsible secondary formats
+        # Collapsible secondary formats (hairline separated)
         self._more_formats_sec = CollapsibleSection("Другие форматы", "WEBP, TIFF, TXT…", expanded=False)
         sec_grid = QGridLayout()
         sec_grid.setSpacing(5)
@@ -636,13 +641,12 @@ class ConvertPage(QWidget):
         self._more_formats_sec.content_layout.addLayout(sec_grid)
         body_lay.addWidget(self._more_formats_sec)
 
-        # Merge PDF block (visible only for PDF target)
-        self._merge_box = QFrame()
-        self._merge_box.setObjectName("CollapsibleBox")
+        # Merge PDF block (borderless switch row)
+        self._merge_box = QWidget()
         mg_lay = QVBoxLayout(self._merge_box)
-        mg_lay.setContentsMargins(10, 8, 10, 8)
-        mg_lay.setSpacing(6)
-        self._chk_merge = QCheckBox("Объединить все файлы в один PDF")
+        mg_lay.setContentsMargins(4, 4, 4, 4)
+        mg_lay.setSpacing(7)
+        self._chk_merge = ToggleSwitch("Объединить все в один PDF", checked=False)
         self._chk_merge.toggled.connect(self._on_option_changed)
         self._edit_merged_name = QLineEdit("Документ_печать")
         self._edit_merged_name.setPlaceholderText("Имя итогового PDF")
@@ -651,7 +655,7 @@ class ConvertPage(QWidget):
         mg_lay.addWidget(self._edit_merged_name)
         body_lay.addWidget(self._merge_box)
 
-        # Section 1: Quality & Color (collapsed by default!)
+        # Section 1: Quality & Color (hairline separated, collapsed by default)
         self._sec_quality = CollapsibleSection("Чёткость и цвет", "300 DPI · Цветной · 92%", expanded=False)
         q_lay_in = self._sec_quality.content_layout
 
@@ -678,7 +682,7 @@ class ConvertPage(QWidget):
         ql_h = QHBoxLayout(self._qual_row_w)
         ql_h.setContentsMargins(0, 0, 0, 0)
         self._lbl_qual = QLabel("Качество: 92%")
-        self._sld_qual = QSlider(Qt.Orientation.Horizontal)
+        self._sld_qual = ModernSlider(Qt.Orientation.Horizontal)
         self._sld_qual.setRange(40, 100)
         self._sld_qual.setValue(92)
         self._sld_qual.valueChanged.connect(self._on_option_changed)
@@ -687,7 +691,7 @@ class ConvertPage(QWidget):
         q_lay_in.addWidget(self._qual_row_w)
         body_lay.addWidget(self._sec_quality)
 
-        # Section 2: Print Sheet & PDF (collapsed by default!)
+        # Section 2: Print Sheet & PDF
         self._sec_pdf = CollapsibleSection("Лист печати и PDF", "A4 авто · поля 6 мм", expanded=False)
         pdf_in = self._sec_pdf.content_layout
 
@@ -737,18 +741,16 @@ class ConvertPage(QWidget):
         self._edit_pages.setPlaceholderText("Страницы PDF, напр.: 1-3, 5")
         pdf_in.addWidget(self._edit_pages)
 
-        self._chk_cut_lines = QCheckBox("Добавить линии реза")
+        self._chk_cut_lines = ToggleSwitch("Добавить линии реза", checked=False)
         self._chk_cut_lines.toggled.connect(self._on_option_changed)
-        self._chk_repeat = QCheckBox("Размножить 1 фото на всю сетку")
-        self._chk_repeat.setChecked(True)
-        self._chk_split_pdf = QCheckBox("Разделить PDF по 1 странице")
-        self._chk_excel_fit = QCheckBox("Вместить Excel по ширине листа")
-        self._chk_excel_fit.setChecked(True)
-        for chk in (self._chk_cut_lines, self._chk_repeat, self._chk_split_pdf, self._chk_excel_fit):
-            pdf_in.addWidget(chk)
+        self._chk_repeat = ToggleSwitch("Размножить 1 фото на сетку", checked=True)
+        self._chk_split_pdf = ToggleSwitch("Разделить PDF по страницам", checked=False)
+        self._chk_excel_fit = ToggleSwitch("Вместить Excel по ширине", checked=True)
+        for sw in (self._chk_cut_lines, self._chk_repeat, self._chk_split_pdf, self._chk_excel_fit):
+            pdf_in.addWidget(sw)
         body_lay.addWidget(self._sec_pdf)
 
-        # Section 3: Image Resize & Rotation (collapsed by default!)
+        # Section 3: Image Resize & Rotation
         self._sec_img = CollapsibleSection("Размер фото и поворот", "Оригинал", expanded=False)
         img_in = self._sec_img.content_layout
 
@@ -773,11 +775,10 @@ class ConvertPage(QWidget):
         row_rot.addWidget(self._cmb_rotation, 1)
         img_in.addLayout(row_rot)
 
-        self._chk_strip_meta = QCheckBox("Удалить EXIF-метаданные")
+        self._chk_strip_meta = ToggleSwitch("Удалить EXIF-метаданные", checked=False)
         img_in.addWidget(self._chk_strip_meta)
         body_lay.addWidget(self._sec_img)
 
-        # Ensure no combobox stretches the right scroll area horizontally
         for cmb in (
             self._cmb_dpi,
             self._cmb_color,
@@ -794,12 +795,13 @@ class ConvertPage(QWidget):
         scroll.setWidget(body)
         p_root.addWidget(scroll, 1)
 
-        # Sticky bottom Primary CTA
+        # Sticky bottom Primary CTA with subtle Indigo elevation glow
         self._btn_convert = QPushButton("Конвертировать в PDF")
         self._btn_convert.setObjectName("PrimaryBtn")
         self._btn_convert.setMinimumHeight(44)
         self._btn_convert.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_convert.clicked.connect(self._start_conversion)
+        apply_soft_shadow(self._btn_convert, blur=18.0, offset_y=4.0, color=QColor(79, 70, 229, 60))
         p_root.addWidget(self._btn_convert)
 
         root.addWidget(panel)
@@ -1043,9 +1045,7 @@ class ConvertPage(QWidget):
             event.acceptProposedAction()
 
     def _set_drag_active(self, active: bool) -> None:
-        self._drop_frame.setProperty("dragActive", "true" if active else "false")
-        self._drop_frame.style().unpolish(self._drop_frame)
-        self._drop_frame.style().polish(self._drop_frame)
+        self._drop_frame.set_drag_active(active)
 
     def _choose_files(self) -> None:
         exts = " ".join(f"*.{e}" for e in sorted(ALL_INPUTS))
@@ -1279,8 +1279,18 @@ class ConvertPage(QWidget):
 
     def apply_theme(self, palette: ThemePalette) -> None:
         self._palette = palette
-        self._drop_icon_lbl.setStyleSheet(f"background-color: {palette.accent_soft}; border-radius: 12px;")
-        self._drop_icon_lbl.setPixmap(svg_pixmap("upload", color=palette.accent, size=22, accent=palette.accent))
+        self._drop_frame.set_theme(palette.is_dark, palette.accent)
+        self._artwork.set_dark(palette.is_dark)
+        self._sld_qual.set_theme(palette.is_dark, palette.accent)
+        for sw in (
+            self._chk_merge,
+            self._chk_cut_lines,
+            self._chk_repeat,
+            self._chk_split_pdf,
+            self._chk_excel_fit,
+            self._chk_strip_meta,
+        ):
+            sw.set_theme(palette.accent, palette.is_dark, palette.text_secondary)
         for btn in self._preset_buttons.values():
             btn.apply_theme(palette)
         self.refresh_queue_ui()

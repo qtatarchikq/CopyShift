@@ -1,11 +1,11 @@
-"""Main custom frameless desktop window for CopyShift v2.0 (PySide6 / Qt 6)."""
+"""Main custom frameless Light/Dark Pro desktop window for CopyShift v2.0 (PySide6 / Qt 6)."""
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Dict, List, Optional
 
 from PySide6.QtCore import QEvent, QPoint, Qt, Signal
-from PySide6.QtGui import QIcon, QMouseEvent
+from PySide6.QtGui import QColor, QIcon, QMouseEvent
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -30,15 +30,15 @@ from app.ui.pages.watch_page import WatchPage
 from app.ui.sidebar import NAV_ITEMS, NavigationSidebar
 from app.ui.theme import ThemePalette, build_stylesheet, get_palette
 from app.ui.titlebar import CustomTitleBar
-from app.ui.widgets import ToastOverlay
+from app.ui.widgets import ToastOverlay, apply_soft_shadow
+from app.ui.win_dwm import apply_windows_dwm_style, load_bundled_fonts
 
 _RESIZE_MARGIN = 6
 
 
 class CopyShiftMainWindow(QMainWindow):
-    """Custom frameless native Windows desktop shell with sidebar navigation & modular pages."""
+    """Custom frameless native Windows desktop shell with floating workspace sheet & sidebar rail."""
 
-    # Thread-safe signals for background services (WatchFolder, Updater, Single-Instance IPC)
     watch_event_received = Signal(object, object)
     update_event_received = Signal(object)
     ipc_ingest_received = Signal(list, bool)
@@ -47,6 +47,7 @@ class CopyShiftMainWindow(QMainWindow):
     def __init__(self, core: CopyShiftCore) -> None:
         super().__init__()
         self._core = core
+        self._font_family = load_bundled_fonts()
         self._theme_name = get_theme()
         self._palette: ThemePalette = get_palette(self._theme_name)
         self._pages: Dict[str, QWidget] = {}
@@ -72,7 +73,6 @@ class CopyShiftMainWindow(QMainWindow):
         self._connect_signals()
         self._apply_theme(self._theme_name, persist=False)
 
-        # Install event filter on QApplication so 8-edge resize cursor works cleanly across edges
         app = QApplication.instance()
         if app is not None:
             app.installEventFilter(self)
@@ -87,25 +87,34 @@ class CopyShiftMainWindow(QMainWindow):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
-        # 1. Custom Frameless Titlebar
+        # 1. Unified Seamless Titlebar
         self._titlebar = CustomTitleBar(self._palette, self._root_frame)
         outer.addWidget(self._titlebar)
 
-        # 2. Body: Left Sidebar + Stacked Pages
+        # 2. Body: Left Rail + Floating Elevated Workspace Sheet (Linear / Figma Light Pro!)
         body = QHBoxLayout()
-        body.setContentsMargins(0, 0, 0, 0)
-        body.setSpacing(0)
+        body.setContentsMargins(0, 0, 10, 10)
+        body.setSpacing(2)
 
         self._sidebar = NavigationSidebar(self._palette, self._root_frame)
         body.addWidget(self._sidebar)
 
+        self._workspace_sheet = QFrame(self._root_frame)
+        self._workspace_sheet.setObjectName("WorkspaceSheet")
+        ws_lay = QVBoxLayout(self._workspace_sheet)
+        ws_lay.setContentsMargins(0, 0, 0, 0)
+        ws_lay.setSpacing(0)
+
         self._stack = QStackedWidget()
         self._register_pages()
-        body.addWidget(self._stack, 1)
+        ws_lay.addWidget(self._stack, 1)
+
+        apply_soft_shadow(self._workspace_sheet, blur=20.0, offset_y=2.0, color=QColor(15, 23, 42, 16))
+        body.addWidget(self._workspace_sheet, 1)
 
         outer.addLayout(body, 1)
 
-        # 3. Floating Toast overlay
+        # 3. Floating Sonner/Linear Toast overlay
         self._toast = ToastOverlay(self._root_frame)
 
     def _register_pages(self) -> None:
@@ -133,7 +142,6 @@ class CopyShiftMainWindow(QMainWindow):
         self._stack.addWidget(widget)
 
     def _connect_signals(self) -> None:
-        # Titlebar actions
         self._titlebar.theme_toggle_requested.connect(self.toggle_theme)
         self._titlebar.watch_chip_clicked.connect(lambda: self.navigate_to("watch"))
         self._titlebar.update_chip_clicked.connect(lambda: self.navigate_to("settings"))
@@ -141,10 +149,8 @@ class CopyShiftMainWindow(QMainWindow):
         self._titlebar.maximize_restore_requested.connect(self._toggle_maximize_restore)
         self._titlebar.close_requested.connect(self.close)
 
-        # Sidebar navigation
         self._sidebar.page_selected.connect(self.navigate_to)
 
-        # Cross-page interactions
         self.convert_page.toast_requested.connect(self.show_toast)
         self.convert_page.history_changed.connect(self._on_history_changed)
         self.convert_page.open_id_photo_requested.connect(self._open_photo_in_studio)
@@ -163,13 +169,11 @@ class CopyShiftMainWindow(QMainWindow):
         self.settings_page.theme_changed.connect(lambda mode: self._apply_theme(mode, persist=True))
         self.settings_page.toast_requested.connect(self.show_toast)
 
-        # Background service signals
         self.watch_event_received.connect(self._on_watch_event_ui)
         self.update_event_received.connect(self._on_update_event_ui)
         self.ipc_ingest_received.connect(self._on_ipc_ingest_ui)
         self.exit_requested.connect(self.close)
 
-        # Sync initial badges
         self._sync_watch_indicators(self._core.watch_service.get_status())
         self.history_page.refresh()
 
@@ -178,7 +182,7 @@ class CopyShiftMainWindow(QMainWindow):
         if w is None:
             return
         self._stack.setCurrentWidget(w)
-        self._sidebar.set_active_page(page_id)
+        self._sidebar.set_active_page(page_id, animate=self.isVisible())
         self._titlebar.set_breadcrumb(self._page_titles.get(page_id, page_id))
         if page_id == "history":
             self.history_page.refresh()
@@ -237,18 +241,22 @@ class CopyShiftMainWindow(QMainWindow):
 
         app = QApplication.instance()
         if app is not None:
-            app.setStyleSheet(build_stylesheet(self._palette))
+            app.setStyleSheet(build_stylesheet(self._palette, font_family=self._font_family))
 
         self._titlebar.apply_theme(self._palette)
         self._sidebar.apply_theme(self._palette)
         for page in self._pages.values():
             if hasattr(page, "apply_theme"):
                 page.apply_theme(self._palette)  # type: ignore[attr-defined]
+        apply_windows_dwm_style(self, dark_mode=self._palette.is_dark, border_hex=self._palette.window_border)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        apply_windows_dwm_style(self, dark_mode=self._palette.is_dark, border_hex=self._palette.window_border)
 
     def show_toast(self, text: str, kind: str = "info") -> None:
         self._toast.show_message(text, kind=kind)
 
-    # ==== Frameless Maximize / Restore & Native Qt 6 Edge Resize ====
     def _toggle_maximize_restore(self) -> None:
         if self.isMaximized():
             self.showNormal()
@@ -259,10 +267,9 @@ class CopyShiftMainWindow(QMainWindow):
         super().changeEvent(event)
         if event.type() == QEvent.Type.WindowStateChange:
             is_max = self.isMaximized()
-            for w in (self._root_frame, self._sidebar):
-                w.setProperty("maximized", "true" if is_max else "false")
-                w.style().unpolish(w)
-                w.style().polish(w)
+            self._root_frame.setProperty("maximized", "true" if is_max else "false")
+            self._root_frame.style().unpolish(self._root_frame)
+            self._root_frame.style().polish(self._root_frame)
             self._titlebar.set_maximized_state(is_max)
 
     def resizeEvent(self, event) -> None:

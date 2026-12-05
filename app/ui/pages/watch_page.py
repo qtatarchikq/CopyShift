@@ -6,7 +6,6 @@ from typing import List, Optional
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QCheckBox,
     QComboBox,
     QFileDialog,
     QFrame,
@@ -23,6 +22,7 @@ from app.config import get_all_presets
 from app.models import HistoryEntry, WatchFolderStatus
 from app.services import CopyShiftCore, format_bytes, open_path_in_os, resolve_artifact_path, reveal_in_explorer
 from app.ui.theme import ThemePalette
+from app.ui.widgets import ToggleSwitch
 from app.watcher import validate_watch_directory
 
 
@@ -103,9 +103,9 @@ class WatchPage(QWidget):
         c_lay.addLayout(preset_row)
 
         opts_row = QHBoxLayout()
-        opts_row.setSpacing(18)
-        self._chk_recursive = QCheckBox("Следить за вложенными подпапками")
-        self._chk_auto_start = QCheckBox("Запускать автопапку автоматически при старте CopyShift")
+        opts_row.setSpacing(20)
+        self._chk_recursive = ToggleSwitch("Следить за вложенными подпапками", checked=False)
+        self._chk_auto_start = ToggleSwitch("Запускать автопапку при старте", checked=False)
         opts_row.addWidget(self._chk_recursive)
         opts_row.addWidget(self._chk_auto_start)
         opts_row.addStretch(1)
@@ -346,3 +346,5 @@ class WatchPage(QWidget):
 
     def apply_theme(self, palette: ThemePalette) -> None:
         self._palette = palette
+        for sw in (self._chk_recursive, self._chk_auto_start):
+            sw.set_theme(palette.accent, palette.is_dark, palette.text_secondary)
