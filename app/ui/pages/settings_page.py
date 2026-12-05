@@ -134,6 +134,28 @@ class SettingsPage(QWidget):
         self._upd_msg.setWordWrap(True)
         ul.addWidget(self._upd_msg)
 
+        # Compact release notes preview box (shown only when a newer release has notes)
+        self._upd_notes_box = QFrame()
+        self._upd_notes_box.setObjectName("TonalCard")
+        self._upd_notes_box.setVisible(False)
+        nl = QVBoxLayout(self._upd_notes_box)
+        nl.setContentsMargins(12, 9, 12, 9)
+        nl.setSpacing(4)
+        self._upd_notes_hdr = QLabel("Что нового")
+        self._upd_notes_hdr.setStyleSheet("font-weight: 700; font-size: 12px;")
+        self._upd_notes_lbl = QLabel("")
+        self._upd_notes_lbl.setObjectName("MutedLabel")
+        self._upd_notes_lbl.setWordWrap(True)
+        nl.addWidget(self._upd_notes_hdr)
+        nl.addWidget(self._upd_notes_lbl)
+        ul.addWidget(self._upd_notes_box)
+
+        self._upd_progress_lbl = QLabel("")
+        self._upd_progress_lbl.setObjectName("MutedLabel")
+        self._upd_progress_lbl.setStyleSheet("font-size: 11.5px; font-weight: 600;")
+        self._upd_progress_lbl.setVisible(False)
+        ul.addWidget(self._upd_progress_lbl)
+
         self._upd_progress = QProgressBar()
         self._upd_progress.setRange(0, 100)
         self._upd_progress.setVisible(False)
@@ -279,46 +301,119 @@ class SettingsPage(QWidget):
 
     def _check_updates(self) -> None:
         self._btn_check_upd.setEnabled(False)
-        threading.Thread(
-            target=self._core.update_service.check_for_updates,
-            kwargs={"silent": False},
-            daemon=True,
-        ).start()
+        self._btn_check_upd.setText("Проверяем…")
+        self._upd_badge.setText("Проверка…")
+        self._upd_badge.setObjectName("PillInfo")
+        self._upd_badge.style().unpolish(self._upd_badge)
+        self._upd_badge.style().polish(self._upd_badge)
+
+        def _worker() -> None:
+            try:
+                self._core.update_service.check_for_updates(silent=False)
+            except Exception:
+                pass
+
+        threading.Thread(target=_worker, name="copyshift-manual-update-check", daemon=True).start()
 
     def _install_update(self) -> None:
+        self._btn_install_upd.setEnabled(False)
+        self._btn_check_upd.setEnabled(False)
         try:
             self._core.update_service.start_download_and_install()
         except ValueError as exc:
+            self._btn_install_upd.setEnabled(True)
+            self._btn_check_upd.setEnabled(True)
             self.toast_requested.emit(str(exc), "error")
 
     def sync_update_status(self, st: UpdateStatus) -> None:
-        self._btn_check_upd.setEnabled(st.status not in ("checking", "downloading", "installing"))
-        if st.message:
-            self._upd_msg.setText(st.message)
+        is_busy = st.status in ("checking", "downloading", "installing")
+        self._btn_check_upd.setEnabled(not is_busy)
+        self._btn_check_upd.setText("Проверяем…" if st.status == "checking" else "Проверить сейчас")
 
-        if st.status == "available":
-            size_str = f" ({format_bytes(st.asset_size)})" if st.asset_size else ""
+        msg = st.message or "CopyShift работает полностью локально. Проверка обновлений идёт напрямую через GitHub Releases."
+        if st.checked_at and st.status in ("up_to_date", "available", "offline", "error"):
+            msg = f"{msg} (проверено в {st.checked_at})"
+        self._upd_msg.setText(msg)
+
+        # Show release notes when a newer version is available
+        notes_clean = (st.release_notes or "").strip()
+        show_notes = bool(st.update_available and notes_clean and st.status in ("available", "downloading", "installing", "error"))
+        self._upd_notes_box.setVisible(show_notes)
+        if show_notes:
+            hdr_ver = f"Что нового в v{st.latest_version}" if st.latest_version else "Что нового"
+            if st.published_at:
+                hdr_ver += f" · {st.published_at}"
+            self._upd_notes_hdr.setText(hdr_ver)
+            clipped = notes_clean[:420] + ("…" if len(notes_clean) > 420 else "")
+            self._upd_notes_lbl.setText(clipped)
+
+        size_str = f" ({format_bytes(st.asset_size)})" if st.asset_size else ""
+
+        if st.status == "checking":
+            self._upd_badge.setText("Проверка…")
+            self._upd_badge.setObjectName("PillInfo")
+            self._btn_install_upd.setVisible(False)
+            self._upd_progress.setVisible(False)
+            self._upd_progress_lbl.setVisible(False)
+        elif st.status == "available":
             self._upd_badge.setText(f"Доступна v{st.latest_version}")
             self._upd_badge.setObjectName("PillSuccess")
             self._btn_install_upd.setText(f"Скачать и установить v{st.latest_version}{size_str}")
+            self._btn_install_upd.setEnabled(True)
             self._btn_install_upd.setVisible(st.can_auto_install)
             self._upd_progress.setVisible(False)
-        elif st.status in ("downloading", "installing"):
+            self._upd_progress_lbl.setVisible(False)
+        elif st.status == "downloading":
             self._upd_badge.setText(f"Загрузка {st.progress_pct}%")
             self._upd_badge.setObjectName("PillInfo")
             self._upd_progress.setVisible(True)
             self._upd_progress.setValue(st.progress_pct)
+            self._upd_progress_lbl.setVisible(True)
+            if st.total_bytes > 0:
+                self._upd_progress_lbl.setText(
+                    f"Загружено {format_bytes(st.downloaded_bytes)} из {format_bytes(st.total_bytes)} ({st.progress_pct}%)"
+                )
+            else:
+                self._upd_progress_lbl.setText(f"Загружено {format_bytes(st.downloaded_bytes)}…")
+            self._btn_install_upd.setVisible(False)
+        elif st.status == "installing":
+            self._upd_badge.setText("Установка…")
+            self._upd_badge.setObjectName("PillInfo")
+            self._upd_progress.setVisible(True)
+            self._upd_progress.setValue(100)
+            self._upd_progress_lbl.setVisible(True)
+            self._upd_progress_lbl.setText("Запускаем установщик — CopyShift перезапустится автоматически…")
             self._btn_install_upd.setVisible(False)
         elif st.status == "up_to_date":
             self._upd_badge.setText(f"Актуально · v{APP_VERSION}")
             self._upd_badge.setObjectName("PillSuccess")
             self._btn_install_upd.setVisible(False)
             self._upd_progress.setVisible(False)
+            self._upd_progress_lbl.setVisible(False)
+        elif st.status == "offline":
+            self._upd_badge.setText("Офлайн")
+            self._upd_badge.setObjectName("PillWarning")
+            self._btn_install_upd.setVisible(False)
+            self._upd_progress.setVisible(False)
+            self._upd_progress_lbl.setVisible(False)
+        elif st.status == "error":
+            self._upd_badge.setText("Ошибка")
+            self._upd_badge.setObjectName("PillDanger")
+            self._upd_progress.setVisible(False)
+            self._upd_progress_lbl.setVisible(False)
+            if st.update_available and st.can_auto_install:
+                self._btn_install_upd.setText(f"Повторить загрузку v{st.latest_version}{size_str}")
+                self._btn_install_upd.setEnabled(True)
+                self._btn_install_upd.setVisible(True)
+            else:
+                self._btn_install_upd.setVisible(False)
         else:
             self._upd_badge.setText(f"Версия v{APP_VERSION}")
             self._upd_badge.setObjectName("PillNeutral")
             self._btn_install_upd.setVisible(False)
             self._upd_progress.setVisible(False)
+            self._upd_progress_lbl.setVisible(False)
+
         self._upd_badge.style().unpolish(self._upd_badge)
         self._upd_badge.style().polish(self._upd_badge)
 

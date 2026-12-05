@@ -137,12 +137,23 @@ def main() -> None:
         return
 
     allow_multi = "--new-instance" in sys.argv
+    after_update = "--after-update" in sys.argv
     cli_paths = _collect_cli_paths()
 
     instance_guard: Optional[SingleInstanceGuard] = None
     if not allow_multi:
         instance_guard = SingleInstanceGuard()
-        if not instance_guard.acquire():
+        acquired = instance_guard.acquire()
+        if not acquired and after_update:
+            # Wait briefly for the previous CopyShift instance to finish exiting after self-update
+            import time as _time
+            deadline = _time.monotonic() + 5.0
+            while _time.monotonic() < deadline:
+                _time.sleep(0.15)
+                if instance_guard.acquire():
+                    acquired = True
+                    break
+        if not acquired:
             if forward_to_running_instance(cli_paths, focus=True):
                 return
             instance_guard = None
@@ -164,16 +175,33 @@ def main() -> None:
     core = CopyShiftCore()
     window = CopyShiftMainWindow(core)
 
+    ipc_listener: Optional[LocalIPCListener] = None
+    release_lock = threading.Lock()
+    released_state = {"done": False}
+
+    def _release_single_instance_now() -> None:
+        nonlocal ipc_listener, instance_guard
+        with release_lock:
+            if released_state["done"]:
+                return
+            released_state["done"] = True
+            listener_ref = ipc_listener
+            guard_ref = instance_guard
+        if listener_ref is not None:
+            listener_ref.stop()
+        if guard_ref is not None:
+            guard_ref.release()
+
     # Wire background services cleanly into Qt main thread via thread-safe Signals
     core.watch_service.set_callback(
         lambda st, ent: window.watch_event_received.emit(st, ent)
     )
     core.update_service.set_callbacks(
         on_status_change=lambda st: window.update_event_received.emit(st),
+        on_prepare_exit=_release_single_instance_now,
         on_request_exit=lambda: window.exit_requested.emit(),
     )
 
-    ipc_listener: Optional[LocalIPCListener] = None
     try:
         ipc_token = generate_ipc_token()
         ipc_listener = LocalIPCListener(
@@ -191,15 +219,14 @@ def main() -> None:
         threading.Thread(target=_warm_engines_async, name="copyshift-warmup", daemon=True).start()
 
         window.show()
+        if after_update:
+            window.show_toast(f"CopyShift успешно обновлён до v{APP_VERSION}!", "success")
         if cli_paths:
             window.ipc_ingest_received.emit(cli_paths, True)
 
         qt_app.exec()
     finally:
-        if ipc_listener is not None:
-            ipc_listener.stop()
-        if instance_guard is not None:
-            instance_guard.release()
+        _release_single_instance_now()
         core.shutdown()
         _cleanup_temp()
 

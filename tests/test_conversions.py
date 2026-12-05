@@ -28,11 +28,18 @@ from app.converters.pdf_tools import convert_pdf_file, parse_page_range, release
 from app.converters.router import run_batch_job, sanitize_filename
 from app.ipc import LocalIPCListener, SingleInstanceGuard, forward_to_running_instance, generate_ipc_token
 from app.meta import APP_AUTHOR, APP_VERSION
-from app.models import ConversionOptions, IdPhotoGenerateRequest, JobStatus
+from app.models import ConversionOptions, IdPhotoGenerateRequest, JobStatus, UpdateStatus
 from app.services import CopyShiftCore, expand_local_paths, resolve_job_dir
 from app.updater import (
+    GitHubUpdaterService,
+    _build_portable_swap_script,
     _select_installer_asset,
+    _select_release_assets,
+    build_clean_child_env,
+    build_setup_install_args,
+    is_installed_app,
     is_newer_version,
+    is_portable_single_exe,
     is_trusted_github_url,
     parse_semver,
     parse_sha256_for_file,
@@ -544,30 +551,68 @@ def main() -> None:
                 svc.stop(persist=False)
             print("  [OK] Watch Folder anti-loop, snapshot isolation, stability check & auto-convert verified")
 
-            # Test 20: GitHub Auto-Updater semver, URL security, asset selector, SHA-256 parser & prefs
-            assert parse_semver("v1.2.0") == (1, 2, 0)
-            assert is_newer_version("v1.2.0", "1.1.0") is True
-            assert is_newer_version("1.1.0", "1.1.0") is False
-            assert is_newer_version("1.0.9", "1.1.0") is False
-            assert is_trusted_github_url("https://github.com/qtatarchikq/CopyShift/releases/download/v1.2.0/CopyShift_Setup_1.2.0.exe") is True
+            # Test 20: GitHub Auto-Updater semver, URL security, setup/portable selector, clean env, restart args & script
+            assert parse_semver("v2.0.1") == (2, 0, 1)
+            assert is_newer_version("v2.0.1", "2.0.0") is True
+            assert is_newer_version("2.0.0", "2.0.0") is False
+            assert is_newer_version("1.9.9", "2.0.0") is False
+            assert is_trusted_github_url("https://github.com/qtatarchikq/CopyShift/releases/download/v2.0.1/CopyShift_Setup_2.0.1.exe") is True
             assert is_trusted_github_url("https://objects.githubusercontent.com/abc/setup.exe") is True
             assert is_trusted_github_url("http://github.com/qtatarchikq/CopyShift/x.exe") is False
-            assert is_trusted_github_url("https://evil.example.com/CopyShift_Setup_1.2.0.exe") is False
+            assert is_trusted_github_url("https://evil.example.com/CopyShift_Setup_2.0.1.exe") is False
 
-            picked, chk = _select_installer_asset([
-                {"name": "CopyShift.exe", "browser_download_url": "https://github.com/qtatarchikq/CopyShift/releases/download/v1.2.0/CopyShift.exe"},
-                {"name": "CopyShift_Setup_1.2.0.exe", "browser_download_url": "https://github.com/qtatarchikq/CopyShift/releases/download/v1.2.0/CopyShift_Setup_1.2.0.exe"},
-                {"name": "SHA256SUMS.txt", "browser_download_url": "https://github.com/qtatarchikq/CopyShift/releases/download/v1.2.0/SHA256SUMS.txt"},
-            ])
-            assert picked and picked["name"] == "CopyShift_Setup_1.2.0.exe"
+            rel_assets = [
+                {"name": "CopyShift.exe", "browser_download_url": "https://github.com/qtatarchikq/CopyShift/releases/download/v2.0.1/CopyShift.exe"},
+                {"name": "CopyShift_Setup_2.0.1.exe", "browser_download_url": "https://github.com/qtatarchikq/CopyShift/releases/download/v2.0.1/CopyShift_Setup_2.0.1.exe"},
+                {"name": "SHA256SUMS.txt", "browser_download_url": "https://github.com/qtatarchikq/CopyShift/releases/download/v2.0.1/SHA256SUMS.txt"},
+            ]
+            picked, chk = _select_installer_asset(rel_assets)
+            assert picked and picked["name"] == "CopyShift_Setup_2.0.1.exe"
             assert chk and chk["name"] == "SHA256SUMS.txt"
+
+            port_asset, _, port_mode = _select_release_assets(rel_assets, prefer_portable=True)
+            assert port_asset and port_asset["name"] == "CopyShift.exe" and port_mode == "portable"
+            setup_asset, _, setup_mode = _select_release_assets(rel_assets, prefer_portable=False)
+            assert setup_asset and setup_asset["name"] == "CopyShift_Setup_2.0.1.exe" and setup_mode == "setup"
+
+            fake_inst_dir = tmp / "fake_installed"
+            (fake_inst_dir / "_internal").mkdir(parents=True)
+            assert is_installed_app(app_dir=fake_inst_dir, frozen=True) is True
+            assert is_portable_single_exe(app_dir=fake_inst_dir, frozen=True) is False
+            fake_port_dir = tmp / "fake_portable"
+            fake_port_dir.mkdir()
+            assert is_installed_app(app_dir=fake_port_dir, frozen=True) is False
+            assert is_portable_single_exe(app_dir=fake_port_dir, frozen=True) is True
+
+            clean_env = build_clean_child_env({"PATH": r"C:\Windows", "_MEIPASS2": "x", "QT_PLUGIN_PATH": "y", "KEEP": "1"})
+            assert "_MEIPASS2" not in clean_env and "QT_PLUGIN_PATH" not in clean_env and clean_env["KEEP"] == "1"
+
+            setup_args = build_setup_install_args(tmp / "Setup.exe", install_dir=fake_inst_dir)
+            assert "/SILENT" in setup_args and "/AUTORESTART=1" in setup_args and "/RESTARTAPPLICATIONS" in setup_args
+            assert f"/DIR={fake_inst_dir}" in setup_args
+
+            ps_swap = _build_portable_swap_script(12345, tmp / "new.exe", tmp / "Папка" / "CopyShift.exe")
+            assert "--after-update" in ps_swap and "Папка" in ps_swap
+
+            # Verify Inno Setup script contains clean _internal wipe & silent auto-restart hook
+            iss_text = (Path(__file__).resolve().parent.parent / "installer" / "CopyShift.iss").read_text(encoding="utf-8")
+            assert "[InstallDelete]" in iss_text and "{app}\\_internal" in iss_text
+            assert "ShouldAutoRestart" in iss_text and "--after-update" in iss_text and "skipifnotsilent" in iss_text
+
+            # Verify no lock deadlock if on_status_change calls svc.get_status() re-entrantly
+            reentrant_calls = []
+            upd_svc = GitHubUpdaterService(current_version="2.0.0")
+            upd_svc.set_callbacks(on_status_change=lambda st: reentrant_calls.append(upd_svc.get_status().status))
+            upd_svc.set_check_on_start(False)
+            assert reentrant_calls and reentrant_calls[-1] == "idle"
+
             fake_hash = "a" * 64
-            assert parse_sha256_for_file(f"{fake_hash}  CopyShift_Setup_1.2.0.exe\n", "CopyShift_Setup_1.2.0.exe") == fake_hash
+            assert parse_sha256_for_file(f"{fake_hash}  CopyShift_Setup_2.0.1.exe\n", "CopyShift_Setup_2.0.1.exe") == fake_hash
             app_config.save_update_prefs(False)
             assert app_config.get_update_prefs()["check_on_start"] is False
             app_config.save_update_prefs(True)
             assert app_config.get_update_prefs()["check_on_start"] is True
-            print("  [OK] GitHub Auto-Updater semver, URL allowlist, SHA-256 parser & prefs verified")
+            print("  [OK] GitHub Auto-Updater semver, setup/portable selector, clean env, Inno auto-restart & lock safety verified")
 
             # Test 21: ID Photo Studio exact millimeter sheet layout, affine crop, corner fade & API
             l_3x4_8 = compute_id_sheet_layout(30.0, 40.0, "10x15", 8, 2.0)
@@ -690,6 +735,47 @@ def main() -> None:
                 win.navigate_to("id_photo")
                 win.id_photo_page.load_photo(portrait_path)
                 assert win.id_photo_page._canvas.effective_dpi() >= 250
+
+                # Verify SettingsPage handles every UpdateStatus transition cleanly (incl. error retry & release notes)
+                win.navigate_to("settings")
+                sp = win.settings_page
+                sp.sync_update_status(UpdateStatus(status="checking", message="Проверяем…"))
+                assert sp._btn_check_upd.isEnabled() is False
+                sp.sync_update_status(
+                    UpdateStatus(
+                        status="available",
+                        latest_version="2.1.0",
+                        update_available=True,
+                        can_auto_install=True,
+                        asset_size=65 * 1024 * 1024,
+                        release_notes="- Исправлен автоперезапуск\n- Новый Light Pro дизайн",
+                        message="Доступна v2.1.0!",
+                    )
+                )
+                assert sp._btn_install_upd.isHidden() is False and sp._upd_notes_box.isHidden() is False
+                sp.sync_update_status(
+                    UpdateStatus(
+                        status="downloading",
+                        latest_version="2.1.0",
+                        update_available=True,
+                        downloaded_bytes=20 * 1024 * 1024,
+                        total_bytes=65 * 1024 * 1024,
+                        progress_pct=31,
+                    )
+                )
+                assert sp._upd_progress.value() == 31 and sp._upd_progress_lbl.isHidden() is False
+                sp.sync_update_status(
+                    UpdateStatus(
+                        status="error",
+                        latest_version="2.1.0",
+                        update_available=True,
+                        can_auto_install=True,
+                        message="Сбой сети",
+                    )
+                )
+                assert sp._btn_install_upd.isHidden() is False and "Повторить" in sp._btn_install_upd.text()
+                sp.sync_update_status(UpdateStatus(status="up_to_date", message="Актуально", checked_at="21:35"))
+                assert sp._btn_install_upd.isHidden() is True and sp._btn_check_upd.isEnabled() is True
                 qt_app.processEvents()
             finally:
                 win.close()

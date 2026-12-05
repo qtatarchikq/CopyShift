@@ -1,6 +1,6 @@
 ﻿#define MyAppName "CopyShift"
 #ifndef MyAppVersion
-  #define MyAppVersion "2.0.0"
+  #define MyAppVersion "2.0.1"
 #endif
 #define MyAppPublisher "qtatarchikq"
 #define MyAppExeName "CopyShift.exe"
@@ -23,17 +23,18 @@ OutputDir=..\dist
 OutputBaseFilename=CopyShift_Setup_{#MyAppVersion}
 SetupIconFile=..\assets\copyshift.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
-UninstallDisplayName={#MyAppName} — Конвертер для копицентра
+UninstallDisplayName={#MyAppName} — Рабочая станция копицентра
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 CloseApplications=force
-RestartApplications=yes
+CloseApplicationsFilter=*.*
+RestartApplications=no
 VersionInfoVersion={#MyAppVersion}.0
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoProductName={#MyAppName}
 VersionInfoProductVersion={#MyAppVersion}
-VersionInfoDescription=Установщик CopyShift — Конвертер для копицентра
+VersionInfoDescription=Установщик CopyShift — Рабочая станция копицентра
 VersionInfoCopyright=© 2026 {#MyAppPublisher}
 
 [Languages]
@@ -42,6 +43,10 @@ Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 [Tasks]
 Name: "desktopicon"; Description: "Создать ярлык на Рабочем столе"; GroupDescription: "Дополнительные значки:"
 Name: "contextmenu"; Description: "Добавить «Открыть в CopyShift» в меню правой кнопки мыши"; GroupDescription: "Интеграция с Windows:"
+
+[InstallDelete]
+; Remove obsolete PyInstaller internal DLLs/assets when upgrading across versions (e.g. v1.x -> v2.x)
+Type: filesandordirs; Name: "{app}\_internal"
 
 [Files]
 Source: "..\dist\CopyShift_Fast\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -60,4 +65,28 @@ Root: HKCU; Subkey: "Software\Classes\Directory\shell\CopyShift"; ValueType: str
 Root: HKCU; Subkey: "Software\Classes\Directory\shell\CopyShift\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: contextmenu
 
 [Run]
+; Normal interactive install finish checkbox
 Filename: "{app}\{#MyAppExeName}"; Description: "Запустить {#MyAppName}"; Flags: nowait postinstall skipifsilent
+; Deterministic auto-relaunch after silent in-app update (supports both new /AUTORESTART=1 and legacy /RESTARTAPPLICATIONS)
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--after-update"; Flags: nowait skipifnotsilent; Check: ShouldAutoRestart
+
+[Code]
+function HasCmdFlag(const Flag: String): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+  begin
+    if CompareText(ParamStr(I), Flag) = 0 then
+    begin
+      Result := True;
+      Exit;
+    end;
+  end;
+end;
+
+function ShouldAutoRestart: Boolean;
+begin
+  Result := HasCmdFlag('/AUTORESTART=1') or HasCmdFlag('/RESTARTAPPLICATIONS');
+end;

@@ -1,4 +1,4 @@
-"""GitHub Releases auto-updater for CopyShift (zero extra dependencies, offline-safe)."""
+"""GitHub Releases auto-updater for CopyShift (installed Setup + portable single-exe, auto-restart)."""
 from __future__ import annotations
 
 import hashlib
@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -14,9 +15,9 @@ import urllib.parse
 import urllib.request
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from app.config import IS_FROZEN, get_update_prefs, save_update_prefs
+from app.config import APP_DIR, IS_FROZEN, get_update_prefs, save_update_prefs
 from app.meta import APP_NAME, APP_VERSION, GITHUB_RELEASES_API, GITHUB_REPO_URL
 from app.models import UpdateStatus
 
@@ -27,9 +28,20 @@ _ALLOWED_DOWNLOAD_HOSTS = (
     "github-releases.githubusercontent.com",
 )
 
+_PYINSTALLER_ENV_KEYS = (
+    "_MEIPASS",
+    "_MEIPASS2",
+    "PYTHONHOME",
+    "PYTHONPATH",
+    "QT_PLUGIN_PATH",
+    "QT_QPA_PLATFORM_PLUGIN_PATH",
+    "TCL_LIBRARY",
+    "TK_LIBRARY",
+)
+
 
 def parse_semver(raw: str) -> Tuple[int, int, int]:
-    """Parse version strings like 'v1.2.0', '1.1.3-rc1', '1.2' into a 3-tuple of ints."""
+    """Parse version strings like 'v2.0.1', '2.0.1-rc1', '2.0' into a 3-tuple of ints."""
     cleaned = (raw or "").strip().lstrip("vV")
     nums = re.findall(r"\d+", cleaned)
     parts = [int(x) for x in nums[:3]]
@@ -53,10 +65,33 @@ def is_trusted_github_url(url: str) -> bool:
     return any(host == h or host.endswith(f".{h}") for h in _ALLOWED_DOWNLOAD_HOSTS)
 
 
-def _select_installer_asset(assets: list[Dict[str, Any]]) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
-    """Pick the Windows Setup installer asset and optional SHA256SUMS.txt asset."""
+def is_installed_app(app_dir: Optional[Path] = None, frozen: Optional[bool] = None) -> bool:
+    """Return True when running from an Inno Setup installed directory (vs portable single-file .exe)."""
+    is_frz = IS_FROZEN if frozen is None else bool(frozen)
+    if not is_frz:
+        return False
+    base = app_dir or APP_DIR
+    return (base / "unins000.exe").is_file() or (base / "_internal").is_dir()
+
+
+def is_portable_single_exe(app_dir: Optional[Path] = None, frozen: Optional[bool] = None) -> bool:
+    """Return True when running as a standalone PyInstaller one-file portable executable."""
+    is_frz = IS_FROZEN if frozen is None else bool(frozen)
+    if not is_frz:
+        return False
+    return not is_installed_app(app_dir=app_dir, frozen=is_frz)
+
+
+def _select_release_assets(
+    assets: list[Dict[str, Any]],
+    prefer_portable: bool = False,
+) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]], str]:
+    """
+    Pick the optimal Windows update asset (`setup` or `portable`) and optional SHA256SUMS.txt asset.
+    Returns (chosen_asset, checksum_asset, mode) where mode is 'setup' or 'portable'.
+    """
     setup_asset: Optional[Dict[str, Any]] = None
-    exe_fallback: Optional[Dict[str, Any]] = None
+    portable_asset: Optional[Dict[str, Any]] = None
     checksum_asset: Optional[Dict[str, Any]] = None
 
     for a in assets:
@@ -71,10 +106,22 @@ def _select_installer_asset(assets: list[Dict[str, Any]]) -> Tuple[Optional[Dict
             checksum_asset = a
         elif low.endswith(".exe") and ("setup" in low or "installer" in low):
             setup_asset = a
-        elif low.endswith(".exe") and exe_fallback is None:
-            exe_fallback = a
+        elif low.endswith(".exe") and portable_asset is None:
+            portable_asset = a
 
-    return (setup_asset or exe_fallback), checksum_asset
+    if prefer_portable and portable_asset is not None:
+        return portable_asset, checksum_asset, "portable"
+    if setup_asset is not None:
+        return setup_asset, checksum_asset, "setup"
+    if portable_asset is not None:
+        return portable_asset, checksum_asset, "portable"
+    return None, checksum_asset, "setup"
+
+
+def _select_installer_asset(assets: list[Dict[str, Any]]) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """Backwards-compatible helper returning (setup_or_exe_asset, checksum_asset)."""
+    chosen, chk, _ = _select_release_assets(assets, prefer_portable=False)
+    return chosen, chk
 
 
 def parse_sha256_for_file(text: str, filename: str) -> Optional[str]:
@@ -103,8 +150,98 @@ def _compute_sha256(path: Path) -> str:
     return h.hexdigest().lower()
 
 
+def build_clean_child_env(base_env: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """
+    Strip PyInstaller / Qt runtime environment variables before launching an updater or
+    restarted CopyShift process so the new version boots in a pristine Windows environment.
+    """
+    env = dict(os.environ if base_env is None else base_env)
+    for key in _PYINSTALLER_ENV_KEYS:
+        env.pop(key, None)
+
+    meipass = getattr(sys, "_MEIPASS", None)
+    internal_dir = str((APP_DIR / "_internal").resolve()).lower()
+    meipass_low = str(Path(meipass).resolve()).lower() if meipass else ""
+    if "PATH" in env:
+        parts = env["PATH"].split(os.pathsep)
+        cleaned: List[str] = []
+        for seg in parts:
+            norm = seg.strip().rstrip("\\/").lower()
+            if not norm:
+                continue
+            if meipass_low and norm == meipass_low.rstrip("\\/"):
+                continue
+            if IS_FROZEN and norm == internal_dir.rstrip("\\/"):
+                continue
+            cleaned.append(seg)
+        env["PATH"] = os.pathsep.join(cleaned)
+    return env
+
+
+def build_setup_install_args(
+    installer_path: Path,
+    install_dir: Optional[Path] = None,
+) -> List[str]:
+    """Build deterministic silent Inno Setup upgrade flags including explicit auto-restart."""
+    args = [
+        str(installer_path),
+        "/SILENT",
+        "/SP-",
+        "/SUPPRESSMSGBOXES",
+        "/NORESTART",
+        "/CLOSEAPPLICATIONS",
+        "/RESTARTAPPLICATIONS",
+        "/AUTORESTART=1",
+    ]
+    if install_dir is not None:
+        args.append(f"/DIR={install_dir}")
+    return args
+
+
+def _build_portable_swap_script(
+    old_pid: int,
+    new_exe: Path,
+    target_exe: Path,
+) -> str:
+    """
+    Generate a Unicode-safe PowerShell helper script that waits for the old portable CopyShift.exe
+    to exit, replaces it atomically with the verified download, and relaunches it cleanly.
+    """
+    def _ps_quote(val: str) -> str:
+        return "'" + val.replace("'", "''") + "'"
+
+    return (
+        "$ErrorActionPreference = 'SilentlyContinue'\n"
+        f"$oldPid = {int(old_pid)}\n"
+        f"$src = {_ps_quote(str(new_exe))}\n"
+        f"$dst = {_ps_quote(str(target_exe))}\n"
+        "$deadline = (Get-Date).AddSeconds(20)\n"
+        "while ((Get-Date) -lt $deadline) {\n"
+        "  if (-not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) { break }\n"
+        "  Start-Sleep -Milliseconds 200\n"
+        "}\n"
+        "$copied = $false\n"
+        "for ($i = 0; $i -lt 30; $i++) {\n"
+        "  try {\n"
+        "    Copy-Item -LiteralPath $src -Destination $dst -Force -ErrorAction Stop\n"
+        "    $copied = $true\n"
+        "    break\n"
+        "  } catch {\n"
+        "    Start-Sleep -Milliseconds 300\n"
+        "  }\n"
+        "}\n"
+        "if ($copied) {\n"
+        "  Remove-Item -LiteralPath $src -Force -ErrorAction SilentlyContinue\n"
+        "  Start-Process -FilePath $dst -ArgumentList '--after-update'\n"
+        "} else {\n"
+        "  Start-Process -FilePath $src -ArgumentList '--after-update'\n"
+        "}\n"
+        "Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue\n"
+    )
+
+
 class GitHubUpdaterService:
-    """Checks GitHub Releases, streams installer downloads with progress, and launches silent in-place upgrades."""
+    """Checks GitHub Releases, streams verified downloads, and runs clean auto-restarting upgrades."""
 
     def __init__(
         self,
@@ -117,12 +254,14 @@ class GitHubUpdaterService:
         self._repo_url = repo_url
         self._current_version = current_version
         self._on_status_change = on_status_change
+        self._on_prepare_exit: Optional[Callable[[], None]] = None
         self._on_request_exit: Optional[Callable[[], None]] = None
 
         self._lock = threading.Lock()
         self._download_url: str = ""
         self._checksum_url: str = ""
-        self._asset_is_setup: bool = False
+        self._install_mode: str = "setup"  # "setup" | "portable"
+        self._checking = False
         self._downloading = False
 
         prefs = get_update_prefs()
@@ -137,11 +276,14 @@ class GitHubUpdaterService:
         self,
         on_status_change: Optional[Callable[[UpdateStatus], None]] = None,
         on_request_exit: Optional[Callable[[], None]] = None,
+        on_prepare_exit: Optional[Callable[[], None]] = None,
     ) -> None:
         if on_status_change is not None:
             self._on_status_change = on_status_change
         if on_request_exit is not None:
             self._on_request_exit = on_request_exit
+        if on_prepare_exit is not None:
+            self._on_prepare_exit = on_prepare_exit
 
     def get_status(self) -> UpdateStatus:
         with self._lock:
@@ -176,112 +318,139 @@ class GitHubUpdaterService:
         threading.Thread(target=_worker, name="copyshift-update-check", daemon=True).start()
 
     def check_for_updates(self, silent: bool = False) -> UpdateStatus:
+        emit_checking: Optional[UpdateStatus] = None
         with self._lock:
-            if self._downloading:
-                return self._state.model_copy(deep=True)
-            if not silent:
-                self._state.status = "checking"
-                self._state.message = "Проверяем обновления на GitHub…"
+            if self._downloading or self._checking:
                 snap = self._state.model_copy(deep=True)
-                self._emit(snap)
+                busy = True
+            else:
+                busy = False
+                self._checking = True
+                if not silent:
+                    self._state.status = "checking"
+                    self._state.message = "Проверяем обновления на GitHub…"
+                    emit_checking = self._state.model_copy(deep=True)
 
-        req = urllib.request.Request(
-            self._api_url,
-            headers={
-                "Accept": "application/vnd.github+json",
-                "User-Agent": f"{APP_NAME}/{self._current_version}",
-            },
-        )
-        now_str = datetime.now().strftime("%H:%M")
+        if busy:
+            if not silent:
+                self._emit(snap)
+            return snap
+        if emit_checking is not None:
+            self._emit(emit_checking)
 
         try:
-            with urllib.request.urlopen(req, timeout=6.0) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            if exc.code == 404:
-                return self._finish_check(
-                    status="up_to_date",
-                    update_available=False,
-                    message="Вы используете актуальную версию (релизов на GitHub пока нет).",
-                    checked_at=now_str,
-                    silent=silent,
-                )
-            if exc.code == 403:
+            req = urllib.request.Request(
+                self._api_url,
+                headers={
+                    "Accept": "application/vnd.github+json",
+                    "User-Agent": f"{APP_NAME}/{self._current_version}",
+                    "Cache-Control": "no-cache",
+                    "Pragma": "no-cache",
+                },
+            )
+            now_str = datetime.now().strftime("%H:%M")
+
+            try:
+                with urllib.request.urlopen(req, timeout=10.0) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                if exc.code == 404:
+                    return self._finish_check(
+                        status="up_to_date",
+                        update_available=False,
+                        message="Вы используете актуальную версию (релизов на GitHub пока нет).",
+                        checked_at=now_str,
+                        silent=silent,
+                    )
+                if exc.code == 403:
+                    return self._finish_check(
+                        status="error",
+                        update_available=False,
+                        message="GitHub временно ограничил запросы — попробуйте проверить через пару минут.",
+                        checked_at=now_str,
+                        silent=silent,
+                    )
                 return self._finish_check(
                     status="error",
                     update_available=False,
-                    message="GitHub временно ограничил запросы — попробуйте проверить чуть позже.",
+                    message=f"GitHub вернул ошибку HTTP {exc.code}.",
                     checked_at=now_str,
                     silent=silent,
                 )
-            return self._finish_check(
-                status="error",
-                update_available=False,
-                message=f"GitHub вернул ошибку HTTP {exc.code}.",
-                checked_at=now_str,
-                silent=silent,
+            except (urllib.error.URLError, OSError, TimeoutError):
+                return self._finish_check(
+                    status="offline",
+                    update_available=False,
+                    message="Нет подключения к интернету — CopyShift работает полностью локально.",
+                    checked_at=now_str,
+                    silent=silent,
+                )
+            except Exception:
+                return self._finish_check(
+                    status="error",
+                    update_available=False,
+                    message="Не удалось разобрать ответ от GitHub.",
+                    checked_at=now_str,
+                    silent=silent,
+                )
+
+            tag = str(data.get("tag_name") or "").strip()
+            latest_ver = tag.lstrip("vV") or self._current_version
+            html_url = str(data.get("html_url") or f"{self._repo_url}/releases")
+            if not is_trusted_github_url(html_url):
+                html_url = f"{self._repo_url}/releases"
+
+            release_name = str(data.get("name") or tag or f"v{latest_ver}").strip()
+            release_notes = str(data.get("body") or "").strip()[:1500]
+            published_at = str(data.get("published_at") or "")[:10]
+            assets = data.get("assets") if isinstance(data.get("assets"), list) else []
+
+            prefer_portable = is_portable_single_exe()
+            installer_asset, checksum_asset, mode = _select_release_assets(
+                assets,
+                prefer_portable=prefer_portable,
             )
-        except (urllib.error.URLError, OSError, TimeoutError):
-            return self._finish_check(
-                status="offline",
-                update_available=False,
-                message="Нет подключения к интернету — CopyShift работает полностью локально.",
-                checked_at=now_str,
-                silent=silent,
-            )
-        except Exception:
-            return self._finish_check(
-                status="error",
-                update_available=False,
-                message="Не удалось разобрать ответ от GitHub.",
-                checked_at=now_str,
-                silent=silent,
-            )
 
-        tag = str(data.get("tag_name") or "").strip()
-        latest_ver = tag.lstrip("vV") or self._current_version
-        html_url = str(data.get("html_url") or f"{self._repo_url}/releases")
-        if not is_trusted_github_url(html_url):
-            html_url = f"{self._repo_url}/releases"
+            has_update = is_newer_version(latest_ver, self._current_version)
+            asset_name = str(installer_asset.get("name") or "") if installer_asset else ""
+            asset_size = int(installer_asset.get("size") or 0) if installer_asset else 0
+            dl_url = str(installer_asset.get("browser_download_url") or "") if installer_asset else ""
+            chk_url = str(checksum_asset.get("browser_download_url") or "") if checksum_asset else ""
 
-        release_name = str(data.get("name") or tag or f"v{latest_ver}").strip()
-        release_notes = str(data.get("body") or "").strip()[:1500]
-        published_at = str(data.get("published_at") or "")[:10]
-        assets = data.get("assets") if isinstance(data.get("assets"), list) else []
-        installer_asset, checksum_asset = _select_installer_asset(assets)
+            with self._lock:
+                self._download_url = dl_url
+                self._checksum_url = chk_url
+                self._install_mode = mode
+                self._state.latest_version = latest_ver
+                self._state.update_available = has_update
+                self._state.release_name = release_name
+                self._state.release_notes = release_notes
+                self._state.published_at = published_at
+                self._state.html_url = html_url
+                self._state.asset_name = asset_name
+                self._state.asset_size = asset_size
+                self._state.can_auto_install = bool(has_update and dl_url and os.name == "nt")
+                self._state.checked_at = now_str
+                if has_update and dl_url:
+                    self._state.status = "available"
+                    self._state.message = f"Доступна новая версия v{latest_ver}!"
+                elif has_update and not dl_url:
+                    self._state.status = "available"
+                    self._state.message = (
+                        f"Вышла версия v{latest_ver}, но установщик ещё собирается на GitHub — "
+                        "проверьте через пару минут или откройте страницу релизов."
+                    )
+                else:
+                    self._state.status = "up_to_date"
+                    self._state.message = f"У вас установлена последняя версия (v{self._current_version})."
+                snap = self._state.model_copy(deep=True)
 
-        has_update = is_newer_version(latest_ver, self._current_version)
-        asset_name = str(installer_asset.get("name") or "") if installer_asset else ""
-        asset_size = int(installer_asset.get("size") or 0) if installer_asset else 0
-        dl_url = str(installer_asset.get("browser_download_url") or "") if installer_asset else ""
-        chk_url = str(checksum_asset.get("browser_download_url") or "") if checksum_asset else ""
-        is_setup = "setup" in asset_name.lower() or "installer" in asset_name.lower()
-
-        with self._lock:
-            self._download_url = dl_url
-            self._checksum_url = chk_url
-            self._asset_is_setup = is_setup
-            self._state.latest_version = latest_ver
-            self._state.update_available = has_update
-            self._state.release_name = release_name
-            self._state.release_notes = release_notes
-            self._state.published_at = published_at
-            self._state.html_url = html_url
-            self._state.asset_name = asset_name
-            self._state.asset_size = asset_size
-            self._state.can_auto_install = bool(has_update and dl_url and os.name == "nt")
-            self._state.checked_at = now_str
-            if has_update:
-                self._state.status = "available"
-                self._state.message = f"Доступна новая версия v{latest_ver}!"
-            else:
-                self._state.status = "up_to_date"
-                self._state.message = f"У вас установлена последняя версия (v{self._current_version})."
-            snap = self._state.model_copy(deep=True)
-
-        if not silent or has_update:
-            self._emit(snap)
-        return snap
+            if not silent or has_update:
+                self._emit(snap)
+            return snap
+        finally:
+            with self._lock:
+                self._checking = False
 
     def _finish_check(
         self,
@@ -294,7 +463,6 @@ class GitHubUpdaterService:
     ) -> UpdateStatus:
         with self._lock:
             if silent and status in ("offline", "error"):
-                # Don't disturb an offline copy center on silent background startup check
                 return self._state.model_copy(deep=True)
             self._state.status = status  # type: ignore[assignment]
             self._state.update_available = update_available
@@ -309,7 +477,7 @@ class GitHubUpdaterService:
             if self._downloading:
                 return self._state.model_copy(deep=True)
             if not self._state.update_available or not self._download_url:
-                raise ValueError("Нет доступного файла установщика для загрузки.")
+                raise ValueError("Нет доступного файла обновления для загрузки.")
             if not is_trusted_github_url(self._download_url):
                 raise ValueError("Недоверенный URL загрузки обновления.")
 
@@ -322,42 +490,51 @@ class GitHubUpdaterService:
             dl_url = self._download_url
             chk_url = self._checksum_url
             asset_name = self._state.asset_name or f"CopyShift_Setup_{self._state.latest_version}.exe"
-            is_setup = self._asset_is_setup
+            mode = self._install_mode
             snap = self._state.model_copy(deep=True)
 
         self._emit(snap)
         threading.Thread(
             target=self._download_worker,
-            args=(dl_url, chk_url, asset_name, is_setup),
+            args=(dl_url, chk_url, asset_name, mode),
             name="copyshift-update-download",
             daemon=True,
         ).start()
         return snap
 
-    def _download_worker(self, dl_url: str, chk_url: str, asset_name: str, is_setup: bool) -> None:
+    def _download_worker(self, dl_url: str, chk_url: str, asset_name: str, mode: str) -> None:
         update_dir = Path(tempfile.gettempdir()) / "CopyShift_Updates"
         update_dir.mkdir(parents=True, exist_ok=True)
         safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(asset_name).name)
         if not safe_name.lower().endswith(".exe"):
             safe_name += ".exe"
-        part_path = update_dir / f"{safe_name}.part"
+        nonce = int(time.time())
+        part_path = update_dir / f"{safe_name}.{nonce}.part"
         final_path = update_dir / safe_name
 
         try:
-            # Optional SHA-256 lookup from SHA256SUMS.txt if attached to the GitHub Release
+            # Optional SHA-256 lookup from SHA256SUMS.txt attached to the GitHub Release
             expected_sha256: Optional[str] = None
             if chk_url and is_trusted_github_url(chk_url):
                 try:
-                    chk_req = urllib.request.Request(chk_url, headers={"User-Agent": f"{APP_NAME}/{self._current_version}"})
-                    with urllib.request.urlopen(chk_req, timeout=8.0) as resp:
-                        expected_sha256 = parse_sha256_for_file(resp.read().decode("utf-8", errors="ignore"), asset_name)
+                    chk_req = urllib.request.Request(
+                        chk_url,
+                        headers={
+                            "User-Agent": f"{APP_NAME}/{self._current_version}",
+                            "Cache-Control": "no-cache",
+                        },
+                    )
+                    with urllib.request.urlopen(chk_req, timeout=10.0) as resp:
+                        expected_sha256 = parse_sha256_for_file(
+                            resp.read().decode("utf-8", errors="ignore"),
+                            asset_name,
+                        )
                 except Exception:
                     expected_sha256 = None
 
             req = urllib.request.Request(dl_url, headers={"User-Agent": f"{APP_NAME}/{self._current_version}"})
             last_emit = 0.0
             with urllib.request.urlopen(req, timeout=30.0) as resp:
-                # Re-validate final redirected host as well
                 if not is_trusted_github_url(resp.geturl()):
                     raise ValueError("Перенаправление на недоверенный адрес заблокировано.")
                 total = int(resp.headers.get("Content-Length") or self._state.asset_size or 0)
@@ -370,7 +547,7 @@ class GitHubUpdaterService:
                         out_f.write(chunk)
                         downloaded += len(chunk)
                         now = time.monotonic()
-                        if now - last_emit >= 0.2:
+                        if now - last_emit >= 0.18:
                             last_emit = now
                             pct = min(99, int((downloaded / total) * 100)) if total > 0 else 0
                             with self._lock:
@@ -385,35 +562,97 @@ class GitHubUpdaterService:
                 raise ValueError("Файл обновления скачался не полностью.")
             with part_path.open("rb") as f:
                 if f.read(2) != b"MZ":
-                    raise ValueError("Скачанный файл не является корректным установщиком Windows.")
+                    raise ValueError("Скачанный файл не является корректным исполняемым файлом Windows.")
 
             if expected_sha256:
                 actual_sha256 = _compute_sha256(part_path)
                 if actual_sha256 != expected_sha256:
                     raise ValueError("Ошибка проверки контрольной суммы SHA-256 — загрузка повреждена.")
 
-            os.replace(part_path, final_path)
+            try:
+                os.replace(part_path, final_path)
+            except OSError:
+                # If a previous installer with the same filename is somehow locked, use unique name
+                final_path = update_dir / f"{Path(safe_name).stem}_{nonce}.exe"
+                os.replace(part_path, final_path)
 
             with self._lock:
                 self._state.status = "installing"
+                self._state.downloaded_bytes = final_path.stat().st_size
+                self._state.total_bytes = final_path.stat().st_size
                 self._state.progress_pct = 100
-                self._state.message = "Обновление скачано! Запускаем установщик…"
+                self._state.message = "Обновление скачано! Устанавливаем и перезапускаем CopyShift…"
                 snap = self._state.model_copy(deep=True)
             self._emit(snap)
 
-            # Launch Windows installer detached; Inno Setup closes & restarts CopyShift cleanly
-            args = [str(final_path)]
-            if is_setup:
-                args += ["/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"]
+            # 1. Release Named Mutex & IPC socket FIRST so the newly launched app never collides!
+            if IS_FROZEN and self._on_prepare_exit:
+                try:
+                    self._on_prepare_exit()
+                except Exception:
+                    pass
 
+            # 2. Spawn detached installer (or portable swap helper) with clean Windows env
+            clean_env = build_clean_child_env()
             flags = 0
             if os.name == "nt":
-                flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            subprocess.Popen(args, close_fds=True, creationflags=flags)
+                flags = (
+                    getattr(subprocess, "DETACHED_PROCESS", 0)
+                    | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                    | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                )
 
+            if mode == "portable" and is_portable_single_exe():
+                ps_script = update_dir / f"apply_portable_update_{nonce}.ps1"
+                ps_script.write_text(
+                    _build_portable_swap_script(
+                        old_pid=os.getpid(),
+                        new_exe=final_path,
+                        target_exe=Path(sys.executable).resolve(),
+                    ),
+                    encoding="utf-8-sig",
+                )
+                subprocess.Popen(
+                    [
+                        "powershell.exe",
+                        "-NoProfile",
+                        "-ExecutionPolicy",
+                        "Bypass",
+                        "-WindowStyle",
+                        "Hidden",
+                        "-File",
+                        str(ps_script),
+                    ],
+                    close_fds=True,
+                    creationflags=flags,
+                    env=clean_env,
+                )
+            else:
+                install_dir = APP_DIR if is_installed_app() else None
+                args = build_setup_install_args(final_path, install_dir=install_dir)
+                setup_flags = 0
+                if os.name == "nt":
+                    setup_flags = (
+                        getattr(subprocess, "DETACHED_PROCESS", 0)
+                        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                    )
+                subprocess.Popen(args, close_fds=True, creationflags=setup_flags, env=clean_env)
+
+            # 3. Exit old frozen process promptly so Inno Setup / portable swap can overwrite cleanly
             if IS_FROZEN and self._on_request_exit:
-                time.sleep(0.5)
+                time.sleep(0.25)
                 self._on_request_exit()
+                # Watchdog fallback in case a modal dialog prevents normal exit
+                def _force_exit_watchdog() -> None:
+                    time.sleep(4.0)
+                    os._exit(0)
+
+                threading.Thread(target=_force_exit_watchdog, daemon=True).start()
+            elif not IS_FROZEN:
+                with self._lock:
+                    self._state.message = "Установщик запущен! После завершения он автоматически откроет CopyShift."
+                    snap_dev = self._state.model_copy(deep=True)
+                self._emit(snap_dev)
         except Exception as exc:
             part_path.unlink(missing_ok=True)
             with self._lock:

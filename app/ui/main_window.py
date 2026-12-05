@@ -172,7 +172,7 @@ class CopyShiftMainWindow(QMainWindow):
         self.watch_event_received.connect(self._on_watch_event_ui)
         self.update_event_received.connect(self._on_update_event_ui)
         self.ipc_ingest_received.connect(self._on_ipc_ingest_ui)
-        self.exit_requested.connect(self.close)
+        self.exit_requested.connect(self._graceful_exit_for_update)
 
         self._sync_watch_indicators(self._core.watch_service.get_status())
         self.history_page.refresh()
@@ -190,6 +190,7 @@ class CopyShiftMainWindow(QMainWindow):
             self.watch_page.refresh_presets()
         elif page_id == "settings":
             self.settings_page.refresh_engines()
+            self.settings_page.sync_update_status(self._core.update_service.get_status())
 
     def _open_photo_in_studio(self, photo_path: Path) -> None:
         self.navigate_to("id_photo")
@@ -217,6 +218,22 @@ class CopyShiftMainWindow(QMainWindow):
         else:
             self._titlebar.set_update_available("")
             self._sidebar.set_badge("settings", "")
+        if status.status == "error" and status.message:
+            self.show_toast(status.message, "error")
+
+    def _graceful_exit_for_update(self) -> None:
+        """Close any active modal dialogs, shut down cleanly, and exit Qt loop immediately for upgrade."""
+        app = QApplication.instance()
+        if app is not None:
+            for top in list(app.topLevelWidgets()):
+                if top is not self and top.isVisible():
+                    try:
+                        top.close()
+                    except Exception:
+                        pass
+        self.close()
+        if app is not None:
+            app.quit()
 
     def _on_ipc_ingest_ui(self, paths: List[Path], focus: bool) -> None:
         if focus:

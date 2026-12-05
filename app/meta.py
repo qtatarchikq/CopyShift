@@ -3,8 +3,8 @@ from __future__ import annotations
 
 APP_NAME = "CopyShift"
 APP_TITLE = "CopyShift — Рабочая станция копицентра"
-APP_VERSION = "2.0.0"
-APP_VERSION_TUPLE = (2, 0, 0, 0)
+APP_VERSION = "2.0.1"
+APP_VERSION_TUPLE = (2, 0, 1, 0)
 APP_AUTHOR = "qtatarchikq"
 APP_COPYRIGHT = "© 2026 qtatarchikq"
 APP_DESCRIPTION = "Нативное офлайн-приложение для копицентра: конвертация файлов, фото на документы с ИИ и автопапка"
