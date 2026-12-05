@@ -192,3 +192,49 @@ class UpdateStatus(BaseModel):
     progress_pct: int = 0
     message: str = ""
     checked_at: str = ""
+
+
+class AiBgRemoveRequest(BaseModel):
+    file_id: str
+    model_id: Literal["silueta", "u2netp", "u2net_human_seg"] = "silueta"
+
+
+class AiModelDownloadRequest(BaseModel):
+    model_id: Literal["silueta", "u2netp", "u2net_human_seg"] = "silueta"
+
+
+class IdPhotoGenerateRequest(BaseModel):
+    file_id: str
+    preset_id: Literal["3x4", "35x45", "4x6", "5x5"] = "35x45"
+    rotation_90: Literal[0, 90, 180, 270] = 0
+    fine_angle: float = Field(default=0.0, ge=-15.0, le=15.0)
+    zoom: float = Field(default=1.0, ge=0.5, le=6.0)
+    pan_x: float = Field(default=0.0, ge=-2.0, le=2.0)
+    pan_y: float = Field(default=0.0, ge=-2.0, le=2.0)
+    brightness: float = Field(default=1.0, ge=0.6, le=1.5)
+    contrast: float = Field(default=1.0, ge=0.6, le=1.5)
+    color_mode: Literal["original", "grayscale"] = "original"
+    corner_cut: Literal["none", "right", "left"] = "none"
+    bg_replace: bool = False
+    bg_color: str = "#FFFFFF"
+    bg_model_id: Literal["silueta", "u2netp", "u2net_human_seg"] = "silueta"
+    sheet_size: Literal["10x15", "a4"] = "10x15"
+    count: Literal[4, 6, 8] = 6
+    gap_mm: float = Field(default=2.0, ge=0.0, le=6.0)
+    cut_lines: bool = True
+    cut_style: Literal["corners", "grid"] = "corners"
+    output_format: Literal["pdf", "jpg", "both"] = "pdf"
+    dpi: Literal[300, 600] = 300
+    include_single_digital: bool = False
+
+
+class IdPhotoGenerateResponse(BaseModel):
+    job_id: str
+    title: str
+    preset_label: str
+    sheet_summary: str
+    duration_ms: int
+    output_dir: str
+    primary: OutputArtifact
+    outputs: List[OutputArtifact]
+    zip_url: Optional[str] = None

@@ -20,9 +20,11 @@ from PIL import Image, ImageDraw
 
 import app.config as app_config
 import app.history as app_history
+import app.converters.ai_bg as ai_bg
 from app.converters.capabilities import detect_capabilities, ensure_heif_registered
 from app.converters.documents import convert_document_file
-from app.converters.images import convert_image_file
+from app.converters.id_photo import compute_id_sheet_layout, generate_id_photo_bundle, render_cropped_id_photo
+from app.converters.images import MM_TO_PT, convert_image_file
 from app.converters.pdf_tools import convert_pdf_file, parse_page_range, release_pdf_memory
 from app.converters.router import run_batch_job, sanitize_filename
 from app.ipc import SingleInstanceGuard, generate_ipc_token
@@ -31,6 +33,7 @@ from app.main import (
     clear_uploads,
     configure_ipc,
     create_custom_preset,
+    generate_id_photo,
     get_capabilities,
     ingest_local_paths,
     ingest_local_paths_with_stats,
@@ -39,7 +42,7 @@ from app.main import (
     remove_custom_preset,
     upload_files,
 )
-from app.models import ConversionOptions, CustomPresetCreate, InternalIngestRequest, JobStatus
+from app.models import ConversionOptions, CustomPresetCreate, IdPhotoGenerateRequest, InternalIngestRequest, JobStatus
 from app.updater import (
     _select_installer_asset,
     is_newer_version,
@@ -584,6 +587,110 @@ def main() -> None:
             app_config.save_update_prefs(True)
             assert app_config.get_update_prefs()["check_on_start"] is True
             print("  [OK] GitHub Auto-Updater semver, URL allowlist, SHA-256 parser & prefs verified")
+
+            # Test 21: ID Photo Studio exact millimeter sheet layout, affine crop, corner fade & API
+            l_3x4_8 = compute_id_sheet_layout(30.0, 40.0, "10x15", 8, 2.0)
+            assert (l_3x4_8.sheet_w_mm, l_3x4_8.sheet_h_mm, l_3x4_8.cols, l_3x4_8.rows) == (150.0, 100.0, 4, 2)
+            l_35x45_6 = compute_id_sheet_layout(35.0, 45.0, "10x15", 6, 2.0)
+            assert (l_35x45_6.sheet_w_mm, l_35x45_6.sheet_h_mm, l_35x45_6.cols, l_35x45_6.rows) == (100.0, 150.0, 2, 3)
+            l_4x6_4 = compute_id_sheet_layout(40.0, 60.0, "10x15", 4, 2.0)
+            assert (l_4x6_4.sheet_w_mm, l_4x6_4.sheet_h_mm, l_4x6_4.cols, l_4x6_4.rows) == (100.0, 150.0, 2, 2)
+            try:
+                compute_id_sheet_layout(40.0, 60.0, "10x15", 8, 2.0)
+                raise AssertionError("4x6 x8 must not fit on 10x15 without shrinking")
+            except ValueError as exc:
+                assert "A4" in str(exc)
+            l_4x6_a4 = compute_id_sheet_layout(40.0, 60.0, "a4", 8, 2.0)
+            assert (l_4x6_a4.sheet_w_mm, l_4x6_a4.sheet_h_mm, l_4x6_a4.cols, l_4x6_a4.rows) == (210.0, 297.0, 4, 2)
+
+            # Synthetic portrait image (dark jacket + face oval on colored background)
+            portrait_path = tmp / "client_portrait.jpg"
+            pimg = Image.new("RGB", (900, 1200), (140, 175, 195))
+            pdraw = ImageDraw.Draw(pimg)
+            pdraw.ellipse((270, 180, 630, 640), fill=(235, 195, 165))
+            pdraw.ellipse((355, 355, 395, 385), fill=(40, 45, 55))
+            pdraw.ellipse((505, 355, 545, 385), fill=(40, 45, 55))
+            pdraw.polygon([(140, 1200), (240, 740), (660, 740), (760, 1200)], fill=(30, 45, 70))
+            pimg.save(portrait_path, format="JPEG", quality=95)
+            pimg.close()
+
+            id_out_dir = tmp / "id_photo_out"
+            app_config.set_output_dir(id_out_dir)
+
+            async def _verify_id_photo_api() -> None:
+                added = ingest_local_paths([portrait_path])
+                assert len(added) == 1
+                fid = added[0].id
+                resp = await generate_id_photo(
+                    IdPhotoGenerateRequest(
+                        file_id=fid,
+                        preset_id="35x45",
+                        zoom=1.35,
+                        fine_angle=4.5,
+                        pan_x=0.05,
+                        pan_y=-0.04,
+                        brightness=1.06,
+                        contrast=1.08,
+                        corner_cut="right",
+                        sheet_size="10x15",
+                        count=6,
+                        gap_mm=2.0,
+                        cut_lines=True,
+                        cut_style="corners",
+                        output_format="both",
+                        dpi=300,
+                        include_single_digital=True,
+                    )
+                )
+                assert len(resp.outputs) == 3  # PDF + JPG + single digital JPG
+                assert resp.zip_url is not None
+                pdf_file = Path(resp.output_dir) / resp.outputs[0].rel_path
+                jpg_file = Path(resp.output_dir) / resp.outputs[1].rel_path
+                single_file = Path(resp.output_dir) / resp.outputs[2].rel_path
+
+                # Verify exact millimeter PDF dimensions (100 x 150 mm portrait 2x3 in points)
+                with pymupdf.open(str(pdf_file)) as doc:
+                    assert len(doc) == 1
+                    r = doc[0].rect
+                    assert abs(r.width - 100.0 * MM_TO_PT) < 1.0
+                    assert abs(r.height - 150.0 * MM_TO_PT) < 1.0
+
+                # Verify exact 300 DPI JPG sheet pixels (~1181 x 1772) and DPI metadata
+                with Image.open(jpg_file) as jim:
+                    assert abs(jim.width - round(100.0 * 300 / 25.4)) <= 2
+                    assert abs(jim.height - round(150.0 * 300 / 25.4)) <= 2
+                    dpi_meta = jim.info.get("dpi")
+                    assert dpi_meta and round(dpi_meta[0]) == 300
+
+                # Verify bottom-right corner fade is clean white on single digital photo
+                with Image.open(single_file) as sim:
+                    assert abs(sim.width - round(35.0 * 300 / 25.4)) <= 2
+                    assert abs(sim.height - round(45.0 * 300 / 25.4)) <= 2
+                    br_px = sim.getpixel((sim.width - 3, sim.height - 3))
+                    assert min(br_px) >= 245, f"Expected white corner fade, got {br_px}"
+
+                # Verify shift history recorded the ID photo order
+                hlist = app_history.list_history()
+                assert hlist and hlist[0].job_id == resp.job_id and "3.5×4.5" in hlist[0].preset_label
+                await clear_uploads()
+
+            asyncio.run(_verify_id_photo_api())
+            print("  [OK] ID Photo Studio exact mm PDF (150x100) + 300 DPI JPG + white corner fade + single photo + history verified")
+
+            # Test 22: ONNX AI background remover status, URL allowlist & compositing
+            assert ai_bg.is_onnx_available() is True
+            assert ai_bg._is_trusted_model_url(ai_bg.AI_BG_MODELS["silueta"]["url"]) is True
+            assert ai_bg._is_trusted_model_url("http://evil.example/model.onnx") is False
+            dummy_rgba = Image.new("RGBA", (64, 64), (20, 40, 60, 0))
+            ImageDraw.Draw(dummy_rgba).rectangle((16, 16, 48, 48), fill=(220, 180, 150, 255))
+            comp = ai_bg.composite_on_background(dummy_rgba, "#E2F0FF")
+            try:
+                assert comp.getpixel((2, 2)) == (226, 240, 255)
+                assert comp.getpixel((32, 32)) == (220, 180, 150)
+            finally:
+                comp.close()
+                dummy_rgba.close()
+            print("  [OK] ONNX AI background remover runtime check, URL security & RGBA compositing verified")
         finally:
             app_config._SETTINGS_FILE = orig_settings_file
             app_config._CURRENT_OUTPUT_DIR = orig_out_dir

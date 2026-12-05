@@ -39,7 +39,7 @@
         <div class="brand-text">
           <div class="brand-title-row">
             <h1 class="brand-title">CopyShift</h1>
-            <span id="appVersionBadge" class="version-badge">v1.1.0</span>
+            <span id="appVersionBadge" class="version-badge">v1.2.0</span>
           </div>
           <p class="brand-sub">Конвертер для копицентра · 100% локально</p>
         </div>
@@ -101,6 +101,14 @@
         <h2 id="presetsHeading" class="section-label">Быстрые сценарии копицентра</h2>
         <div class="section-head-right">
           <span class="shortcut-hint">Вставка фото: <kbd>Ctrl</kbd>+<kbd>V</kbd> · Старт: <kbd>Ctrl</kbd>+<kbd>Enter</kbd></span>
+          <button type="button" id="btnOpenIdPhoto" class="btn btn-id-studio btn-sm" aria-haspopup="dialog" aria-controls="idPhotoDialog">
+            <svg class="icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+              <rect x="3.5" y="2.5" width="13" height="15" rx="2"/>
+              <circle cx="10" cy="8" r="2.4"/>
+              <path d="M6.2 15c.6-2.1 2-3.2 3.8-3.2s3.2 1.1 3.8 3.2" stroke-linecap="round"/>
+            </svg>
+            <span>Фото на документы</span>
+          </button>
           <button type="button" id="btnSavePreset" class="btn btn-secondary btn-sm" aria-haspopup="dialog" aria-controls="savePresetDialog">+ Сохранить сценарий</button>
         </div>
       </div>
@@ -523,7 +531,7 @@
       <section class="settings-group about-block">
         <h3>О программе</h3>
         <dl id="aboutList" class="engines-dl">
-          <dt>Программа</dt><dd>CopyShift v1.1.0</dd>
+          <dt>Программа</dt><dd>CopyShift v1.2.0</dd>
           <dt>Автор</dt><dd>qtatarchikq</dd>
           <dt>Права</dt><dd>© 2026 qtatarchikq</dd>
         </dl>
@@ -594,6 +602,10 @@
           <article class="recipe-card">
             <h4>Картинки прямо из Telegram / WhatsApp</h4>
             <p>Не обязательно сохранять фото из мессенджера на диск: кликните по фото «Копировать изображение» (<kbd>Ctrl</kbd>+<kbd>C</kbd>) и нажмите <kbd>Ctrl</kbd>+<kbd>V</kbd> в CopyShift — оно сразу попадёт в очередь.</p>
+          </article>
+          <article class="recipe-card">
+            <h4>Фото на документы (3×4, 3.5×4.5, 4×6) + ИИ-фон</h4>
+            <p>Нажмите <strong>«Фото на документы»</strong> сверху (или иконку портрета на любой фотографии в очереди). Подгоните глаза по зелёной линии ГОСТ мышью и зумом, при желании нажмите <strong>«Убрать и заменить фон (ИИ)»</strong> для чисто-белого фона, выберите лист <code>10×15 см</code> или <code>A4</code> (4 / 6 / 8 шт.) и получите точный макет 1:1 с линиями реза и опциональным уголком.</p>
           </article>
           <article class="recipe-card">
             <h4>Папка-автомат (потоковая обработка)</h4>
@@ -747,6 +759,267 @@
         </div>
       </div>
     </form>
+  </dialog>
+
+  <!-- ID Photo Studio Modal Dialog -->
+  <dialog id="idPhotoDialog" class="modal-dialog modal-id-photo" closedby="any" aria-labelledby="idPhotoDialogTitle">
+    <div class="modal-header">
+      <div>
+        <h2 id="idPhotoDialogTitle" class="modal-title">Фото на документы — студия 1:1</h2>
+        <p id="idPhotoSubtitle" class="modal-meta">Точный размер в миллиметрах · линии ГОСТ · локальное ONNX-удаление фона</p>
+      </div>
+      <div class="modal-header-actions">
+        <button type="button" class="btn btn-ghost btn-sm" data-close-dialog="idPhotoDialog" aria-label="Закрыть студию фото на документы">✕ Закрыть</button>
+      </div>
+    </div>
+
+    <div class="id-studio-body">
+      <!-- Left column: interactive crop stage & local ONNX background replacement -->
+      <div class="id-studio-left">
+        <div class="id-source-bar">
+          <input
+            type="file"
+            id="idPhotoFileInput"
+            class="visually-hidden"
+            accept=".jpg,.jpeg,.png,.webp,.heic,.heif,.avif,.bmp,.tif,.tiff,.gif"
+          >
+          <select id="idPhotoFileSelect" class="id-source-select" aria-label="Выбор фотографии из очереди"></select>
+          <button type="button" id="btnIdPhotoUpload" class="btn btn-secondary btn-sm">Загрузить фото</button>
+          <button type="button" id="btnIdPhotoPaste" class="btn btn-ghost btn-sm">Из буфера</button>
+        </div>
+
+        <div id="idStageWrap" class="id-stage-wrap">
+          <div id="idPhotoEmptyState" class="id-stage-empty">
+            <svg class="icon-xl" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+              <rect x="4" y="3" width="16" height="18" rx="2.5"/>
+              <circle cx="12" cy="9.5" r="3"/>
+              <path d="M7.2 18c.8-2.6 2.5-4 4.8-4s4 1.4 4.8 4" stroke-linecap="round"/>
+            </svg>
+            <p>Загрузите портрет клиента или перетащите фото сюда</p>
+            <small>Поддерживаются фото с iPhone (HEIC), JPG, PNG, WebP и вставка из Telegram (Ctrl+V)</small>
+            <button type="button" id="btnIdEmptyUpload" class="btn btn-primary btn-sm">Выбрать фотографию</button>
+          </div>
+
+          <div id="idCanvasFrame" class="id-canvas-frame" hidden>
+            <canvas
+              id="idPhotoCanvas"
+              class="id-photo-canvas"
+              tabindex="0"
+              aria-label="Рамка фото на документы. Перетаскивайте мышью или используйте стрелки для сдвига, колесо мыши или плюс/минус для масштаба."
+            ></canvas>
+            <svg id="idPhotoGuidesSvg" class="id-guides-svg" viewBox="0 0 100 133.33" preserveAspectRatio="none" aria-hidden="true"></svg>
+          </div>
+          <div id="idPhotoAnnounce" class="visually-hidden" aria-live="polite"></div>
+        </div>
+
+        <div class="id-stage-toolbar">
+          <div class="id-toolbar-group">
+            <button type="button" id="btnIdRotLeft" class="btn btn-secondary btn-sm" title="Повернуть на 90° влево">↺ −90°</button>
+            <button type="button" id="btnIdRotRight" class="btn btn-secondary btn-sm" title="Повернуть на 90° вправо">↻ +90°</button>
+            <button type="button" id="btnIdResetPose" class="btn btn-ghost btn-sm" title="Сбросить положение и масштаб">Сброс</button>
+            <label class="check-row id-inline-check" for="optIdShowGuides">
+              <input type="checkbox" id="optIdShowGuides" checked>
+              <span>Сетка ГОСТ</span>
+            </label>
+          </div>
+          <span id="idPhotoQualityBadge" class="status-pill">Ожидание фото</span>
+        </div>
+
+        <!-- Local ONNX AI Background Removal Panel -->
+        <section class="id-ai-box" aria-label="Локальная замена фона ИИ">
+          <div class="id-ai-head">
+            <div class="id-ai-title-wrap">
+              <strong>Замена фона (локальный ИИ ONNX)</strong>
+              <span id="idAiEnginePill" class="meta-tag">ONNX CPU</span>
+            </div>
+            <select id="idAiModelSelect" class="id-ai-model-select" aria-label="Модель удаления фона"></select>
+          </div>
+
+          <div class="id-ai-controls">
+            <button type="button" id="btnIdRemoveBg" class="btn btn-primary btn-sm" disabled>
+              Убрать и заменить фон (ИИ)
+            </button>
+            <div class="id-bg-swatches" role="radiogroup" aria-label="Цвет нового фона">
+              <button type="button" class="bg-swatch is-original" data-bg-mode="original" aria-checked="true" title="Оставить оригинальный фон">Ориг.</button>
+              <button type="button" class="bg-swatch" data-bg-mode="replace" data-bg-color="#FFFFFF" aria-checked="false" style="--swatch:#ffffff" title="Чисто-белый (Паспорт / Виза)">Белый</button>
+              <button type="button" class="bg-swatch" data-bg-mode="replace" data-bg-color="#F0F2F5" aria-checked="false" style="--swatch:#f0f2f5" title="Светло-серый студийный">Серый</button>
+              <button type="button" class="bg-swatch" data-bg-mode="replace" data-bg-color="#E2F0FF" aria-checked="false" style="--swatch:#e2f0ff" title="Светло-голубой">Голубой</button>
+            </div>
+          </div>
+
+          <div id="idAiProgressWrap" class="progress-wrap" hidden>
+            <div class="progress-head">
+              <span id="idAiProgressText">Загрузка ИИ-модели (1 раз, далее офлайн)…</span>
+              <span id="idAiProgressPct">0%</span>
+            </div>
+            <progress id="idAiProgressBar" max="100" value="0">0%</progress>
+          </div>
+        </section>
+      </div>
+
+      <!-- Right column: presets, framing sliders, sheet layout & generate -->
+      <form id="idPhotoForm" class="id-studio-right" novalidate>
+        <div class="id-control-block">
+          <span class="field-label" id="idPresetGroupLabel">Формат фотографии</span>
+          <div id="idPresetGrid" class="id-preset-grid" role="radiogroup" aria-labelledby="idPresetGroupLabel"></div>
+          <p id="idPresetDesc" class="id-preset-hint"></p>
+        </div>
+
+        <div class="id-control-block">
+          <div class="field-group">
+            <div class="field-label-row">
+              <label for="optIdZoom" class="field-label">Масштаб (Зум)</label>
+              <div class="id-step-btns">
+                <button type="button" id="btnIdZoomOut" class="icon-btn icon-btn-xs" aria-label="Уменьшить масштаб">−</button>
+                <output id="idZoomOutput" for="optIdZoom" class="value-badge">100%</output>
+                <button type="button" id="btnIdZoomIn" class="icon-btn icon-btn-xs" aria-label="Увеличить масштаб">+</button>
+              </div>
+            </div>
+            <input type="range" id="optIdZoom" min="1" max="4.5" step="0.02" value="1">
+          </div>
+
+          <div class="field-group">
+            <div class="field-label-row">
+              <label for="optIdAngle" class="field-label">Выровнять наклон головы</label>
+              <output id="idAngleOutput" for="optIdAngle" class="value-badge">0.0°</output>
+            </div>
+            <input type="range" id="optIdAngle" min="-15" max="15" step="0.5" value="0">
+          </div>
+
+          <details class="id-sub-disclosure">
+            <summary>Яркость, контраст, уголок и Ч/Б</summary>
+            <div class="id-sub-body">
+              <div class="field-row-2">
+                <div class="field-group">
+                  <div class="field-label-row">
+                    <label for="optIdBrightness" class="field-label">Яркость</label>
+                    <output id="idBrightnessOutput" for="optIdBrightness" class="value-badge">100%</output>
+                  </div>
+                  <input type="range" id="optIdBrightness" min="0.7" max="1.4" step="0.02" value="1">
+                </div>
+                <div class="field-group">
+                  <div class="field-label-row">
+                    <label for="optIdContrast" class="field-label">Контраст</label>
+                    <output id="idContrastOutput" for="optIdContrast" class="value-badge">100%</output>
+                  </div>
+                  <input type="range" id="optIdContrast" min="0.7" max="1.4" step="0.02" value="1">
+                </div>
+              </div>
+              <div class="field-row-2">
+                <div class="field-group">
+                  <label for="optIdCornerCut" class="field-label">Уголок под печать</label>
+                  <select id="optIdCornerCut">
+                    <option value="none" selected>Без уголка</option>
+                    <option value="right">Правый нижний</option>
+                    <option value="left">Левый нижний</option>
+                  </select>
+                </div>
+                <div class="field-group">
+                  <label for="optIdColorMode" class="field-label">Цветность</label>
+                  <select id="optIdColorMode">
+                    <option value="original" selected>Цветное фото</option>
+                    <option value="grayscale">Ч/Б (серое)</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+          </details>
+        </div>
+
+        <div class="id-control-block">
+          <div class="field-row-2">
+            <div class="field-group">
+              <label for="optIdSheetSize" class="field-label">Размер листа</label>
+              <select id="optIdSheetSize">
+                <option value="10x15" selected>10×15 см (фотобумага)</option>
+                <option value="a4">A4 (210×297 мм)</option>
+              </select>
+            </div>
+            <div class="field-group">
+              <label for="optIdCount" class="field-label">Количество фото</label>
+              <select id="optIdCount">
+                <option value="4">4 штуки</option>
+                <option value="6" selected>6 штук</option>
+                <option value="8">8 штук</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="id-sheet-preview-row">
+            <svg id="idSheetPreviewSvg" class="id-sheet-mini-svg" viewBox="0 0 150 100" aria-hidden="true"></svg>
+            <div class="id-sheet-preview-info">
+              <strong id="idSheetLayoutTitle">Лист 150×100 мм · 3×2</strong>
+              <span id="idSheetLayoutNote">Точный масштаб 1:1 без обрезки</span>
+            </div>
+          </div>
+
+          <div class="field-row-2">
+            <div class="field-group">
+              <label for="optIdGapMm" class="field-label">Зазор между фото</label>
+              <select id="optIdGapMm">
+                <option value="0">0 мм (встык)</option>
+                <option value="2" selected>2 мм (стандарт)</option>
+                <option value="3">3 мм</option>
+              </select>
+            </div>
+            <div class="field-group">
+              <label for="optIdOutputFormat" class="field-label">Формат вывода</label>
+              <select id="optIdOutputFormat">
+                <option value="pdf" selected>PDF (печать 1:1)</option>
+                <option value="jpg">JPG (для фотопринтера)</option>
+                <option value="both">PDF + JPG</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field-row-2">
+            <div class="field-group">
+              <label for="optIdCutStyle" class="field-label">Стиль линий реза</label>
+              <select id="optIdCutStyle">
+                <option value="corners" selected>Уголки-метки (фотосалон)</option>
+                <option value="grid">Пунктирная сетка</option>
+              </select>
+            </div>
+            <div class="field-group">
+              <label for="optIdDpi" class="field-label">Разрешение</label>
+              <select id="optIdDpi">
+                <option value="300" selected>300 DPI (стандарт)</option>
+                <option value="600">600 DPI (макс.)</option>
+              </select>
+            </div>
+          </div>
+
+          <label class="check-row" for="optIdCutLines">
+            <input type="checkbox" id="optIdCutLines" checked>
+            <span>Рисовать линии / метки реза</span>
+          </label>
+          <label class="check-row" for="optIdIncludeSingle">
+            <input type="checkbox" id="optIdIncludeSingle">
+            <span>Добавить 1 одиночное фото (для Госуслуг / флешки)</span>
+          </label>
+        </div>
+
+        <!-- Instant result strip inside studio -->
+        <div id="idPhotoResultBox" class="id-result-box" hidden>
+          <div class="id-result-meta">
+            <strong id="idResultTitle">Лист готов!</strong>
+            <span id="idResultSummary"></span>
+          </div>
+          <div class="id-result-actions">
+            <button type="button" id="btnIdResultOpen" class="btn btn-success btn-sm">Открыть / Печать</button>
+            <button type="button" id="btnIdResultPreview" class="btn btn-secondary btn-sm">Просмотр</button>
+            <a id="btnIdResultSave" class="btn btn-secondary btn-sm" href="#" download>Сохранить…</a>
+            <button type="button" id="btnIdResultFolder" class="btn btn-ghost btn-sm">Папка</button>
+          </div>
+        </div>
+
+        <div class="id-studio-cta">
+          <button type="submit" id="btnIdPhotoGenerate" class="btn btn-primary btn-lg btn-block" disabled>
+            <span id="btnIdPhotoGenerateLabel">Загрузите фото</span>
+          </button>
+        </div>
+      </form>
+    </div>
   </dialog>
 
   <!-- Toast notifications -->

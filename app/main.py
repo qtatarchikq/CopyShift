@@ -8,6 +8,7 @@ import mimetypes
 import os
 import shutil
 import threading
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
@@ -38,8 +39,19 @@ from app.config import (
     get_output_dir,
     set_output_dir,
 )
+from app.converters.ai_bg import (
+    download_bg_model,
+    get_ai_bg_status,
+    release_ai_session,
+    remove_background_to_rgba,
+)
 from app.converters.capabilities import detect_capabilities, is_avif_save_available
-from app.converters.images import create_image_thumbnail, probe_image
+from app.converters.id_photo import (
+    ID_PHOTO_PRESETS,
+    generate_id_photo_bundle,
+    get_id_photo_preset,
+)
+from app.converters.images import create_image_thumbnail, flatten_to_rgb, load_image, probe_image
 from app.converters.pdf_tools import _get_pymupdf, create_pdf_thumbnail, probe_pdf
 from app.converters.router import run_batch_job, sanitize_filename
 from app.history import (
@@ -52,10 +64,15 @@ from app.history import (
 from app.meta import APP_AUTHOR, APP_COPYRIGHT, APP_DESCRIPTION, APP_NAME, APP_VERSION, GITHUB_REPO_URL
 from PIL import Image
 from app.models import (
+    AiBgRemoveRequest,
+    AiModelDownloadRequest,
     ConversionOptions,
     ConvertBatchRequest,
     CustomPresetCreate,
+    FileConversionResult,
     HistoryEntry,
+    IdPhotoGenerateRequest,
+    IdPhotoGenerateResponse,
     InternalIngestRequest,
     JobStatus,
     UpdatePrefsRequest,
@@ -105,6 +122,7 @@ async def _lifespan(_app: FastAPI):
         update_service.check_in_background_if_enabled(delay_sec=4.0)
     yield
     watch_service.stop(persist=False)
+    release_ai_session()
     _THUMB_POOL.shutdown(wait=False, cancel_futures=True)
 
 
@@ -120,12 +138,15 @@ class StoredUpload:
     info: UploadedFileInfo
     path: Path
     thumb_path: Optional[Path]
+    nobg_path: Optional[Path] = None
+    nobg_model_id: str = ""
+    editor_path: Optional[Path] = None
     active_jobs: int = 0
     pending_delete: bool = False
 
 
 def _unlink_stored_files(stored: StoredUpload) -> None:
-    for p in (stored.path, stored.thumb_path):
+    for p in (stored.path, stored.thumb_path, stored.nobg_path, stored.editor_path):
         if p and p.is_file():
             try:
                 p.unlink()
@@ -300,6 +321,8 @@ async def get_capabilities() -> JSONResponse:
             "output_matrix": _dynamic_output_matrix(),
             "format_labels": FORMAT_LABELS,
             "presets": get_all_presets(),
+            "id_photo_presets": ID_PHOTO_PRESETS,
+            "ai_bg": get_ai_bg_status(),
             "output_root": str(get_output_dir().resolve()),
             "watch": watch_service.get_status().model_dump(),
             "history_count": len(list_history()),
@@ -581,6 +604,276 @@ async def install_update() -> UpdateStatus:
         return update_service.start_download_and_install()
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# ---------- ID Photo Studio & Local ONNX AI Background Removal ----------
+
+
+def _broadcast_ai_progress(status_dict: Dict[str, Any]) -> None:
+    broadcast_app_event("ai_model_event", status_dict)
+
+
+@app.get("/api/ai/bg/status")
+async def ai_bg_status() -> JSONResponse:
+    return JSONResponse(get_ai_bg_status())
+
+
+@app.post("/api/ai/bg/download")
+async def ai_bg_download(req: AiModelDownloadRequest) -> JSONResponse:
+    loop = asyncio.get_running_loop()
+    try:
+        await loop.run_in_executor(_THUMB_POOL, download_bg_model, req.model_id, _broadcast_ai_progress)
+        return JSONResponse(get_ai_bg_status())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+def _build_editor_image_jpeg(src_path: Path, dest_path: Path, max_side: int = 1600) -> Path:
+    img = load_image(src_path, dpi=200)
+    rgb = flatten_to_rgb(img)
+    try:
+        rgb.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+        rgb.save(dest_path, format="JPEG", quality=90, optimize=True)
+        return dest_path
+    finally:
+        if rgb is not img:
+            rgb.close()
+        img.close()
+
+
+@app.get("/api/files/{file_id}/editor-image")
+async def get_editor_image(file_id: str) -> FileResponse:
+    """High-res browser-displayable image for ID Photo Studio canvas (handles HEIC/TIFF/EXIF cleanly)."""
+    with _STORE_LOCK:
+        stored = _UPLOADS.get(file_id)
+        if not stored or not stored.path.is_file():
+            raise HTTPException(status_code=404, detail="Изображение не найдено.")
+        if stored.info.category != "image":
+            raise HTTPException(status_code=400, detail="Для фото на документы выберите изображение.")
+        existing_editor = stored.editor_path
+        src_path = stored.path
+        ext = stored.info.ext
+        orig_name = stored.info.original_name
+
+    if ext in {"jpg", "jpeg", "png", "webp", "gif", "bmp"}:
+        media_type, _ = mimetypes.guess_type(orig_name)
+        return FileResponse(src_path, media_type=media_type or "image/jpeg")
+
+    if existing_editor and existing_editor.is_file():
+        return FileResponse(existing_editor, media_type="image/jpeg")
+
+    dest = UPLOAD_DIR / f"{file_id}_editor.jpg"
+    loop = asyncio.get_running_loop()
+    await loop.run_in_executor(_THUMB_POOL, _build_editor_image_jpeg, src_path, dest)
+    with _STORE_LOCK:
+        if file_id in _UPLOADS:
+            _UPLOADS[file_id].editor_path = dest
+    return FileResponse(dest, media_type="image/jpeg")
+
+
+@app.get("/api/files/{file_id}/nobg-preview")
+async def get_nobg_preview(file_id: str) -> FileResponse:
+    with _STORE_LOCK:
+        stored = _UPLOADS.get(file_id)
+        nobg = stored.nobg_path if stored else None
+    if not nobg or not nobg.is_file():
+        raise HTTPException(status_code=404, detail="Вырезанный портрет не найден.")
+    return FileResponse(
+        nobg,
+        media_type="image/png",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+def _run_nobg_for_file(src_path: Path, out_png: Path, model_id: str) -> int:
+    t0 = time.perf_counter()
+    img = load_image(src_path, dpi=300)
+    try:
+        rgba = remove_background_to_rgba(img, model_id=model_id, on_progress=_broadcast_ai_progress)
+        try:
+            rgba.save(out_png, format="PNG", optimize=True, compress_level=4)
+        finally:
+            rgba.close()
+    finally:
+        img.close()
+    return int((time.perf_counter() - t0) * 1000)
+
+
+@app.post("/api/id-photo/remove-bg")
+async def id_photo_remove_bg(req: AiBgRemoveRequest) -> JSONResponse:
+    with _STORE_LOCK:
+        stored = _UPLOADS.get(req.file_id)
+        if not stored or not stored.path.is_file():
+            raise HTTPException(status_code=404, detail="Файл не найден в очереди.")
+        if stored.info.category != "image":
+            raise HTTPException(status_code=400, detail="Удаление фона работает только для изображений.")
+        if stored.nobg_path and stored.nobg_path.is_file() and stored.nobg_model_id == req.model_id:
+            return JSONResponse(
+                {
+                    "ok": True,
+                    "file_id": req.file_id,
+                    "model_id": req.model_id,
+                    "cached": True,
+                    "duration_ms": 0,
+                    "preview_url": f"/api/files/{quote(req.file_id, safe='')}/nobg-preview?m={req.model_id}&t={int(time.time() * 1000)}",
+                    "ai_bg": get_ai_bg_status(),
+                }
+            )
+        stored.active_jobs += 1
+        src_path = stored.path
+        old_nobg = stored.nobg_path
+
+    out_png = UPLOAD_DIR / f"{req.file_id}_nobg_{req.model_id}.png"
+    loop = asyncio.get_running_loop()
+    try:
+        ms = await loop.run_in_executor(_THUMB_POOL, _run_nobg_for_file, src_path, out_png, req.model_id)
+        with _STORE_LOCK:
+            stored.nobg_path = out_png
+            stored.nobg_model_id = req.model_id
+        if old_nobg and old_nobg != out_png and old_nobg.is_file():
+            try:
+                old_nobg.unlink()
+            except OSError:
+                pass
+        return JSONResponse(
+            {
+                "ok": True,
+                "file_id": req.file_id,
+                "model_id": req.model_id,
+                "cached": False,
+                "duration_ms": ms,
+                "preview_url": f"/api/files/{quote(req.file_id, safe='')}/nobg-preview?m={req.model_id}&t={int(time.time() * 1000)}",
+                "ai_bg": get_ai_bg_status(),
+            }
+        )
+    except ValueError as exc:
+        out_png.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        out_png.unlink(missing_ok=True)
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    finally:
+        should_unlink = False
+        with _STORE_LOCK:
+            stored.active_jobs = max(0, stored.active_jobs - 1)
+            if stored.pending_delete and stored.active_jobs == 0:
+                should_unlink = True
+        if should_unlink:
+            _unlink_stored_files(stored)
+
+
+@app.post("/api/id-photo/generate", response_model=IdPhotoGenerateResponse)
+async def generate_id_photo(req: IdPhotoGenerateRequest) -> IdPhotoGenerateResponse:
+    with _STORE_LOCK:
+        stored = _UPLOADS.get(req.file_id)
+        if not stored or not stored.path.is_file():
+            raise HTTPException(status_code=404, detail="Фото не найдено в очереди.")
+        if stored.info.category != "image":
+            raise HTTPException(status_code=400, detail="Для фото на документы выберите изображение.")
+        stored.active_jobs += 1
+        src_path = stored.path
+        orig_name = stored.info.original_name
+        orig_size = stored.info.size_bytes
+        nobg_cache = (
+            stored.nobg_path
+            if (req.bg_replace and stored.nobg_path and stored.nobg_path.is_file() and stored.nobg_model_id == req.bg_model_id)
+            else None
+        )
+
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    job_id = f"idphoto_{stamp}_{uuid.uuid4().hex[:5]}"
+    job_out_dir = get_output_dir() / job_id
+    t0 = time.perf_counter()
+
+    loop = asyncio.get_running_loop()
+    try:
+        artifacts, zip_url, layout = await loop.run_in_executor(
+            _THUMB_POOL,
+            generate_id_photo_bundle,
+            src_path,
+            orig_name,
+            job_out_dir,
+            job_id,
+            req,
+            nobg_cache,
+        )
+    except ValueError as exc:
+        shutil.rmtree(job_out_dir, ignore_errors=True)
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        shutil.rmtree(job_out_dir, ignore_errors=True)
+        raise HTTPException(status_code=500, detail=f"Ошибка сборки листа: {exc}") from exc
+    finally:
+        should_unlink = False
+        with _STORE_LOCK:
+            stored.active_jobs = max(0, stored.active_jobs - 1)
+            if stored.pending_delete and stored.active_jobs == 0:
+                should_unlink = True
+        if should_unlink:
+            _unlink_stored_files(stored)
+
+    duration_ms = int((time.perf_counter() - t0) * 1000)
+    preset = get_id_photo_preset(req.preset_id)
+    sheet_label = "10×15 см" if req.sheet_size == "10x15" else "A4"
+    bg_tag = " · ИИ-фон" if req.bg_replace else ""
+    preset_label = f"Фото {preset['name']} · {req.count} шт. ({sheet_label}){bg_tag}"
+    sheet_summary = (
+        f"Лист {int(layout.sheet_w_mm)}×{int(layout.sheet_h_mm)} мм · сетка {layout.cols}×{layout.rows} · "
+        f"{req.dpi} DPI"
+    )
+    primary = artifacts[0]
+    total_out_bytes = sum(a.size_bytes for a in artifacts)
+
+    job = JobStatus(
+        job_id=job_id,
+        status="done",
+        total_files=1,
+        completed_files=1,
+        failed_files=0,
+        merged_mode=False,
+        output_dir=str(job_out_dir),
+        zip_url=zip_url,
+        total_duration_ms=duration_ms,
+        results=[
+            FileConversionResult(
+                file_id=req.file_id,
+                original_name=orig_name,
+                status="done",
+                target_format=primary.ext,
+                original_size=orig_size,
+                output_size=total_out_bytes,
+                duration_ms=duration_ms,
+                engine="ID Photo Studio" + (" + ONNX" if req.bg_replace else ""),
+                outputs=artifacts,
+            )
+        ],
+    )
+
+    with _STORE_LOCK:
+        _JOBS[job_id] = job
+        if len(_JOBS) > MAX_JOBS_HISTORY:
+            for old_id in list(_JOBS.keys())[:-MAX_JOBS_HISTORY]:
+                if _JOBS[old_id].status in ("done", "error"):
+                    _JOBS.pop(old_id, None)
+                    _JOB_EVENTS.pop(old_id, None)
+
+    entry = record_job_history(job, source="manual", preset_label=preset_label)
+    if entry is not None:
+        broadcast_app_event("history_updated", {"entry": entry.model_dump()})
+
+    return IdPhotoGenerateResponse(
+        job_id=job_id,
+        title=primary.name,
+        preset_label=preset_label,
+        sheet_summary=sheet_summary,
+        duration_ms=duration_ms,
+        output_dir=str(job_out_dir),
+        primary=primary,
+        outputs=artifacts,
+        zip_url=zip_url,
+    )
 
 
 @app.get("/api/files", response_model=List[UploadedFileInfo])

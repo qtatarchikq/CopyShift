@@ -1,6 +1,6 @@
 ﻿#define MyAppName "CopyShift"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.1.0"
+  #define MyAppVersion "1.2.0"
 #endif
 #define MyAppPublisher "qtatarchikq"
 #define MyAppExeName "CopyShift.exe"

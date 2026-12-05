@@ -34,6 +34,7 @@ datas += collect_data_files("pillow_heif")
 binaries = []
 binaries += collect_dynamic_libs("pillow_heif")
 binaries += collect_dynamic_libs("pymupdf")
+binaries += collect_dynamic_libs("onnxruntime")
 binaries += collect_dynamic_libs("pythonnet")
 binaries += collect_dynamic_libs("clr_loader")
 
@@ -70,11 +71,11 @@ hiddenimports = [
     "multipart",
     "lxml.etree",
     "lxml._elementpath",
+    "onnxruntime",
+    "onnxruntime.capi.onnxruntime_pybind11_state",
 ]
 
 excludes = [
-    "numpy",
-    "onnxruntime",
     "networkx",
     "pymupdf4llm",
     "pymupdf_layout",
@@ -131,8 +132,6 @@ _DROP_SUBSTRINGS = (
     "mupdf-devel",
     ".onnx",
     "mupdfcpp64.lib",
-    "libscipy_openblas",
-    "numpy.libs",
     "pywebview-android.jar",
     "webbrowserinterop.x86.dll",
     "win-x86",

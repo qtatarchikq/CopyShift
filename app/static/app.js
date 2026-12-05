@@ -33,6 +33,35 @@ const state = {
   previewToken: 0,
   history: [],
   watchStatus: null,
+  idPhotoPresets: [],
+  aiBgStatus: null,
+  idStudio: {
+    fileId: null,
+    origImage: null,
+    nobgImage: null,
+    nobgModelId: "",
+    presetId: "35x45",
+    rotation90: 0,
+    fineAngle: 0,
+    zoom: 1,
+    panX: 0,
+    panY: 0,
+    brightness: 1,
+    contrast: 1,
+    colorMode: "original",
+    cornerCut: "none",
+    bgReplace: false,
+    bgColor: "#FFFFFF",
+    bgModelId: "silueta",
+    showGuides: true,
+    isRemovingBg: false,
+    isGenerating: false,
+    lastResult: null,
+    panStartX: 0,
+    panStartY: 0,
+    startPanX: 0,
+    startPanY: 0,
+  },
 };
 
 const els = {
@@ -41,6 +70,7 @@ const els = {
   appVersionBadge: document.getElementById("appVersionBadge"),
   aboutList: document.getElementById("aboutList"),
   presetsGrid: document.getElementById("presetsGrid"),
+  btnOpenIdPhoto: document.getElementById("btnOpenIdPhoto"),
   btnSavePreset: document.getElementById("btnSavePreset"),
   dropZone: document.getElementById("dropZone"),
   fileInput: document.getElementById("fileInput"),
@@ -158,6 +188,65 @@ const els = {
   btnInstallUpdate: document.getElementById("btnInstallUpdate"),
   updateReleaseLink: document.getElementById("updateReleaseLink"),
   optCheckUpdatesOnStart: document.getElementById("optCheckUpdatesOnStart"),
+  idPhotoDialog: document.getElementById("idPhotoDialog"),
+  idPhotoFileInput: document.getElementById("idPhotoFileInput"),
+  idPhotoFileSelect: document.getElementById("idPhotoFileSelect"),
+  btnIdPhotoUpload: document.getElementById("btnIdPhotoUpload"),
+  btnIdPhotoPaste: document.getElementById("btnIdPhotoPaste"),
+  btnIdEmptyUpload: document.getElementById("btnIdEmptyUpload"),
+  idStageWrap: document.getElementById("idStageWrap"),
+  idPhotoEmptyState: document.getElementById("idPhotoEmptyState"),
+  idCanvasFrame: document.getElementById("idCanvasFrame"),
+  idPhotoCanvas: document.getElementById("idPhotoCanvas"),
+  idPhotoGuidesSvg: document.getElementById("idPhotoGuidesSvg"),
+  idPhotoAnnounce: document.getElementById("idPhotoAnnounce"),
+  btnIdRotLeft: document.getElementById("btnIdRotLeft"),
+  btnIdRotRight: document.getElementById("btnIdRotRight"),
+  btnIdResetPose: document.getElementById("btnIdResetPose"),
+  optIdShowGuides: document.getElementById("optIdShowGuides"),
+  idPhotoQualityBadge: document.getElementById("idPhotoQualityBadge"),
+  idAiEnginePill: document.getElementById("idAiEnginePill"),
+  idAiModelSelect: document.getElementById("idAiModelSelect"),
+  btnIdRemoveBg: document.getElementById("btnIdRemoveBg"),
+  idAiProgressWrap: document.getElementById("idAiProgressWrap"),
+  idAiProgressText: document.getElementById("idAiProgressText"),
+  idAiProgressPct: document.getElementById("idAiProgressPct"),
+  idAiProgressBar: document.getElementById("idAiProgressBar"),
+  idPhotoForm: document.getElementById("idPhotoForm"),
+  idPresetGrid: document.getElementById("idPresetGrid"),
+  idPresetDesc: document.getElementById("idPresetDesc"),
+  optIdZoom: document.getElementById("optIdZoom"),
+  idZoomOutput: document.getElementById("idZoomOutput"),
+  btnIdZoomOut: document.getElementById("btnIdZoomOut"),
+  btnIdZoomIn: document.getElementById("btnIdZoomIn"),
+  optIdAngle: document.getElementById("optIdAngle"),
+  idAngleOutput: document.getElementById("idAngleOutput"),
+  optIdBrightness: document.getElementById("optIdBrightness"),
+  idBrightnessOutput: document.getElementById("idBrightnessOutput"),
+  optIdContrast: document.getElementById("optIdContrast"),
+  idContrastOutput: document.getElementById("idContrastOutput"),
+  optIdCornerCut: document.getElementById("optIdCornerCut"),
+  optIdColorMode: document.getElementById("optIdColorMode"),
+  optIdSheetSize: document.getElementById("optIdSheetSize"),
+  optIdCount: document.getElementById("optIdCount"),
+  idSheetPreviewSvg: document.getElementById("idSheetPreviewSvg"),
+  idSheetLayoutTitle: document.getElementById("idSheetLayoutTitle"),
+  idSheetLayoutNote: document.getElementById("idSheetLayoutNote"),
+  optIdGapMm: document.getElementById("optIdGapMm"),
+  optIdOutputFormat: document.getElementById("optIdOutputFormat"),
+  optIdCutStyle: document.getElementById("optIdCutStyle"),
+  optIdDpi: document.getElementById("optIdDpi"),
+  optIdCutLines: document.getElementById("optIdCutLines"),
+  optIdIncludeSingle: document.getElementById("optIdIncludeSingle"),
+  idPhotoResultBox: document.getElementById("idPhotoResultBox"),
+  idResultTitle: document.getElementById("idResultTitle"),
+  idResultSummary: document.getElementById("idResultSummary"),
+  btnIdResultOpen: document.getElementById("btnIdResultOpen"),
+  btnIdResultPreview: document.getElementById("btnIdResultPreview"),
+  btnIdResultSave: document.getElementById("btnIdResultSave"),
+  btnIdResultFolder: document.getElementById("btnIdResultFolder"),
+  btnIdPhotoGenerate: document.getElementById("btnIdPhotoGenerate"),
+  btnIdPhotoGenerateLabel: document.getElementById("btnIdPhotoGenerateLabel"),
   toastStack: document.getElementById("toastStack"),
 };
 
@@ -368,8 +457,11 @@ async function loadCapabilities() {
   `;
 
   state.presets = Array.isArray(data.presets) ? data.presets : [];
+  state.idPhotoPresets = Array.isArray(data.id_photo_presets) ? data.id_photo_presets : [];
   renderPresets(state.presets);
   populateWatchPresetSelect();
+  renderIdPhotoPresetButtons();
+  if (data.ai_bg) applyAiBgStatus(data.ai_bg);
   renderTargetFormatGrid();
 
   if (data.watch) {
@@ -1129,6 +1221,18 @@ function renderFileList() {
         setActivePresetHighlight(null);
       });
       controlsDiv.appendChild(sel);
+    }
+
+    // Quick ID Photo Studio trigger for images
+    if (f.category === "image") {
+      const idBtn = document.createElement("button");
+      idBtn.type = "button";
+      idBtn.className = "icon-btn";
+      idBtn.setAttribute("aria-label", `Фото на документы для ${f.original_name}`);
+      idBtn.title = "Открыть в студии «Фото на документы»";
+      idBtn.innerHTML = `<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3.5" y="2.5" width="13" height="15" rx="2"/><circle cx="10" cy="8" r="2.3"/><path d="M6.3 15c.6-2 2-3.1 3.7-3.1s3.1 1.1 3.7 3.1" stroke-linecap="round"/></svg>`;
+      idBtn.addEventListener("click", () => openIdPhotoStudio(f.id));
+      controlsDiv.appendChild(idBtn);
     }
 
     // Quick rotate 90 deg button for images/PDFs
@@ -2074,10 +2178,827 @@ function connectAppEvents() {
           } else if (msg.data.status === "error" && msg.data.message) {
             showToast(msg.data.message, "error");
           }
+        } else if (msg.type === "ai_model_event" && msg.data) {
+          applyAiBgStatus(msg.data);
         }
       } catch {}
     };
   } catch {}
+}
+
+// ---------- ID Photo Studio («Фото на документы» + ONNX AI Background) ----------
+
+function getActiveIdPreset() {
+  return (
+    state.idPhotoPresets.find((p) => p.id === state.idStudio.presetId) ||
+    state.idPhotoPresets[1] || {
+      id: "35x45",
+      name: "3.5×4.5 см",
+      subtitle: "Паспорт РФ, загранпаспорт, шенгенская виза",
+      width_mm: 35,
+      height_mm: 45,
+      eye_y: 0.44,
+      top_y: 0.11,
+      chin_y: 0.81,
+    }
+  );
+}
+
+function renderIdPhotoPresetButtons() {
+  if (!els.idPresetGrid) return;
+  els.idPresetGrid.innerHTML = "";
+  for (const p of state.idPhotoPresets) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "id-preset-btn";
+    btn.setAttribute("role", "radio");
+    btn.setAttribute("aria-checked", state.idStudio.presetId === p.id ? "true" : "false");
+    btn.textContent = p.name.replace(" см", "");
+    btn.addEventListener("click", () => selectIdPhotoPreset(p.id));
+    els.idPresetGrid.appendChild(btn);
+  }
+  const active = getActiveIdPreset();
+  if (els.idPresetDesc) {
+    els.idPresetDesc.textContent = `${active.subtitle} · ${active.width_mm}×${active.height_mm} мм`;
+  }
+}
+
+function selectIdPhotoPreset(presetId) {
+  state.idStudio.presetId = presetId;
+  renderIdPhotoPresetButtons();
+  updateIdCanvasAspectAndGuides();
+  updateIdSheetPreview(true);
+  renderIdPhotoCanvas();
+}
+
+function applyAiBgStatus(aiStatus) {
+  if (!aiStatus) return;
+  state.aiBgStatus = aiStatus;
+
+  if (els.idAiEnginePill) {
+    els.idAiEnginePill.textContent = aiStatus.onnx_available ? "ONNX CPU" : "Нет ONNX";
+  }
+
+  if (els.idAiModelSelect && Array.isArray(aiStatus.models)) {
+    const prev = els.idAiModelSelect.value || state.idStudio.bgModelId || aiStatus.default_model || "silueta";
+    els.idAiModelSelect.innerHTML = "";
+    for (const m of aiStatus.models) {
+      const opt = document.createElement("option");
+      opt.value = m.id;
+      opt.textContent = `${m.installed ? "✓ " : "↓ "}${m.name}`;
+      els.idAiModelSelect.appendChild(opt);
+    }
+    const valid = aiStatus.models.some((m) => m.id === prev);
+    els.idAiModelSelect.value = valid ? prev : (aiStatus.default_model || "silueta");
+    state.idStudio.bgModelId = els.idAiModelSelect.value;
+  }
+
+  if (els.idAiProgressWrap) {
+    const dl = Boolean(aiStatus.downloading);
+    els.idAiProgressWrap.hidden = !dl;
+    if (dl) {
+      const pct = aiStatus.progress_pct || 0;
+      els.idAiProgressBar.value = pct;
+      els.idAiProgressPct.textContent = `${pct}%`;
+      els.idAiProgressText.textContent =
+        aiStatus.total_bytes > 0
+          ? `Загрузка ИИ-модели: ${formatBytes(aiStatus.downloaded_bytes)} / ${formatBytes(aiStatus.total_bytes)}`
+          : "Загрузка ИИ-модели (1 раз, далее 100% офлайн)…";
+    }
+  }
+  syncIdStudioButtons();
+}
+
+function populateIdPhotoFileSelect() {
+  if (!els.idPhotoFileSelect) return;
+  const images = state.files.filter((f) => f.category === "image");
+  els.idPhotoFileSelect.innerHTML = "";
+  if (images.length === 0) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "Нет фото в очереди — загрузите ниже";
+    els.idPhotoFileSelect.appendChild(opt);
+    return;
+  }
+  for (const f of images) {
+    const opt = document.createElement("option");
+    opt.value = f.id;
+    opt.textContent = `${f.original_name}${f.width ? ` (${f.width}×${f.height})` : ""}`;
+    if (f.id === state.idStudio.fileId) opt.selected = true;
+    els.idPhotoFileSelect.appendChild(opt);
+  }
+}
+
+function loadImageElement(url) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("Не удалось загрузить изображение для предпросмотра"));
+    img.src = url;
+  });
+}
+
+async function selectIdStudioFile(fileId) {
+  const st = state.idStudio;
+  st.fileId = fileId || null;
+  st.origImage = null;
+  st.nobgImage = null;
+  st.nobgModelId = "";
+  st.bgReplace = false;
+  st.lastResult = null;
+  els.idPhotoResultBox.hidden = true;
+  syncBgSwatchSelection();
+  resetIdStudioPose(false);
+  populateIdPhotoFileSelect();
+
+  if (!fileId) {
+    els.idPhotoEmptyState.hidden = false;
+    els.idCanvasFrame.hidden = true;
+    els.idPhotoQualityBadge.className = "status-pill";
+    els.idPhotoQualityBadge.textContent = "Ожидание фото";
+    syncIdStudioButtons();
+    return;
+  }
+
+  els.idPhotoEmptyState.hidden = true;
+  els.idCanvasFrame.hidden = false;
+  els.idPhotoQualityBadge.className = "status-pill is-processing";
+  els.idPhotoQualityBadge.textContent = "Загрузка фото…";
+
+  try {
+    const img = await loadImageElement(`/api/files/${encodeURIComponent(fileId)}/editor-image`);
+    if (state.idStudio.fileId !== fileId) return;
+    st.origImage = img;
+    updateIdCanvasAspectAndGuides();
+    renderIdPhotoCanvas();
+    syncIdStudioButtons();
+  } catch (err) {
+    showToast(err.message || "Не удалось открыть фото в студии", "error");
+    els.idPhotoEmptyState.hidden = false;
+    els.idCanvasFrame.hidden = true;
+    syncIdStudioButtons();
+  }
+}
+
+function resetIdStudioPose(redraw = true) {
+  const st = state.idStudio;
+  st.rotation90 = 0;
+  st.fineAngle = 0;
+  st.zoom = 1;
+  st.panX = 0;
+  st.panY = 0;
+  st.brightness = 1;
+  st.contrast = 1;
+  els.optIdZoom.value = "1";
+  els.idZoomOutput.textContent = "100%";
+  els.optIdAngle.value = "0";
+  els.idAngleOutput.textContent = "0.0°";
+  els.optIdBrightness.value = "1";
+  els.idBrightnessOutput.textContent = "100%";
+  els.optIdContrast.value = "1";
+  els.idContrastOutput.textContent = "100%";
+  updateRangeProgress(els.optIdZoom);
+  updateRangeProgress(els.optIdAngle);
+  updateRangeProgress(els.optIdBrightness);
+  updateRangeProgress(els.optIdContrast);
+  if (redraw) renderIdPhotoCanvas();
+}
+
+function updateIdCanvasAspectAndGuides() {
+  const p = getActiveIdPreset();
+  const w = p.width_mm;
+  const h = p.height_mm;
+  els.idCanvasFrame.style.aspectRatio = `${w} / ${h}`;
+
+  const svg = els.idPhotoGuidesSvg;
+  svg.hidden = !state.idStudio.showGuides;
+  const vbW = 100;
+  const vbH = (100 * h) / w;
+  svg.setAttribute("viewBox", `0 0 ${vbW} ${vbH.toFixed(2)}`);
+
+  const topY = p.top_y * vbH;
+  const eyeY = p.eye_y * vbH;
+  const chinY = p.chin_y * vbH;
+  const headH = chinY - topY;
+  const headCy = topY + headH * 0.5;
+  const headRx = Math.min(34, headH * 0.36);
+  const headRy = headH * 0.5;
+  const shY = Math.min(vbH + 10, chinY + headH * 0.24);
+
+  svg.innerHTML = `
+    <line x1="50" y1="0" x2="50" y2="${vbH.toFixed(2)}" stroke="rgba(255,255,255,0.45)" stroke-width="0.45" stroke-dasharray="2 2"/>
+    <ellipse cx="50" cy="${headCy.toFixed(2)}" rx="${headRx.toFixed(2)}" ry="${headRy.toFixed(2)}" fill="none" stroke="rgba(255,255,255,0.78)" stroke-width="0.7" stroke-dasharray="2.4 2"/>
+    <path d="M 10 ${vbH.toFixed(2)} Q 22 ${shY.toFixed(2)} 50 ${(shY - 2).toFixed(2)} Q 78 ${shY.toFixed(2)} 90 ${vbH.toFixed(2)}" fill="none" stroke="rgba(255,255,255,0.55)" stroke-width="0.65" stroke-dasharray="2.2 2"/>
+    <line x1="22" y1="${topY.toFixed(2)}" x2="78" y2="${topY.toFixed(2)}" stroke="rgba(59,130,246,0.9)" stroke-width="0.65" stroke-dasharray="2 1.8"/>
+    <line x1="26" y1="${chinY.toFixed(2)}" x2="74" y2="${chinY.toFixed(2)}" stroke="rgba(59,130,246,0.9)" stroke-width="0.65" stroke-dasharray="2 1.8"/>
+    <line x1="0" y1="${eyeY.toFixed(2)}" x2="100" y2="${eyeY.toFixed(2)}" stroke="#10b981" stroke-width="0.95" stroke-dasharray="3 1.8"/>
+    <rect x="2.5" y="${(eyeY - 6.2).toFixed(2)}" width="21" height="5.4" rx="1.6" fill="rgba(16,185,129,0.92)"/>
+    <text x="13" y="${(eyeY - 2.3).toFixed(2)}" text-anchor="middle" fill="#ffffff" font-size="3.4" font-family="Segoe UI, sans-serif" font-weight="700">Глаза</text>
+    <text x="97.5" y="${(topY - 1.4).toFixed(2)}" text-anchor="end" fill="#ffffff" stroke="rgba(15,23,42,0.7)" stroke-width="0.4" paint-order="stroke" font-size="3.1" font-family="Segoe UI, sans-serif" font-weight="600">Макушка</text>
+  `;
+}
+
+function renderIdPhotoCanvas() {
+  const st = state.idStudio;
+  const img = st.bgReplace && st.nobgImage ? st.nobgImage : st.origImage;
+  if (!img || !els.idPhotoCanvas) return;
+
+  const cssW = Math.max(160, Math.round(els.idCanvasFrame.clientWidth || 300));
+  const cssH = Math.max(160, Math.round(els.idCanvasFrame.clientHeight || 385));
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+
+  if (els.idPhotoCanvas.width !== Math.round(cssW * dpr) || els.idPhotoCanvas.height !== Math.round(cssH * dpr)) {
+    els.idPhotoCanvas.width = Math.round(cssW * dpr);
+    els.idPhotoCanvas.height = Math.round(cssH * dpr);
+  }
+
+  const ctx = els.idPhotoCanvas.getContext("2d");
+  if (!ctx) return;
+
+  ctx.save();
+  ctx.scale(dpr, dpr);
+  ctx.fillStyle = st.bgReplace ? st.bgColor : "#ffffff";
+  ctx.fillRect(0, 0, cssW, cssH);
+
+  // Rotated natural dimensions
+  const swap = st.rotation90 === 90 || st.rotation90 === 270;
+  const rotW = swap ? img.naturalHeight : img.naturalWidth;
+  const rotH = swap ? img.naturalWidth : img.naturalHeight;
+
+  const baseScale = Math.max(cssW / Math.max(1, rotW), cssH / Math.max(1, rotH));
+  const effScale = baseScale * st.zoom;
+  const cx = cssW * (0.5 + st.panX);
+  const cy = cssH * (0.5 + st.panY);
+  const totalRad = ((st.rotation90 + st.fineAngle) * Math.PI) / 180;
+
+  const filters = [];
+  if (Math.abs(st.brightness - 1) >= 0.01) filters.push(`brightness(${st.brightness.toFixed(2)})`);
+  if (Math.abs(st.contrast - 1) >= 0.01) filters.push(`contrast(${st.contrast.toFixed(2)})`);
+  if (st.colorMode === "grayscale") filters.push("grayscale(1)");
+  ctx.filter = filters.length > 0 ? filters.join(" ") : "none";
+
+  ctx.translate(cx, cy);
+  ctx.rotate(totalRad);
+  ctx.scale(effScale, effScale);
+  ctx.drawImage(img, -img.naturalWidth / 2, -img.naturalHeight / 2);
+  ctx.restore();
+
+  // Live soft white corner preview (matches Pillow _apply_corner_fade)
+  if (st.cornerCut === "right" || st.cornerCut === "left") {
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    const gx = st.cornerCut === "right" ? cssW : 0;
+    const gy = cssH;
+    const r = cssW * 0.3;
+    const grad = ctx.createRadialGradient(gx, gy, r * 0.45, gx, gy, r);
+    grad.addColorStop(0, "rgba(255,255,255,1)");
+    grad.addColorStop(0.75, "rgba(255,255,255,0.92)");
+    grad.addColorStop(1, "rgba(255,255,255,0)");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, cssW, cssH);
+    ctx.restore();
+  }
+
+  updateIdQualityBadge(rotW, rotH);
+}
+
+function updateIdQualityBadge(rotW, rotH) {
+  const fileInfo = state.files.find((f) => f.id === state.idStudio.fileId);
+  const swap = state.idStudio.rotation90 === 90 || state.idStudio.rotation90 === 270;
+  const srcW = fileInfo?.width && fileInfo?.height ? (swap ? fileInfo.height : fileInfo.width) : rotW;
+  const srcH = fileInfo?.width && fileInfo?.height ? (swap ? fileInfo.width : fileInfo.height) : rotH;
+
+  const preset = getActiveIdPreset();
+  const targetDpi = Number(els.optIdDpi.value) || 300;
+  const targetW = (preset.width_mm * targetDpi) / 25.4;
+  const targetH = (preset.height_mm * targetDpi) / 25.4;
+
+  // Source pixels covered across frame width
+  const frameAspect = preset.width_mm / preset.height_mm;
+  const srcAspect = srcW / Math.max(1, srcH);
+  const visibleSrcW = srcAspect > frameAspect ? (srcH * frameAspect) / state.idStudio.zoom : srcW / state.idStudio.zoom;
+  const effDpi = Math.round((visibleSrcW / preset.width_mm) * 25.4);
+
+  if (effDpi >= 260) {
+    els.idPhotoQualityBadge.className = "status-pill is-done";
+    els.idPhotoQualityBadge.textContent = `✓ ~${Math.min(effDpi, 999)} DPI · Отлично`;
+  } else if (effDpi >= 170) {
+    els.idPhotoQualityBadge.className = "status-pill is-warn";
+    els.idPhotoQualityBadge.textContent = `⚠ ~${effDpi} DPI · Норм. (сильный зум)`;
+  } else {
+    els.idPhotoQualityBadge.className = "status-pill is-error";
+    els.idPhotoQualityBadge.textContent = `⚠ ~${effDpi} DPI · Мало пикселей`;
+  }
+}
+
+function computeClientIdSheetLayout(photoW, photoH, sheetSize, count, gapMm) {
+  const grids = { 4: [[2, 2]], 6: [[3, 2], [2, 3]], 8: [[4, 2], [2, 4]] }[count] || [[2, 2]];
+  if (sheetSize === "10x15") {
+    let best = null;
+    for (const [sw, sh] of [[100, 150], [150, 100]]) {
+      for (const [cols, rows] of grids) {
+        const bw = cols * photoW + (cols - 1) * gapMm;
+        const bh = rows * photoH + (rows - 1) * gapMm;
+        if (bw <= sw + 0.05 && bh <= sh + 0.05) {
+          const score = Math.min(Math.max(0, (sw - bw) / 2), Math.max(0, (sh - bh) / 2));
+          if (!best || score > best.score) {
+            best = { score, sw, sh, cols, rows, ox: Math.max(0, (sw - bw) / 2), oy: Math.max(0, (sh - bh) / 2) };
+          }
+        }
+      }
+    }
+    return best;
+  }
+  const sw = 210, sh = 297;
+  for (const [cols, rows] of grids) {
+    const bw = cols * photoW + (cols - 1) * gapMm;
+    const bh = rows * photoH + (rows - 1) * gapMm;
+    if (bw <= sw - 12 && bh <= sh - 16) {
+      return { sw, sh, cols, rows, ox: (sw - bw) / 2, oy: Math.min(14, Math.max(8, (sh - bh) / 2)) };
+    }
+  }
+  return null;
+}
+
+function updateIdSheetPreview(autoSwitchA4 = false) {
+  const p = getActiveIdPreset();
+  let sheetSize = els.optIdSheetSize.value;
+  const count = Number(els.optIdCount.value) || 6;
+  const gapMm = Number(els.optIdGapMm.value) || 0;
+
+  let layout = computeClientIdSheetLayout(p.width_mm, p.height_mm, sheetSize, count, gapMm);
+  let noteText = `Масштаб 1:1 (${p.width_mm}×${p.height_mm} мм)`;
+
+  if (!layout && sheetSize === "10x15" && autoSwitchA4) {
+    sheetSize = "a4";
+    els.optIdSheetSize.value = "a4";
+    layout = computeClientIdSheetLayout(p.width_mm, p.height_mm, "a4", count, gapMm);
+    noteText = `Авто-переход на A4: ${count} фото ${p.name} не помещаются на 10×15 в масштабе 1:1`;
+  } else if (layout && sheetSize === "a4" && !computeClientIdSheetLayout(p.width_mm, p.height_mm, "10x15", count, gapMm)) {
+    noteText = `Масштаб 1:1 · для ${count} фото ${p.name} нужен лист A4`;
+  }
+
+  const svg = els.idSheetPreviewSvg;
+  if (!layout) {
+    els.idSheetLayoutTitle.textContent = "Не помещается на лист";
+    els.idSheetLayoutNote.textContent = "Выберите лист A4 или уменьшите количество/зазор";
+    svg.innerHTML = "";
+    syncIdStudioButtons();
+    return;
+  }
+
+  els.idSheetLayoutTitle.textContent = `Лист ${layout.sw}×${layout.sh} мм · сетка ${layout.cols}×${layout.rows}`;
+  els.idSheetLayoutNote.textContent = noteText;
+
+  svg.setAttribute("viewBox", `0 0 ${layout.sw} ${layout.sh}`);
+  const parts = [
+    `<rect x="0.6" y="0.6" width="${layout.sw - 1.2}" height="${layout.sh - 1.2}" rx="2" fill="#ffffff" stroke="#94a3b8" stroke-width="1.4"/>`,
+  ];
+  for (let i = 0; i < count; i++) {
+    const r = Math.floor(i / layout.cols);
+    const c = i % layout.cols;
+    const x = layout.ox + c * (p.width_mm + gapMm);
+    const y = layout.oy + r * (p.height_mm + gapMm);
+    parts.push(
+      `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${p.width_mm}" height="${p.height_mm}" fill="#dbeafe" stroke="#2563eb" stroke-width="1.1"/>`,
+    );
+  }
+  svg.innerHTML = parts.join("");
+  syncIdStudioButtons();
+}
+
+function syncBgSwatchSelection() {
+  const st = state.idStudio;
+  for (const btn of document.querySelectorAll(".bg-swatch")) {
+    const isOrig = btn.dataset.bgMode === "original";
+    const active = isOrig
+      ? !st.bgReplace
+      : st.bgReplace && (btn.dataset.bgColor || "").toUpperCase() === st.bgColor.toUpperCase();
+    btn.setAttribute("aria-checked", active ? "true" : "false");
+  }
+}
+
+function syncIdStudioButtons() {
+  const st = state.idStudio;
+  const hasImg = Boolean(st.fileId && st.origImage);
+  const onnxOk = state.aiBgStatus ? Boolean(state.aiBgStatus.onnx_available) : true;
+  const dlBusy = Boolean(state.aiBgStatus?.downloading);
+
+  els.btnIdRemoveBg.disabled = !hasImg || st.isRemovingBg || dlBusy || !onnxOk;
+  if (st.isRemovingBg) {
+    els.btnIdRemoveBg.textContent = "ИИ вырезает фон…";
+  } else if (st.nobgImage && st.nobgModelId === st.bgModelId) {
+    els.btnIdRemoveBg.textContent = "✓ Фон вырезан (повторить)";
+  } else {
+    els.btnIdRemoveBg.textContent = "Убрать и заменить фон (ИИ)";
+  }
+
+  const p = getActiveIdPreset();
+  const sheetSize = els.optIdSheetSize.value;
+  const count = Number(els.optIdCount.value) || 6;
+  const gapMm = Number(els.optIdGapMm.value) || 0;
+  const fits = Boolean(computeClientIdSheetLayout(p.width_mm, p.height_mm, sheetSize, count, gapMm));
+
+  els.btnIdPhotoGenerate.disabled = !hasImg || !fits || st.isGenerating || st.isRemovingBg;
+  if (st.isGenerating) {
+    els.btnIdPhotoGenerateLabel.textContent = "Собираем лист…";
+  } else if (!hasImg) {
+    els.btnIdPhotoGenerateLabel.textContent = "Загрузите фотографию";
+  } else if (!fits) {
+    els.btnIdPhotoGenerateLabel.textContent = "Выберите лист A4 или меньше фото";
+  } else {
+    const sheetTxt = sheetSize === "10x15" ? "10×15" : "A4";
+    const fmtTxt = els.optIdOutputFormat.value.toUpperCase().replace("BOTH", "PDF+JPG");
+    els.btnIdPhotoGenerateLabel.textContent = `Собрать лист (${count} фото ${p.name} · ${sheetTxt} · ${fmtTxt})`;
+  }
+}
+
+async function runIdStudioRemoveBg(targetBgColor = null) {
+  const st = state.idStudio;
+  if (!st.fileId || st.isRemovingBg) return;
+
+  const modelId = els.idAiModelSelect.value || st.bgModelId || "silueta";
+  st.bgModelId = modelId;
+  if (targetBgColor) st.bgColor = targetBgColor;
+
+  if (st.nobgImage && st.nobgModelId === modelId) {
+    st.bgReplace = true;
+    syncBgSwatchSelection();
+    renderIdPhotoCanvas();
+    syncIdStudioButtons();
+    return;
+  }
+
+  st.isRemovingBg = true;
+  syncIdStudioButtons();
+  try {
+    const res = await fetch("/api/id-photo/remove-bg", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ file_id: st.fileId, model_id: modelId }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.detail || "Не удалось удалить фон");
+    }
+    if (data.ai_bg) applyAiBgStatus(data.ai_bg);
+    const cutout = await loadImageElement(data.preview_url);
+    st.nobgImage = cutout;
+    st.nobgModelId = modelId;
+    st.bgReplace = true;
+    syncBgSwatchSelection();
+    renderIdPhotoCanvas();
+    showToast(
+      data.cached ? "Фон заменён (из кэша)" : `Фон убран ИИ за ${formatDuration(data.duration_ms || 0)}`,
+      "success",
+    );
+  } catch (err) {
+    showToast(err.message || "Ошибка удаления фона", "error");
+  } finally {
+    st.isRemovingBg = false;
+    syncIdStudioButtons();
+  }
+}
+
+async function handleIdPhotoGenerateSubmit(event) {
+  event.preventDefault();
+  const st = state.idStudio;
+  if (!st.fileId || st.isGenerating) return;
+
+  st.isGenerating = true;
+  els.idPhotoResultBox.hidden = true;
+  syncIdStudioButtons();
+
+  const payload = {
+    file_id: st.fileId,
+    preset_id: st.presetId,
+    rotation_90: st.rotation90,
+    fine_angle: Number(st.fineAngle) || 0,
+    zoom: Number(st.zoom) || 1,
+    pan_x: Number(st.panX) || 0,
+    pan_y: Number(st.panY) || 0,
+    brightness: Number(st.brightness) || 1,
+    contrast: Number(st.contrast) || 1,
+    color_mode: st.colorMode,
+    corner_cut: st.cornerCut,
+    bg_replace: Boolean(st.bgReplace),
+    bg_color: st.bgColor,
+    bg_model_id: st.bgModelId,
+    sheet_size: els.optIdSheetSize.value,
+    count: Number(els.optIdCount.value) || 6,
+    gap_mm: Number(els.optIdGapMm.value) || 0,
+    cut_lines: els.optIdCutLines.checked,
+    cut_style: els.optIdCutStyle.value,
+    output_format: els.optIdOutputFormat.value,
+    dpi: Number(els.optIdDpi.value) || 300,
+    include_single_digital: els.optIdIncludeSingle.checked,
+  };
+
+  try {
+    const res = await fetch("/api/id-photo/generate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.detail || "Не удалось собрать лист фото на документы");
+    }
+    st.lastResult = data;
+    els.idResultTitle.textContent = `Готово: ${data.primary.name}`;
+    const extraCount = data.outputs.length > 1 ? ` · всего файлов: ${data.outputs.length}` : "";
+    els.idResultSummary.textContent = `${data.sheet_summary} · ${formatBytes(data.primary.size_bytes)} · ${formatDuration(data.duration_ms)}${extraCount}`;
+
+    els.btnIdResultSave.href = data.primary.download_url;
+    els.btnIdResultSave.download = data.primary.name;
+    els.btnIdResultSave.textContent = hasDesktopApi() ? "Сохранить как…" : "Скачать";
+    els.idPhotoResultBox.hidden = false;
+    els.idPhotoResultBox.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    showToast(`Лист готов за ${formatDuration(data.duration_ms)}!`, "success");
+  } catch (err) {
+    showToast(err.message || "Ошибка генерации листа", "error");
+  } finally {
+    st.isGenerating = false;
+    syncIdStudioButtons();
+  }
+}
+
+async function openIdPhotoStudio(preferredFileId = null) {
+  if (!state.idPhotoPresets.length) {
+    showToast("Студия ещё инициализируется, повторите через секунду");
+    return;
+  }
+  renderIdPhotoPresetButtons();
+  populateIdPhotoFileSelect();
+  updateIdSheetPreview(true);
+
+  if (!els.idPhotoDialog.open) {
+    els.idPhotoDialog.showModal();
+  }
+
+  const images = state.files.filter((f) => f.category === "image");
+  const targetId =
+    preferredFileId ||
+    (state.idStudio.fileId && images.some((f) => f.id === state.idStudio.fileId)
+      ? state.idStudio.fileId
+      : images[0]?.id || null);
+
+  if (targetId !== state.idStudio.fileId || !state.idStudio.origImage) {
+    await selectIdStudioFile(targetId);
+  } else {
+    updateIdCanvasAspectAndGuides();
+    renderIdPhotoCanvas();
+    syncIdStudioButtons();
+  }
+}
+
+async function uploadAndLoadIntoIdStudio(fileList) {
+  const beforeIds = new Set(state.files.map((f) => f.id));
+  await uploadFileList(fileList);
+  const newestImg = [...state.files].reverse().find((f) => f.category === "image" && !beforeIds.has(f.id));
+  if (newestImg) {
+    await selectIdStudioFile(newestImg.id);
+  }
+}
+
+function wireIdPhotoStudioEvents() {
+  wireDialogFallbacks(els.idPhotoDialog);
+
+  els.btnOpenIdPhoto.addEventListener("click", () => openIdPhotoStudio());
+
+  els.idPhotoFileSelect.addEventListener("change", () => {
+    selectIdStudioFile(els.idPhotoFileSelect.value || null);
+  });
+
+  const triggerUpload = () => els.idPhotoFileInput.click();
+  els.btnIdPhotoUpload.addEventListener("click", triggerUpload);
+  els.btnIdEmptyUpload.addEventListener("click", triggerUpload);
+  els.idPhotoFileInput.addEventListener("change", async () => {
+    if (els.idPhotoFileInput.files?.length) {
+      await uploadAndLoadIntoIdStudio(els.idPhotoFileInput.files);
+      els.idPhotoFileInput.value = "";
+    }
+  });
+
+  els.btnIdPhotoPaste.addEventListener("click", async () => {
+    const beforeIds = new Set(state.files.map((f) => f.id));
+    await pasteFromClipboardButton();
+    const newestImg = [...state.files].reverse().find((f) => f.category === "image" && !beforeIds.has(f.id));
+    if (newestImg) await selectIdStudioFile(newestImg.id);
+  });
+
+  // Drop image directly onto stage inside studio
+  els.idStageWrap.addEventListener("dragover", (e) => {
+    if (!e.dataTransfer?.types?.includes("Files")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    els.idStageWrap.classList.add("is-dragover");
+  });
+  els.idStageWrap.addEventListener("dragleave", () => {
+    els.idStageWrap.classList.remove("is-dragover");
+  });
+  els.idStageWrap.addEventListener("drop", async (e) => {
+    if (!e.dataTransfer?.files?.length) return;
+    e.preventDefault();
+    e.stopPropagation();
+    state.dragCounter = 0;
+    els.globalDropOverlay.hidden = true;
+    els.idStageWrap.classList.remove("is-dragover");
+    await uploadAndLoadIntoIdStudio(e.dataTransfer.files);
+  });
+
+  // Pointer Events drag-to-pan with setPointerCapture (Modern Web Guidance)
+  const canvas = els.idPhotoCanvas;
+  canvas.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || !state.idStudio.origImage) return;
+    state.idStudio.panStartX = e.clientX;
+    state.idStudio.panStartY = e.clientY;
+    state.idStudio.startPanX = state.idStudio.panX;
+    state.idStudio.startPanY = state.idStudio.panY;
+    canvas.setPointerCapture(e.pointerId);
+    canvas.classList.add("is-panning");
+  });
+
+  canvas.addEventListener("pointermove", (e) => {
+    if (!canvas.hasPointerCapture(e.pointerId)) return;
+    const rect = els.idCanvasFrame.getBoundingClientRect();
+    const dx = (e.clientX - state.idStudio.panStartX) / Math.max(1, rect.width);
+    const dy = (e.clientY - state.idStudio.panStartY) / Math.max(1, rect.height);
+    state.idStudio.panX = Math.max(-1.5, Math.min(1.5, state.idStudio.startPanX + dx));
+    state.idStudio.panY = Math.max(-1.5, Math.min(1.5, state.idStudio.startPanY + dy));
+    renderIdPhotoCanvas();
+  });
+
+  canvas.addEventListener("lostpointercapture", () => {
+    canvas.classList.remove("is-panning");
+  });
+
+  // Mouse wheel smooth zoom
+  canvas.addEventListener(
+    "wheel",
+    (e) => {
+      if (!state.idStudio.origImage) return;
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 0.08 : -0.08;
+      setIdStudioZoom(state.idStudio.zoom + delta);
+    },
+    { passive: false },
+  );
+
+  // Keyboard arrow nudging & +/- zoom accessibility
+  canvas.addEventListener("keydown", (e) => {
+    if (!state.idStudio.origImage) return;
+    const step = e.shiftKey ? 0.04 : 0.012;
+    let moved = "";
+    if (e.key === "ArrowLeft") { state.idStudio.panX = Math.max(-1.5, state.idStudio.panX - step); moved = "влево"; }
+    else if (e.key === "ArrowRight") { state.idStudio.panX = Math.min(1.5, state.idStudio.panX + step); moved = "вправо"; }
+    else if (e.key === "ArrowUp") { state.idStudio.panY = Math.max(-1.5, state.idStudio.panY - step); moved = "вверх"; }
+    else if (e.key === "ArrowDown") { state.idStudio.panY = Math.min(1.5, state.idStudio.panY + step); moved = "вниз"; }
+    else if (e.key === "+" || e.key === "=") { setIdStudioZoom(state.idStudio.zoom + 0.1); moved = "приближено"; }
+    else if (e.key === "-") { setIdStudioZoom(state.idStudio.zoom - 0.1); moved = "отдалено"; }
+    else return;
+    e.preventDefault();
+    renderIdPhotoCanvas();
+    if (els.idPhotoAnnounce) els.idPhotoAnnounce.textContent = `Фото сдвинуто ${moved}`;
+  });
+
+  function setIdStudioZoom(val) {
+    const clamped = Math.max(1, Math.min(4.5, Math.round(val * 50) / 50));
+    state.idStudio.zoom = clamped;
+    els.optIdZoom.value = String(clamped);
+    els.idZoomOutput.textContent = `${Math.round(clamped * 100)}%`;
+    updateRangeProgress(els.optIdZoom);
+    renderIdPhotoCanvas();
+  }
+
+  els.optIdZoom.addEventListener("input", () => setIdStudioZoom(Number(els.optIdZoom.value) || 1));
+  els.btnIdZoomIn.addEventListener("click", () => setIdStudioZoom(state.idStudio.zoom + 0.12));
+  els.btnIdZoomOut.addEventListener("click", () => setIdStudioZoom(state.idStudio.zoom - 0.12));
+
+  els.optIdAngle.addEventListener("input", () => {
+    state.idStudio.fineAngle = Number(els.optIdAngle.value) || 0;
+    els.idAngleOutput.textContent = `${state.idStudio.fineAngle.toFixed(1)}°`;
+    updateRangeProgress(els.optIdAngle);
+    renderIdPhotoCanvas();
+  });
+
+  els.optIdBrightness.addEventListener("input", () => {
+    state.idStudio.brightness = Number(els.optIdBrightness.value) || 1;
+    els.idBrightnessOutput.textContent = `${Math.round(state.idStudio.brightness * 100)}%`;
+    updateRangeProgress(els.optIdBrightness);
+    renderIdPhotoCanvas();
+  });
+
+  els.optIdContrast.addEventListener("input", () => {
+    state.idStudio.contrast = Number(els.optIdContrast.value) || 1;
+    els.idContrastOutput.textContent = `${Math.round(state.idStudio.contrast * 100)}%`;
+    updateRangeProgress(els.optIdContrast);
+    renderIdPhotoCanvas();
+  });
+
+  els.optIdCornerCut.addEventListener("change", () => {
+    state.idStudio.cornerCut = els.optIdCornerCut.value;
+    renderIdPhotoCanvas();
+  });
+
+  els.optIdColorMode.addEventListener("change", () => {
+    state.idStudio.colorMode = els.optIdColorMode.value;
+    renderIdPhotoCanvas();
+  });
+
+  els.btnIdRotLeft.addEventListener("click", () => {
+    state.idStudio.rotation90 = (state.idStudio.rotation90 + 270) % 360;
+    renderIdPhotoCanvas();
+  });
+
+  els.btnIdRotRight.addEventListener("click", () => {
+    state.idStudio.rotation90 = (state.idStudio.rotation90 + 90) % 360;
+    renderIdPhotoCanvas();
+  });
+
+  els.btnIdResetPose.addEventListener("click", () => resetIdStudioPose(true));
+
+  els.optIdShowGuides.addEventListener("change", () => {
+    state.idStudio.showGuides = els.optIdShowGuides.checked;
+    els.idPhotoGuidesSvg.hidden = !state.idStudio.showGuides;
+  });
+
+  // AI model & background color swatches
+  els.idAiModelSelect.addEventListener("change", () => {
+    state.idStudio.bgModelId = els.idAiModelSelect.value;
+    syncIdStudioButtons();
+  });
+
+  els.btnIdRemoveBg.addEventListener("click", () => runIdStudioRemoveBg(state.idStudio.bgColor || "#FFFFFF"));
+
+  for (const btn of document.querySelectorAll(".bg-swatch")) {
+    btn.addEventListener("click", () => {
+      if (btn.dataset.bgMode === "original") {
+        state.idStudio.bgReplace = false;
+        syncBgSwatchSelection();
+        renderIdPhotoCanvas();
+      } else {
+        const col = btn.dataset.bgColor || "#FFFFFF";
+        state.idStudio.bgColor = col;
+        if (state.idStudio.nobgImage && state.idStudio.nobgModelId === state.idStudio.bgModelId) {
+          state.idStudio.bgReplace = true;
+          syncBgSwatchSelection();
+          renderIdPhotoCanvas();
+        } else {
+          runIdStudioRemoveBg(col);
+        }
+      }
+    });
+  }
+
+  // Sheet layout reactive preview
+  els.optIdSheetSize.addEventListener("change", () => updateIdSheetPreview(false));
+  els.optIdCount.addEventListener("change", () => updateIdSheetPreview(true));
+  els.optIdGapMm.addEventListener("change", () => updateIdSheetPreview(false));
+  els.optIdOutputFormat.addEventListener("change", syncIdStudioButtons);
+  els.optIdDpi.addEventListener("change", () => renderIdPhotoCanvas());
+
+  els.idPhotoForm.addEventListener("submit", handleIdPhotoGenerateSubmit);
+
+  // Result buttons inside studio
+  els.btnIdResultOpen.addEventListener("click", () => {
+    const r = state.idStudio.lastResult;
+    if (r?.primary) openConvertedFile(r.job_id, r.primary.rel_path);
+  });
+
+  els.btnIdResultPreview.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const r = state.idStudio.lastResult;
+    if (!r?.primary) return;
+    // Open preview on next animation frame so closedby="any" on #idPhotoDialog never light-dismisses it
+    requestAnimationFrame(() => {
+      openPreviewModal({
+        title: r.primary.name,
+        meta: r.sheet_summary,
+        url: r.primary.preview_url,
+        downloadUrl: r.primary.download_url,
+        relPath: r.primary.rel_path,
+        isPdf: r.primary.ext === "pdf",
+        pdfJobId: r.job_id,
+        pdfRelPath: r.primary.ext === "pdf" ? r.primary.rel_path : null,
+      });
+    });
+  });
+
+  els.btnIdResultSave.addEventListener("click", (e) => {
+    const r = state.idStudio.lastResult;
+    if (r?.primary) handleArtifactSaveClick(e, r.job_id, r.primary.rel_path, r.primary.name);
+  });
+
+  els.btnIdResultFolder.addEventListener("click", async () => {
+    const r = state.idStudio.lastResult;
+    if (!r?.job_id) return;
+    try {
+      const resp = await fetch(`/api/jobs/${encodeURIComponent(r.job_id)}/open-folder`, { method: "POST" });
+      if (resp.ok) showToast("Папка открыта в Проводнике");
+    } catch {}
+  });
 }
 
 // ---------- Preview Modal ----------
@@ -2300,13 +3221,17 @@ function initEvents() {
   });
 
   // Global Ctrl+V paste & Ctrl+Enter convert
-  window.addEventListener("paste", (e) => {
+  window.addEventListener("paste", async (e) => {
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
-      // Allow pasting files even if an input isn't focused, otherwise only intercept file pastes
       const hasFile = Array.from(e.clipboardData?.items || []).some((i) => i.kind === "file");
       if (!hasFile) return;
     }
-    handleClipboardPaste(e.clipboardData);
+    const beforeIds = new Set(state.files.map((f) => f.id));
+    const pasted = await handleClipboardPaste(e.clipboardData);
+    if (pasted && els.idPhotoDialog.open) {
+      const newestImg = [...state.files].reverse().find((f) => f.category === "image" && !beforeIds.has(f.id));
+      if (newestImg) await selectIdStudioFile(newestImg.id);
+    }
   });
 
   window.addEventListener("keydown", (e) => {
@@ -2529,6 +3454,7 @@ function initEvents() {
 
   els.btnOpenHelp.addEventListener("click", () => els.helpDialog.showModal());
   els.btnOpenSettings.addEventListener("click", () => els.settingsDialog.showModal());
+  wireIdPhotoStudioEvents();
   els.btnUpdatePill.addEventListener("click", () => {
     els.settingsDialog.showModal();
     els.updateStatusCard?.scrollIntoView({ behavior: "smooth", block: "center" });
