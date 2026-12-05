@@ -125,12 +125,17 @@ def _run_smoke_test() -> None:
 def main() -> None:
     multiprocessing.freeze_support()
 
-    # Give CopyShift its own Windows Taskbar identity & pinned icon
+    # Give CopyShift its own Windows Taskbar identity & register with Windows Restart Manager
     if os.name == "nt":
         try:
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
         except Exception:
             pass
+        if "--smoke-test" not in sys.argv:
+            try:
+                ctypes.windll.kernel32.RegisterApplicationRestart("--after-update", 0)
+            except Exception:
+                pass
 
     if "--smoke-test" in sys.argv:
         _run_smoke_test()
