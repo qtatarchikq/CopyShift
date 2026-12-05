@@ -1,0 +1,436 @@
+from __future__ import annotations
+
+import io
+from pathlib import Path
+from typing import List, Optional, Tuple
+
+from PIL import Image, ImageEnhance, ImageFilter, ImageOps
+
+from app.converters.capabilities import ensure_heif_registered, is_avif_save_available
+from app.models import ConversionOptions
+
+MM_TO_PT = 72.0 / 25.4
+
+PAGE_SIZES_MM = {
+    "a4_portrait": (210.0, 297.0),
+    "a4_landscape": (297.0, 210.0),
+    "a4_auto": (210.0, 297.0),
+    "a3_auto": (297.0, 420.0),
+    "photo_10x15": (100.0, 150.0),
+}
+
+RESIZE_TARGETS = {
+    "a4_300": (2480, 3508),
+    "photo_10x15": (1181, 1772),
+    "max_2560": (2560, 2560),
+    "max_1920": (1920, 1920),
+}
+
+
+def load_image(src_path: Path, dpi: int = 300) -> Image.Image:
+    """Load any supported raster or SVG image with automatic EXIF orientation fix and minimal RAM."""
+    ext = src_path.suffix.lower().lstrip(".")
+    if ext in ("heic", "heif"):
+        ensure_heif_registered()
+
+    if ext == "svg":
+        import pymupdf
+
+        raw_svg = src_path.read_bytes()
+        head_lower = raw_svg[:4096].lower()
+        if b"<!entity" in head_lower:
+            raise ValueError("SVG содержит небезопасные XML-сущности (<!ENTITY>) и был отклонён.")
+
+        doc = pymupdf.open(stream=raw_svg, filetype="svg")
+        try:
+            if len(doc) == 0 or doc[0].rect.width < 1 or doc[0].rect.height < 1:
+                raise ValueError("SVG-файл пустой или имеет нулевой размер.")
+            pdf_bytes = doc.convert_to_pdf()
+        finally:
+            doc.close()
+        pdf_doc = pymupdf.open("pdf", pdf_bytes)
+        try:
+            page = pdf_doc[0]
+            scale = max(1.0, dpi / 72.0)
+            pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=True)
+            img = Image.frombytes("RGBA", [pix.width, pix.height], pix.samples)
+            del pix
+            return img
+        finally:
+            pdf_doc.close()
+
+    with Image.open(src_path) as raw:
+        raw.load()
+        transposed = ImageOps.exif_transpose(raw)
+        # Avoid allocating a redundant copy if exif_transpose already created a new image
+        if transposed is raw:
+            return raw.copy()
+        return transposed
+
+
+def probe_image(src_path: Path) -> Tuple[Optional[int], Optional[int]]:
+    """Fast header-only dimension probe without decoding pixels."""
+    ext = src_path.suffix.lower().lstrip(".")
+    if ext in ("heic", "heif"):
+        ensure_heif_registered()
+    if ext == "svg":
+        try:
+            import pymupdf
+
+            doc = pymupdf.open(str(src_path))
+            try:
+                rect = doc[0].rect
+                return int(round(rect.width)), int(round(rect.height))
+            finally:
+                doc.close()
+        except Exception:
+            return None, None
+    try:
+        with Image.open(src_path) as raw:
+            w, h = raw.size
+            exif = raw.getexif()
+            orientation = exif.get(274, 1) if exif else 1
+            if orientation in (5, 6, 7, 8):
+                w, h = h, w
+            return w, h
+    except Exception:
+        return None, None
+
+
+def create_image_thumbnail(src_path: Path, thumb_path: Path, max_size: int = 240) -> bool:
+    img: Optional[Image.Image] = None
+    rgb: Optional[Image.Image] = None
+    try:
+        img = load_image(src_path, dpi=150)
+        rgb = flatten_to_rgb(img)
+        rgb.thumbnail((max_size, max_size), Image.Resampling.LANCZOS)
+        rgb.save(thumb_path, format="JPEG", quality=82, optimize=True)
+        return True
+    except Exception:
+        return False
+    finally:
+        if rgb is not None and rgb is not img:
+            rgb.close()
+        if img is not None:
+            img.close()
+
+
+def flatten_to_rgb(img: Image.Image, bg_color: Tuple[int, int, int] = (255, 255, 255)) -> Image.Image:
+    """Flatten RGBA/LA/P/16-bit images cleanly onto a crisp white sheet for printing/JPEG."""
+    if img.mode == "RGB":
+        return img
+    if img.mode in ("I;16", "I;16B", "I;16L", "I;16N"):
+        # Pillow's point() for I;16 requires an affine expression (x * scale + offset)
+        gray8 = img.point(lambda x: x * (1.0 / 256.0)).convert("L")
+        try:
+            return gray8.convert("RGB")
+        finally:
+            gray8.close()
+    if img.mode in ("I", "F"):
+        lo, hi = img.getextrema()
+        span = float(hi - lo) if hi > lo else 1.0
+        scale = 255.0 / span
+        gray8 = img.point(lambda x: (x - lo) * scale).convert("L")
+        try:
+            return gray8.convert("RGB")
+        finally:
+            gray8.close()
+    if img.mode in ("L", "CMYK", "1"):
+        return img.convert("RGB")
+    if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+        rgba = img.convert("RGBA")
+        try:
+            background = Image.new("RGB", rgba.size, bg_color)
+            background.paste(rgba, mask=rgba.getchannel("A"))
+            return background
+        finally:
+            if rgba is not img:
+                rgba.close()
+    return img.convert("RGB")
+
+
+def _histogram_percentile(hist: List[int], pct: float) -> int:
+    total = sum(hist)
+    if total <= 0:
+        return 0
+    target = total * (pct / 100.0)
+    acc = 0
+    for val, count in enumerate(hist):
+        acc += count
+        if acc >= target:
+            return val
+    return 255
+
+
+def enhance_bw_scan(img: Image.Image) -> Image.Image:
+    """
+    Zero-numpy copy-center document scan optimizer using C-backed Pillow LUT:
+    - Converts phone photos/scans to clean grayscale
+    - Whitens gray paper background (saving laser toner!)
+    - Darkens ink/text and sharpens edges for crisp printing
+    """
+    rgb = flatten_to_rgb(img)
+    gray = rgb.convert("L")
+    if rgb is not img:
+        rgb.close()
+
+    try:
+        hist = gray.histogram()
+        low = _histogram_percentile(hist, 2.5)
+        high = _histogram_percentile(hist, 86.0)
+
+        if high - low < 20:
+            stretched = ImageOps.autocontrast(gray, cutoff=1)
+        else:
+            span = float(high - low)
+            lut = []
+            for i in range(256):
+                norm = (i - low) / span
+                if norm <= 0.0:
+                    lut.append(0)
+                elif norm >= 0.84:
+                    lut.append(255)
+                else:
+                    lut.append(int(norm * 255.0 + 0.5))
+            stretched = gray.point(lut)
+    finally:
+        gray.close()
+
+    try:
+        sharp = stretched.filter(ImageFilter.UnsharpMask(radius=1.2, percent=135, threshold=3))
+    finally:
+        stretched.close()
+
+    try:
+        return ImageEnhance.Contrast(sharp).enhance(1.12)
+    finally:
+        sharp.close()
+
+
+def apply_image_transforms(img: Image.Image, options: ConversionOptions) -> Image.Image:
+    """Apply rotation, resize, and color mode while closing replaced intermediates."""
+    cur = img
+
+    if options.rotation in (90, 180, 270):
+        rotated = cur.rotate(-options.rotation, expand=True)
+        if cur is not img:
+            cur.close()
+        cur = rotated
+
+    if options.resize_preset == "custom" and (options.custom_width or options.custom_height):
+        cw = options.custom_width or cur.width
+        ch = options.custom_height or cur.height
+        cur.thumbnail((cw, ch), Image.Resampling.LANCZOS)
+    elif options.resize_preset in RESIZE_TARGETS:
+        tw, th = RESIZE_TARGETS[options.resize_preset]
+        if (cur.width > cur.height and tw < th) or (cur.height > cur.width and tw > th):
+            tw, th = th, tw
+        cur.thumbnail((tw, th), Image.Resampling.LANCZOS)
+
+    if options.color_mode == "grayscale":
+        rgb = flatten_to_rgb(cur)
+        gray = rgb.convert("L")
+        if rgb is not cur:
+            rgb.close()
+        if cur is not img:
+            cur.close()
+        cur = gray
+    elif options.color_mode == "bw_scan":
+        bw = enhance_bw_scan(cur)
+        if cur is not img:
+            cur.close()
+        cur = bw
+
+    return cur
+
+
+def _resolve_page_rect_pt(
+    img_w: int,
+    img_h: int,
+    page_size: str,
+    dpi: int,
+) -> Tuple[float, float]:
+    if page_size == "original":
+        scale = 72.0 / max(72, dpi)
+        return img_w * scale, img_h * scale
+
+    w_mm, h_mm = PAGE_SIZES_MM.get(page_size, (210.0, 297.0))
+    if page_size in ("a4_auto", "a3_auto", "photo_10x15"):
+        if img_w > img_h and w_mm < h_mm:
+            w_mm, h_mm = h_mm, w_mm
+        elif img_h > img_w and w_mm > h_mm:
+            w_mm, h_mm = h_mm, w_mm
+
+    return w_mm * MM_TO_PT, h_mm * MM_TO_PT
+
+
+def append_image_page_to_pdf(
+    pdf_doc,
+    img: Image.Image,
+    options: ConversionOptions,
+) -> None:
+    """Encode an image efficiently and place it onto a new page in pdf_doc."""
+    import pymupdf
+
+    work_img = img if img.mode in ("RGB", "L") else flatten_to_rgb(img)
+    buf = io.BytesIO()
+    try:
+        page_w, page_h = _resolve_page_rect_pt(work_img.width, work_img.height, options.page_size, options.dpi)
+        page = pdf_doc.new_page(width=page_w, height=page_h)
+
+        margin_pt = 0.0 if options.page_size == "original" else options.page_margin_mm * MM_TO_PT
+        avail_w = max(10.0, page_w - 2 * margin_pt)
+        avail_h = max(10.0, page_h - 2 * margin_pt)
+
+        img_ratio = work_img.width / max(1, work_img.height)
+        box_ratio = avail_w / avail_h
+
+        if options.fit_mode == "cover":
+            if img_ratio > box_ratio:
+                draw_h = avail_h
+                draw_w = avail_h * img_ratio
+            else:
+                draw_w = avail_w
+                draw_h = avail_w / img_ratio
+        else:
+            if img_ratio > box_ratio:
+                draw_w = avail_w
+                draw_h = avail_w / img_ratio
+            else:
+                draw_h = avail_h
+                draw_w = avail_h * img_ratio
+
+        x0 = (page_w - draw_w) / 2.0
+        y0 = (page_h - draw_h) / 2.0
+        target_rect = pymupdf.Rect(x0, y0, x0 + draw_w, y0 + draw_h)
+
+        if options.quality >= 100 and options.color_mode != "original":
+            work_img.save(buf, format="PNG", optimize=True)
+        else:
+            q = options.quality
+            if options.pdf_compress == "medium":
+                q = min(q, 76)
+            elif options.pdf_compress == "strong":
+                q = min(q, 60)
+            work_img.save(buf, format="JPEG", quality=q, optimize=True, progressive=False)
+        page.insert_image(target_rect, stream=buf.getvalue())
+    finally:
+        buf.close()
+        if work_img is not img:
+            work_img.close()
+
+
+def convert_image_file(
+    src_path: Path,
+    out_dir: Path,
+    stem: str,
+    target_format: str,
+    options: ConversionOptions,
+) -> Tuple[List[Path], str]:
+    """Convert an image file to target_format while freeing image buffers immediately."""
+    fmt = target_format.lower().lstrip(".")
+    if fmt == "jpeg":
+        fmt = "jpg"
+
+    raw_img = load_image(src_path, dpi=options.dpi)
+    img = apply_image_transforms(raw_img, options)
+    if img is not raw_img:
+        raw_img.close()
+
+    dpi_tuple = (options.dpi, options.dpi)
+    out_img: Optional[Image.Image] = None
+
+    try:
+        if fmt == "pdf":
+            import pymupdf
+
+            out_path = out_dir / f"{stem}.pdf"
+            pdf_doc = pymupdf.open()
+            try:
+                append_image_page_to_pdf(pdf_doc, img, options)
+                pdf_doc.save(str(out_path), garbage=4, deflate=True)
+            finally:
+                pdf_doc.close()
+            return [out_path], "Pillow + PyMuPDF"
+
+        if fmt == "jpg":
+            out_path = out_dir / f"{stem}.jpg"
+            out_img = img if img.mode == "L" else flatten_to_rgb(img)
+            save_kwargs = {
+                "format": "JPEG",
+                "quality": options.quality,
+                "optimize": True,
+                "progressive": False,
+                "dpi": dpi_tuple,
+            }
+            if options.quality >= 90:
+                save_kwargs["subsampling"] = 0
+            out_img.save(out_path, **save_kwargs)
+            return [out_path], "Pillow (JPEG)"
+
+        if fmt == "png":
+            out_path = out_dir / f"{stem}.png"
+            out_img = img.convert("RGB") if img.mode == "CMYK" else img
+            out_img.save(out_path, format="PNG", optimize=True, compress_level=6, dpi=dpi_tuple)
+            return [out_path], "Pillow (PNG)"
+
+        if fmt == "webp":
+            out_path = out_dir / f"{stem}.webp"
+            out_img = img if img.mode in ("RGB", "RGBA", "L") else flatten_to_rgb(img)
+            out_img.save(
+                out_path,
+                format="WEBP",
+                quality=options.quality,
+                method=4,
+                lossless=(options.quality == 100),
+            )
+            return [out_path], "Pillow (WebP)"
+
+        if fmt == "tiff":
+            out_path = out_dir / f"{stem}.tiff"
+            out_img = img if img.mode in ("RGB", "RGBA", "L", "CMYK") else flatten_to_rgb(img)
+            out_img.save(out_path, format="TIFF", compression="tiff_deflate", dpi=dpi_tuple)
+            return [out_path], "Pillow (TIFF)"
+
+        if fmt == "bmp":
+            out_path = out_dir / f"{stem}.bmp"
+            out_img = img if img.mode == "L" else flatten_to_rgb(img)
+            out_img.save(out_path, format="BMP", dpi=dpi_tuple)
+            return [out_path], "Pillow (BMP)"
+
+        if fmt == "ico":
+            out_path = out_dir / f"{stem}.ico"
+            out_img = img.convert("RGBA")
+            # Downscale to max 256px BEFORE squaring to avoid allocating a huge temporary RGBA canvas
+            out_img.thumbnail((256, 256), Image.Resampling.LANCZOS)
+            side = max(16, max(out_img.width, out_img.height))
+            square = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+            try:
+                square.paste(out_img, ((side - out_img.width) // 2, (side - out_img.height) // 2))
+                sizes = [(s, s) for s in (16, 24, 32, 48, 64, 128, 256) if s <= side] or [(side, side)]
+                square.save(out_path, format="ICO", sizes=sizes)
+            finally:
+                square.close()
+            return [out_path], "Pillow (ICO)"
+
+        if fmt == "avif":
+            if is_avif_save_available():
+                out_path = out_dir / f"{stem}.avif"
+                out_img = img if img.mode in ("RGB", "RGBA") else flatten_to_rgb(img)
+                out_img.save(out_path, format="AVIF", quality=options.quality)
+                return [out_path], "Pillow (AVIF)"
+            raise ValueError("Кодирование в AVIF недоступно — используйте WebP или JPG.")
+
+        if fmt in ("heic", "heif"):
+            if ensure_heif_registered():
+                out_path = out_dir / f"{stem}.heic"
+                out_img = flatten_to_rgb(img)
+                out_img.save(out_path, format="HEIF", quality=options.quality)
+                return [out_path], "pillow-heif"
+            raise ValueError("Кодирование в HEIC недоступно — установите pillow-heif.")
+
+        raise ValueError(f"Неподдерживаемый целевой формат изображения: {target_format}")
+    finally:
+        if out_img is not None and out_img is not img:
+            out_img.close()
+        img.close()

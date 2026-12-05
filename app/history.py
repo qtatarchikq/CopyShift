@@ -1,0 +1,182 @@
+"""Persistent Shift History («Последние заказы») stored in %APPDATA%\\CopyShift\\history.json."""
+from __future__ import annotations
+
+import json
+import os
+import threading
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, List, Literal, Optional
+
+from app.config import _SETTINGS_DIR
+from app.models import HistoryEntry, JobStatus, OutputArtifact
+
+MAX_HISTORY_ENTRIES = 25
+_HISTORY_FILE = _SETTINGS_DIR / "history.json"
+_HISTORY_LOCK = threading.Lock()
+
+
+def _read_raw_unlocked() -> List[Dict[str, Any]]:
+    try:
+        if _HISTORY_FILE.is_file():
+            raw = json.loads(_HISTORY_FILE.read_text(encoding="utf-8"))
+            if isinstance(raw, list):
+                return [item for item in raw if isinstance(item, dict)]
+    except Exception:
+        pass
+    return []
+
+
+def _write_raw_unlocked(items: List[Dict[str, Any]]) -> None:
+    _HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = _HISTORY_FILE.with_suffix(".json.tmp")
+    tmp_path.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp_path, _HISTORY_FILE)
+
+
+def _check_entry_files(entry: HistoryEntry) -> HistoryEntry:
+    out_dir = Path(entry.output_dir) if entry.output_dir else None
+    folder_exists = False
+    primary_exists = False
+
+    if out_dir and out_dir.is_dir():
+        folder_exists = True
+        if entry.primary_artifact and entry.primary_artifact.rel_path:
+            try:
+                root = out_dir.resolve()
+                cand = (root / entry.primary_artifact.rel_path).resolve()
+                cand.relative_to(root)
+                primary_exists = cand.is_file()
+            except (ValueError, OSError):
+                primary_exists = False
+        elif entry.zip_url:
+            zip_name = f"CopyShift_{entry.job_id[:8]}.zip"
+            primary_exists = (out_dir / zip_name).is_file()
+
+    return entry.model_copy(
+        update={
+            "folder_exists": folder_exists,
+            "primary_exists": primary_exists,
+        }
+    )
+
+
+def record_job_history(
+    job: JobStatus,
+    source: Literal["manual", "watch"] = "manual",
+    preset_label: str = "",
+) -> Optional[HistoryEntry]:
+    """Persist a completed conversion job to the shift history journal."""
+    if job.completed_files <= 0:
+        return None
+
+    all_outputs: List[OutputArtifact] = [
+        out for res in job.results for out in (res.outputs or [])
+    ]
+
+    primary: Optional[OutputArtifact] = None
+    output_count = 0
+    total_output_bytes = 0
+
+    if job.merged_output:
+        primary = job.merged_output
+        title = primary.name
+        output_count = 1
+        total_output_bytes = primary.size_bytes
+    else:
+        output_count = len(all_outputs)
+        total_output_bytes = sum(o.size_bytes for o in all_outputs)
+        primary = all_outputs[0] if all_outputs else None
+        if output_count == 1 and primary:
+            title = primary.name
+        elif output_count > 1:
+            ext_label = primary.ext.upper() if primary else "ZIP"
+            title = f"{job.completed_files} файл(ов) → {ext_label}"
+        else:
+            return None
+
+    entry = HistoryEntry(
+        job_id=job.job_id,
+        timestamp=datetime.now().isoformat(timespec="seconds"),
+        source=source,
+        title=title,
+        preset_label=preset_label.strip(),
+        total_files=job.total_files,
+        completed_files=job.completed_files,
+        failed_files=job.failed_files,
+        output_count=output_count,
+        total_output_bytes=total_output_bytes,
+        duration_ms=job.total_duration_ms,
+        output_dir=job.output_dir,
+        primary_artifact=primary,
+        zip_url=job.zip_url,
+        folder_exists=True,
+        primary_exists=True,
+    )
+
+    with _HISTORY_LOCK:
+        items = _read_raw_unlocked()
+        items = [it for it in items if it.get("job_id") != job.job_id]
+        items.insert(0, entry.model_dump())
+        items = items[:MAX_HISTORY_ENTRIES]
+        try:
+            _write_raw_unlocked(items)
+        except OSError:
+            pass
+
+    return _check_entry_files(entry)
+
+
+def list_history(limit: int = MAX_HISTORY_ENTRIES) -> List[HistoryEntry]:
+    """Return recent shift orders enriched with live disk existence flags."""
+    with _HISTORY_LOCK:
+        raw_items = _read_raw_unlocked()[:limit]
+
+    entries: List[HistoryEntry] = []
+    for raw in raw_items:
+        try:
+            parsed = HistoryEntry.model_validate(raw)
+            entries.append(_check_entry_files(parsed))
+        except Exception:
+            continue
+    return entries
+
+
+def get_history_output_dir(job_id: str) -> Optional[Path]:
+    """Resolve an order's recorded output_dir from history.json (works across restarts)."""
+    with _HISTORY_LOCK:
+        raw_items = _read_raw_unlocked()
+    for item in raw_items:
+        if item.get("job_id") == job_id:
+            raw_dir = item.get("output_dir")
+            if raw_dir:
+                p = Path(str(raw_dir)).resolve()
+                if p.is_dir():
+                    return p
+    return None
+
+
+def delete_history_entry(job_id: str) -> bool:
+    """Remove a single record from the history journal (never deletes files on disk)."""
+    with _HISTORY_LOCK:
+        items = _read_raw_unlocked()
+        kept = [it for it in items if it.get("job_id") != job_id]
+        if len(kept) == len(items):
+            return False
+        try:
+            _write_raw_unlocked(kept)
+        except OSError:
+            pass
+        return True
+
+
+def clear_history() -> int:
+    """Clear all records from the history journal (never deletes files on disk)."""
+    with _HISTORY_LOCK:
+        items = _read_raw_unlocked()
+        count = len(items)
+        try:
+            _write_raw_unlocked([])
+        except OSError:
+            pass
+        return count

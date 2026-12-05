@@ -1,0 +1,694 @@
+from __future__ import annotations
+
+import gc
+import io
+from pathlib import Path
+from typing import List, Optional, Tuple
+
+from PIL import Image
+
+from app.converters.images import (
+    MM_TO_PT,
+    enhance_bw_scan,
+    flatten_to_rgb,
+)
+from app.models import ConversionOptions
+
+_MUPDF_CONFIGURED = False
+
+
+def _get_pymupdf():
+    """Lazy-import PyMuPDF and cap its internal C-heap store to avoid RAM hoarding."""
+    global _MUPDF_CONFIGURED
+    import pymupdf
+
+    if not _MUPDF_CONFIGURED:
+        _MUPDF_CONFIGURED = True
+        try:
+            # Cap MuPDF internal decoded image cache at 64 MB instead of 256 MB default
+            pymupdf.TOOLS.store_maxsize = 64 * 1024 * 1024
+        except Exception:
+            pass
+    return pymupdf
+
+
+def release_pdf_memory() -> None:
+    """Flush MuPDF internal C-heap store and Python cyclic garbage back to the OS."""
+    if _MUPDF_CONFIGURED:
+        try:
+            import pymupdf
+            pymupdf.TOOLS.store_shrink(100)
+        except Exception:
+            pass
+    gc.collect()
+
+
+def _open_pdf_checked(src_path: Path):
+    """Open a PDF via PyMuPDF and raise a clear Russian error if encrypted or empty."""
+    pymupdf = _get_pymupdf()
+    doc = pymupdf.open(str(src_path))
+    if doc.needs_pass:
+        doc.close()
+        raise ValueError("PDF защищён паролем — сначала снимите пароль с документа.")
+    if len(doc) == 0:
+        doc.close()
+        raise ValueError("PDF-файл не содержит страниц.")
+    return doc
+
+
+def probe_pdf(src_path: Path) -> Tuple[Optional[int], Optional[int], Optional[int]]:
+    """Return (page_count, first_page_w_pt, first_page_h_pt)."""
+    try:
+        pymupdf = _get_pymupdf()
+        doc = pymupdf.open(str(src_path))
+        try:
+            if doc.needs_pass:
+                return 0, None, None
+            pages = len(doc)
+            if pages > 0:
+                rect = doc[0].rect
+                return pages, int(round(rect.width)), int(round(rect.height))
+            return 0, None, None
+        finally:
+            doc.close()
+    except Exception:
+        return None, None, None
+
+
+def create_pdf_thumbnail(src_path: Path, thumb_path: Path, max_size: int = 240) -> bool:
+    try:
+        pymupdf = _get_pymupdf()
+        doc = pymupdf.open(str(src_path))
+        try:
+            if doc.needs_pass or len(doc) == 0:
+                return False
+            page = doc[0]
+            rect = page.rect
+            scale = min(max_size / max(1.0, rect.width), max_size / max(1.0, rect.height))
+            scale = max(0.2, min(scale, 2.0))
+            pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
+            img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+            del pix
+            try:
+                img.save(thumb_path, format="JPEG", quality=82, optimize=True)
+            finally:
+                img.close()
+            return True
+        finally:
+            doc.close()
+    except Exception:
+        return False
+
+
+def parse_page_range(spec: str, total_pages: int) -> List[int]:
+    spec = (spec or "").strip()
+    if not spec:
+        return list(range(total_pages))
+
+    indices: List[int] = []
+    seen = set()
+    for part in spec.replace(";", ",").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            if "-" in part:
+                start_s, end_s = part.split("-", 1)
+                start = int(start_s.strip()) if start_s.strip() else 1
+                end = int(end_s.strip()) if end_s.strip() else total_pages
+                if start < 1 or end < 1:
+                    raise ValueError("negative")
+                if start > end:
+                    start, end = end, start
+                for p in range(max(1, start), min(total_pages, end) + 1):
+                    idx = p - 1
+                    if idx not in seen:
+                        seen.add(idx)
+                        indices.append(idx)
+            else:
+                p = int(part)
+                if p < 1:
+                    raise ValueError("negative")
+                if 1 <= p <= total_pages:
+                    idx = p - 1
+                    if idx not in seen:
+                        seen.add(idx)
+                        indices.append(idx)
+        except ValueError as exc:
+            raise ValueError(
+                f"Неверный формат диапазона страниц: '{part}'. Пример: 1-3, 5, 8-"
+            ) from exc
+
+    if not indices:
+        raise ValueError(f"Диапазон страниц '{spec}' не соответствует документу ({total_pages} стр.).")
+    return indices
+
+
+def _render_page_to_pil(page, dpi: int, color_mode: str, rotation: int) -> Image.Image:
+    pymupdf = _get_pymupdf()
+    scale = dpi / 72.0
+    mat = pymupdf.Matrix(scale, scale)
+    if color_mode == "grayscale":
+        pix = page.get_pixmap(matrix=mat, colorspace=pymupdf.csGRAY, alpha=False)
+        img = Image.frombytes("L", [pix.width, pix.height], pix.samples)
+    else:
+        pix = page.get_pixmap(matrix=mat, alpha=False)
+        img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+    del pix
+
+    if rotation in (90, 180, 270):
+        rot = img.rotate(-rotation, expand=True)
+        img.close()
+        img = rot
+    if color_mode == "bw_scan":
+        bw = enhance_bw_scan(img)
+        img.close()
+        img = bw
+    return img
+
+
+def pdf_to_images(
+    src_path: Path,
+    out_dir: Path,
+    stem: str,
+    target_format: str,
+    options: ConversionOptions,
+) -> Tuple[List[Path], str]:
+    fmt = target_format.lower().lstrip(".")
+    if fmt == "jpeg":
+        fmt = "jpg"
+
+    doc = _open_pdf_checked(src_path)
+    outputs: List[Path] = []
+    dpi_tuple = (options.dpi, options.dpi)
+
+    try:
+        indices = parse_page_range(options.page_range, len(doc))
+        total = len(indices)
+
+        if fmt == "tiff" and options.multipage_tiff and total > 1:
+            frames: List[Image.Image] = []
+            try:
+                for idx in indices:
+                    frames.append(_render_page_to_pil(doc[idx], options.dpi, options.color_mode, options.rotation))
+                out_path = out_dir / f"{stem}.tiff"
+                frames[0].save(
+                    out_path,
+                    format="TIFF",
+                    save_all=True,
+                    append_images=frames[1:],
+                    compression="tiff_deflate",
+                    dpi=dpi_tuple,
+                )
+                return [out_path], "PyMuPDF (Multi-TIFF)"
+            finally:
+                for f in frames:
+                    f.close()
+
+        pad = max(2, len(str(len(doc))))
+        for idx in indices:
+            img = _render_page_to_pil(doc[idx], options.dpi, options.color_mode, options.rotation)
+            suffix = f"_p{idx + 1:0{pad}d}" if total > 1 else ""
+            out_path = out_dir / f"{stem}{suffix}.{fmt}"
+            save_img: Optional[Image.Image] = None
+
+            try:
+                if fmt == "jpg":
+                    save_img = img if img.mode == "L" else flatten_to_rgb(img)
+                    save_img.save(
+                        out_path,
+                        format="JPEG",
+                        quality=options.quality,
+                        optimize=True,
+                        progressive=False,
+                        dpi=dpi_tuple,
+                    )
+                elif fmt == "png":
+                    img.save(out_path, format="PNG", optimize=True, compress_level=6, dpi=dpi_tuple)
+                elif fmt == "webp":
+                    img.save(out_path, format="WEBP", quality=options.quality, method=4)
+                elif fmt == "tiff":
+                    img.save(out_path, format="TIFF", compression="tiff_deflate", dpi=dpi_tuple)
+                else:
+                    raise ValueError(f"Неподдерживаемый формат вывода для PDF: {fmt}")
+            finally:
+                if save_img is not None and save_img is not img:
+                    save_img.close()
+                img.close()
+
+            outputs.append(out_path)
+    finally:
+        doc.close()
+
+    return outputs, f"PyMuPDF ({options.dpi} DPI)"
+
+
+def _compress_pdf_document(src_doc, out_path: Path, level: str) -> None:
+    if level == "light":
+        try:
+            src_doc.subset_fonts()
+        except Exception:
+            pass
+        src_doc.save(str(out_path), garbage=4, deflate=True, clean=True)
+        return
+
+    max_dpi = 150 if level == "medium" else 110
+    jpeg_q = 74 if level == "medium" else 56
+
+    processed_xrefs = set()
+    for page in src_doc:
+        for img_info in page.get_images(full=True):
+            xref = img_info[0]
+            if xref in processed_xrefs:
+                continue
+            processed_xrefs.add(xref)
+            try:
+                base = src_doc.extract_image(xref)
+                if not base or not base.get("image"):
+                    continue
+                if base.get("smask", 0) != 0:
+                    continue
+                orig_bytes = base["image"]
+                if len(orig_bytes) < 24_000:
+                    continue
+                with Image.open(io.BytesIO(orig_bytes)) as pil_img:
+                    pil_img.load()
+                    w, h = pil_img.size
+                    max_side = int(max_dpi * 11.7)
+                    if max(w, h) > max_side:
+                        pil_img.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+                    enc_img = pil_img if pil_img.mode in ("RGB", "L") else flatten_to_rgb(pil_img)
+                    buf = io.BytesIO()
+                    try:
+                        enc_img.save(buf, format="JPEG", quality=jpeg_q, optimize=True)
+                        new_bytes = buf.getvalue()
+                    finally:
+                        buf.close()
+                        if enc_img is not pil_img:
+                            enc_img.close()
+                    if len(new_bytes) < len(orig_bytes) * 0.92:
+                        page.replace_image(xref, stream=new_bytes)
+            except Exception:
+                continue
+
+    try:
+        src_doc.subset_fonts()
+    except Exception:
+        pass
+    src_doc.save(str(out_path), garbage=4, deflate=True, clean=True)
+
+
+def pdf_to_pdf(
+    src_path: Path,
+    out_dir: Path,
+    stem: str,
+    options: ConversionOptions,
+) -> Tuple[List[Path], str]:
+    pymupdf = _get_pymupdf()
+    src_doc = _open_pdf_checked(src_path)
+    outputs: List[Path] = []
+
+    try:
+        indices = parse_page_range(options.page_range, len(src_doc))
+
+        if options.color_mode in ("grayscale", "bw_scan"):
+            render_dpi = min(options.dpi, 200 if options.pdf_compress == "medium" else 300)
+            if options.pdf_compress == "strong":
+                render_dpi = 140
+
+            def _build_bw_doc(page_list: List[int], target_file: Path) -> None:
+                out_doc = pymupdf.open()
+                try:
+                    for idx in page_list:
+                        page = src_doc[idx]
+                        rect = page.rect
+                        img = _render_page_to_pil(page, render_dpi, options.color_mode, options.rotation)
+                        buf = io.BytesIO()
+                        try:
+                            pw, ph = (rect.height, rect.width) if options.rotation in (90, 270) else (rect.width, rect.height)
+                            new_page = out_doc.new_page(width=pw, height=ph)
+                            q = options.quality
+                            if options.pdf_compress == "medium":
+                                q = min(q, 75)
+                            elif options.pdf_compress == "strong":
+                                q = min(q, 58)
+                            img.save(buf, format="JPEG", quality=q, optimize=True, progressive=False)
+                            new_page.insert_image(pymupdf.Rect(0, 0, pw, ph), stream=buf.getvalue())
+                        finally:
+                            buf.close()
+                            img.close()
+                    out_doc.save(str(target_file), garbage=4, deflate=True)
+                finally:
+                    out_doc.close()
+
+            if options.split_pdf_pages and len(indices) > 1:
+                pad = max(2, len(str(len(src_doc))))
+                for idx in indices:
+                    out_path = out_dir / f"{stem}_p{idx + 1:0{pad}d}.pdf"
+                    _build_bw_doc([idx], out_path)
+                    outputs.append(out_path)
+            else:
+                out_path = out_dir / f"{stem}.pdf"
+                _build_bw_doc(indices, out_path)
+                outputs.append(out_path)
+
+            return outputs, f"PyMuPDF (Ч/Б {render_dpi} DPI)"
+
+        if options.split_pdf_pages and len(indices) > 1:
+            pad = max(2, len(str(len(src_doc))))
+            for idx in indices:
+                out_doc = pymupdf.open()
+                try:
+                    out_doc.insert_pdf(src_doc, from_page=idx, to_page=idx)
+                    if options.rotation in (90, 180, 270):
+                        out_doc[0].set_rotation((out_doc[0].rotation + options.rotation) % 360)
+                    out_path = out_dir / f"{stem}_p{idx + 1:0{pad}d}.pdf"
+                    if options.pdf_compress != "none":
+                        _compress_pdf_document(out_doc, out_path, options.pdf_compress)
+                    else:
+                        out_doc.save(str(out_path), garbage=4, deflate=True)
+                    outputs.append(out_path)
+                finally:
+                    out_doc.close()
+            return outputs, "PyMuPDF (Split)"
+
+        out_doc = pymupdf.open()
+        try:
+            for idx in indices:
+                out_doc.insert_pdf(src_doc, from_page=idx, to_page=idx)
+                if options.rotation in (90, 180, 270):
+                    p = out_doc[-1]
+                    p.set_rotation((p.rotation + options.rotation) % 360)
+
+            out_path = out_dir / f"{stem}.pdf"
+            if options.pdf_compress != "none":
+                _compress_pdf_document(out_doc, out_path, options.pdf_compress)
+                engine = f"PyMuPDF (Сжатие: {options.pdf_compress})"
+            else:
+                out_doc.save(str(out_path), garbage=4, deflate=True)
+                engine = "PyMuPDF"
+            outputs.append(out_path)
+        finally:
+            out_doc.close()
+
+        return outputs, engine
+    finally:
+        src_doc.close()
+
+
+def pdf_to_txt(
+    src_path: Path,
+    out_dir: Path,
+    stem: str,
+    options: ConversionOptions,
+) -> Tuple[List[Path], str]:
+    doc = _open_pdf_checked(src_path)
+    try:
+        indices = parse_page_range(options.page_range, len(doc))
+        parts: List[str] = []
+        for idx in indices:
+            text = doc[idx].get_text("text").strip()
+            parts.append(f"--- Страница {idx + 1} ---\n{text}" if len(indices) > 1 else text)
+        out_path = out_dir / f"{stem}.txt"
+        out_path.write_text("\n\n".join(parts), encoding="utf-8")
+        return [out_path], "PyMuPDF (Text)"
+    finally:
+        doc.close()
+
+
+def pdf_to_docx(
+    src_path: Path,
+    out_dir: Path,
+    stem: str,
+    options: ConversionOptions,
+) -> Tuple[List[Path], str]:
+    import docx
+    from docx.shared import Inches, Pt
+
+    pdf_doc = _open_pdf_checked(src_path)
+    word_doc = docx.Document()
+
+    normal_style = word_doc.styles["Normal"]
+    normal_style.font.name = "Calibri"
+    normal_style.font.size = Pt(11)
+
+    try:
+        indices = parse_page_range(options.page_range, len(pdf_doc))
+        for page_pos, idx in enumerate(indices):
+            if page_pos > 0:
+                word_doc.add_page_break()
+            page = pdf_doc[idx]
+            page_dict = page.get_text("dict")
+            blocks = sorted(page_dict.get("blocks", []), key=lambda b: (round(b["bbox"][1], 1), b["bbox"][0]))
+
+            has_content = False
+            for block in blocks:
+                btype = block.get("type")
+                if btype == 0:
+                    para = word_doc.add_paragraph()
+                    para.paragraph_format.space_after = Pt(4)
+                    for line_idx, line in enumerate(block.get("lines", [])):
+                        if line_idx > 0:
+                            para.add_run("\n")
+                        for span in line.get("spans", []):
+                            txt = span.get("text", "")
+                            if not txt:
+                                continue
+                            has_content = True
+                            run = para.add_run(txt)
+                            size = span.get("size", 11)
+                            run.font.size = Pt(max(7, min(36, round(size, 1))))
+                            flags = span.get("flags", 0)
+                            if flags & 16:
+                                run.bold = True
+                            if flags & 2:
+                                run.italic = True
+                elif btype == 1:
+                    img_bytes = block.get("image")
+                    if img_bytes:
+                        try:
+                            with Image.open(io.BytesIO(img_bytes)) as im:
+                                im.load()
+                                rgb = flatten_to_rgb(im)
+                                out_buf = io.BytesIO()
+                                try:
+                                    rgb.save(out_buf, format="PNG")
+                                    out_buf.seek(0)
+                                    width_in = min(6.2, max(0.8, (block["bbox"][2] - block["bbox"][0]) / 72.0))
+                                    word_doc.add_picture(out_buf, width=Inches(width_in))
+                                    has_content = True
+                                finally:
+                                    out_buf.close()
+                                    if rgb is not im:
+                                        rgb.close()
+                        except Exception:
+                            pass
+
+            if not has_content:
+                pil_img = _render_page_to_pil(page, min(options.dpi, 200), options.color_mode, options.rotation)
+                rgb = flatten_to_rgb(pil_img)
+                buf = io.BytesIO()
+                try:
+                    rgb.save(buf, format="JPEG", quality=88)
+                    buf.seek(0)
+                    word_doc.add_picture(buf, width=Inches(6.2))
+                finally:
+                    buf.close()
+                    if rgb is not pil_img:
+                        rgb.close()
+                    pil_img.close()
+
+        out_path = out_dir / f"{stem}.docx"
+        word_doc.save(str(out_path))
+        return [out_path], "PyMuPDF + python-docx"
+    finally:
+        pdf_doc.close()
+
+
+SHEET_LAYOUT_GRIDS = {
+    "passport_a4": (1, 2),
+    "grid_2x2_a4": (2, 2),
+    "grid_2x3_a4": (2, 3),
+}
+
+
+def impose_pdfs_onto_a4_sheets(
+    pdf_paths: List[Path],
+    out_path: Path,
+    options: ConversionOptions,
+) -> Path:
+    pymupdf = _get_pymupdf()
+    cols, rows = SHEET_LAYOUT_GRIDS.get(options.sheet_layout, (2, 2))
+    slots_per_sheet = cols * rows
+
+    if options.sheet_layout == "grid_2x2_a4" and options.page_size == "a4_landscape":
+        sheet_w_mm, sheet_h_mm = 297.0, 210.0
+    else:
+        sheet_w_mm, sheet_h_mm = 210.0, 297.0
+
+    sheet_w = sheet_w_mm * MM_TO_PT
+    sheet_h = sheet_h_mm * MM_TO_PT
+    margin_pt = max(0.0, options.page_margin_mm * MM_TO_PT)
+    gap_pt = max(0.0, options.sheet_gap_mm * MM_TO_PT)
+
+    avail_w = max(20.0, sheet_w - 2 * margin_pt - (cols - 1) * gap_pt)
+    avail_h = max(20.0, sheet_h - 2 * margin_pt - (rows - 1) * gap_pt)
+    cell_w = avail_w / cols
+    cell_h = avail_h / rows
+
+    opened_docs = []
+    merged = pymupdf.open()
+    try:
+        page_refs = []
+        for p in pdf_paths:
+            sub = _open_pdf_checked(p)
+            opened_docs.append(sub)
+            for page_idx in range(len(sub)):
+                page_refs.append((sub, page_idx))
+
+        if not page_refs:
+            raise ValueError("Нет страниц для раскладки на лист A4.")
+
+        if len(page_refs) == 1 and options.repeat_single_on_sheet and slots_per_sheet > 1:
+            page_refs = page_refs * slots_per_sheet
+
+        for sheet_start in range(0, len(page_refs), slots_per_sheet):
+            chunk = page_refs[sheet_start : sheet_start + slots_per_sheet]
+            sheet = merged.new_page(width=sheet_w, height=sheet_h)
+
+            for slot_idx, (src_doc, src_pno) in enumerate(chunk):
+                r = slot_idx // cols
+                c = slot_idx % cols
+
+                cx0 = margin_pt + c * (cell_w + gap_pt)
+                cy0 = margin_pt + r * (cell_h + gap_pt)
+                cell_rect = pymupdf.Rect(cx0, cy0, cx0 + cell_w, cy0 + cell_h)
+
+                src_rect = src_doc[src_pno].rect
+                sw, sh = max(1.0, src_rect.width), max(1.0, src_rect.height)
+
+                rotate = 0
+                if options.auto_rotate_layout:
+                    cell_landscape = cell_w > cell_h * 1.04
+                    cell_portrait = cell_h > cell_w * 1.04
+                    src_landscape = sw > sh * 1.04
+                    src_portrait = sh > sw * 1.04
+                    if (cell_landscape and src_portrait) or (cell_portrait and src_landscape):
+                        rotate = 90
+
+                eff_w, eff_h = (sh, sw) if rotate in (90, 270) else (sw, sh)
+                src_ratio = eff_w / eff_h
+                cell_ratio = cell_w / cell_h
+
+                if options.fit_mode == "cover":
+                    if src_ratio > cell_ratio:
+                        keep_frac = cell_ratio / src_ratio
+                        if rotate in (90, 270):
+                            crop_h = sh * keep_frac
+                            y_off = (sh - crop_h) / 2.0
+                            clip_rect = pymupdf.Rect(src_rect.x0, src_rect.y0 + y_off, src_rect.x1, src_rect.y0 + y_off + crop_h)
+                        else:
+                            crop_w = sw * keep_frac
+                            x_off = (sw - crop_w) / 2.0
+                            clip_rect = pymupdf.Rect(src_rect.x0 + x_off, src_rect.y0, src_rect.x0 + x_off + crop_w, src_rect.y1)
+                    else:
+                        keep_frac = src_ratio / cell_ratio
+                        if rotate in (90, 270):
+                            crop_w = sw * keep_frac
+                            x_off = (sw - crop_w) / 2.0
+                            clip_rect = pymupdf.Rect(src_rect.x0 + x_off, src_rect.y0, src_rect.x0 + x_off + crop_w, src_rect.y1)
+                        else:
+                            crop_h = sh * keep_frac
+                            y_off = (sh - crop_h) / 2.0
+                            clip_rect = pymupdf.Rect(src_rect.x0, src_rect.y0 + y_off, src_rect.x1, src_rect.y0 + y_off + crop_h)
+
+                    sheet.show_pdf_page(cell_rect, src_doc, src_pno, rotate=rotate, clip=clip_rect, keep_proportion=True)
+                else:
+                    if src_ratio > cell_ratio:
+                        draw_w = cell_w
+                        draw_h = cell_w / src_ratio
+                    else:
+                        draw_h = cell_h
+                        draw_w = cell_h * src_ratio
+                    dx0 = cx0 + (cell_w - draw_w) / 2.0
+                    dy0 = cy0 + (cell_h - draw_h) / 2.0
+                    draw_rect = pymupdf.Rect(dx0, dy0, dx0 + draw_w, dy0 + draw_h)
+                    sheet.show_pdf_page(draw_rect, src_doc, src_pno, rotate=rotate, keep_proportion=True)
+
+            if options.cut_lines:
+                shape = sheet.new_shape()
+                line_color = (0.58, 0.64, 0.72)
+                pad_ext = min(margin_pt * 0.55, 10.0)
+                gx0 = max(4.0, margin_pt - pad_ext)
+                gx1 = min(sheet_w - 4.0, sheet_w - margin_pt + pad_ext)
+                gy0 = max(4.0, margin_pt - pad_ext)
+                gy1 = min(sheet_h - 4.0, sheet_h - margin_pt + pad_ext)
+
+                for c in range(1, cols):
+                    vx = margin_pt + c * cell_w + (c - 0.5) * gap_pt
+                    shape.draw_line(pymupdf.Point(vx, gy0), pymupdf.Point(vx, gy1))
+                for r in range(1, rows):
+                    hy = margin_pt + r * cell_h + (r - 0.5) * gap_pt
+                    shape.draw_line(pymupdf.Point(gx0, hy), pymupdf.Point(gx1, hy))
+
+                shape.finish(color=line_color, width=0.55, dashes="[4 4] 0")
+                shape.commit()
+
+        if options.pdf_compress != "none":
+            _compress_pdf_document(merged, out_path, options.pdf_compress)
+        else:
+            merged.save(str(out_path), garbage=4, deflate=True)
+    finally:
+        merged.close()
+        for sub in opened_docs:
+            try:
+                sub.close()
+            except Exception:
+                pass
+    return out_path
+
+
+def merge_pdf_files(
+    pdf_paths: List[Path],
+    out_path: Path,
+    options: ConversionOptions,
+) -> Path:
+    if options.sheet_layout != "single":
+        return impose_pdfs_onto_a4_sheets(pdf_paths, out_path, options)
+
+    pymupdf = _get_pymupdf()
+    merged = pymupdf.open()
+    try:
+        for p in pdf_paths:
+            sub = _open_pdf_checked(p)
+            try:
+                merged.insert_pdf(sub)
+            finally:
+                sub.close()
+
+        if options.pdf_compress != "none":
+            _compress_pdf_document(merged, out_path, options.pdf_compress)
+        else:
+            merged.save(str(out_path), garbage=4, deflate=True)
+    finally:
+        merged.close()
+    return out_path
+
+
+def convert_pdf_file(
+    src_path: Path,
+    out_dir: Path,
+    stem: str,
+    target_format: str,
+    options: ConversionOptions,
+) -> Tuple[List[Path], str]:
+    fmt = target_format.lower().lstrip(".")
+    if fmt in ("jpg", "jpeg", "png", "webp", "tiff"):
+        return pdf_to_images(src_path, out_dir, stem, fmt, options)
+    if fmt == "pdf":
+        return pdf_to_pdf(src_path, out_dir, stem, options)
+    if fmt == "txt":
+        return pdf_to_txt(src_path, out_dir, stem, options)
+    if fmt == "docx":
+        return pdf_to_docx(src_path, out_dir, stem, options)
+    raise ValueError(f"Неподдерживаемый целевой формат для PDF: {target_format}")

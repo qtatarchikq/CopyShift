@@ -1,0 +1,594 @@
+"""End-to-end verification tests for CopyShift conversion pipelines."""
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import shutil
+import tempfile
+import time
+from pathlib import Path
+
+import docx
+import openpyxl
+import pptx
+import psutil
+import pymupdf
+from fastapi import UploadFile
+from PIL import Image, ImageDraw
+
+import app.config as app_config
+import app.history as app_history
+from app.converters.capabilities import detect_capabilities, ensure_heif_registered
+from app.converters.documents import convert_document_file
+from app.converters.images import convert_image_file
+from app.converters.pdf_tools import convert_pdf_file, parse_page_range, release_pdf_memory
+from app.converters.router import run_batch_job, sanitize_filename
+from app.ipc import SingleInstanceGuard, generate_ipc_token
+from app.main import (
+    _resolve_job_dir,
+    clear_uploads,
+    configure_ipc,
+    create_custom_preset,
+    get_capabilities,
+    ingest_local_paths,
+    ingest_local_paths_with_stats,
+    internal_ipc_ingest,
+    list_uploaded_files,
+    remove_custom_preset,
+    upload_files,
+)
+from app.models import ConversionOptions, CustomPresetCreate, InternalIngestRequest, JobStatus
+from app.updater import (
+    _select_installer_asset,
+    is_newer_version,
+    is_trusted_github_url,
+    parse_semver,
+    parse_sha256_for_file,
+)
+from app.watcher import WatchFolderService, validate_watch_directory
+
+
+def _make_fixtures(root: Path) -> dict[str, Path]:
+    fixtures: dict[str, Path] = {}
+
+    # 1. RGBA PNG photo/logo
+    png_path = root / "логотип_прозрачный.png"
+    img = Image.new("RGBA", (800, 600), (255, 255, 255, 0))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((40, 40, 760, 560), fill=(37, 99, 235, 230))
+    draw.ellipse((240, 140, 560, 460), fill=(255, 255, 255, 255))
+    img.save(png_path, format="PNG")
+    fixtures["png"] = png_path
+
+    # 2. Phone scan JPG with dim gray paper background (tests B&W scan enhancer)
+    scan_path = root / "скан_паспорта.jpg"
+    scan = Image.new("RGB", (1000, 1400), (195, 195, 190))
+    sdraw = ImageDraw.Draw(scan)
+    for y in range(120, 1250, 70):
+        sdraw.rectangle((100, y, 880, y + 18), fill=(35, 35, 40))
+    scan.save(scan_path, format="JPEG", quality=92)
+    fixtures["jpg"] = scan_path
+
+    # 3. HEIC photo (iPhone simulation)
+    if ensure_heif_registered():
+        heic_path = root / "IMG_iPhone.heic"
+        heic_img = Image.new("RGB", (1200, 900), (240, 245, 255))
+        ImageDraw.Draw(heic_img).rectangle((100, 100, 1100, 800), fill=(16, 185, 129))
+        heic_img.save(heic_path, format="HEIF", quality=85)
+        fixtures["heic"] = heic_path
+
+    # 4. SVG vector icon
+    svg_path = root / "печать_вектор.svg"
+    svg_path.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200">'
+        '<rect width="300" height="200" rx="20" fill="#2563eb"/>'
+        '<circle cx="150" cy="100" r="60" fill="#ffffff"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    fixtures["svg"] = svg_path
+
+    # 5. Multi-page PDF with embedded image + Cyrillic text
+    pdf_path = root / "договор_2стр.pdf"
+    pdoc = pymupdf.open()
+    for i in range(2):
+        page = pdoc.new_page(width=595, height=842)
+        page.insert_text((72, 90), f"CopyShift Test Document - Page {i + 1}", fontsize=18)
+        buf = io.BytesIO()
+        scan.resize((500, 700)).save(buf, format="JPEG", quality=95)
+        page.insert_image(pymupdf.Rect(72, 130, 520, 740), stream=buf.getvalue())
+    pdoc.save(str(pdf_path))
+    pdoc.close()
+    fixtures["pdf"] = pdf_path
+
+    # 6. Word DOCX with Russian Cyrillic text & table
+    docx_path = root / "заявление.docx"
+    wdoc = docx.Document()
+    wdoc.add_heading("Заявление на печать документов", level=1)
+    wdoc.add_paragraph("Проверка кириллицы, форматирования и таблиц для копицентра CopyShift.")
+    tbl = wdoc.add_table(rows=2, cols=2)
+    tbl.cell(0, 0).text = "Услуга"
+    tbl.cell(0, 1).text = "Цена"
+    tbl.cell(1, 0).text = "Печать A4 Ч/Б"
+    tbl.cell(1, 1).text = "15 ₽"
+    wdoc.save(str(docx_path))
+    fixtures["docx"] = docx_path
+
+    # 7. Excel XLSX with Russian data
+    xlsx_path = root / "прайс_копицентр.xlsx"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Прайс"
+    ws.append(["Наименование", "Формат", "Цена (руб)"])
+    ws.append(["Цветная печать", "A4", 45])
+    ws.append(["Ламинация", "A4", 80])
+    wb.save(str(xlsx_path))
+    fixtures["xlsx"] = xlsx_path
+
+    # 8. CP1251 CSV with semicolon delimiter (1C/Russian Excel style)
+    csv_path = root / "выгрузка_1с.csv"
+    csv_path.write_bytes("Товар;Количество;Сумма\r\nБумага A4;5;2500\r\nТонер;1;1800\r\n".encode("cp1251"))
+    fixtures["csv"] = csv_path
+
+    # 9. PowerPoint PPTX
+    pptx_path = root / "презентация.pptx"
+    prs = pptx.Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[1])
+    slide.shapes.title.text = "Копицентр CopyShift"
+    slide.placeholders[1].text = "Быстрая конвертация презентаций в PDF и картинки"
+    prs.save(str(pptx_path))
+    fixtures["pptx"] = pptx_path
+
+    # 10. Markdown
+    md_path = root / "памятка.md"
+    md_path.write_text("# Памятка копицентра\n\n- Быстрый перевод **HEIC → JPG**\n- Склейка в **A4 PDF**\n", encoding="utf-8")
+    fixtures["md"] = md_path
+
+    return fixtures
+
+
+def main() -> None:
+    caps = detect_capabilities()
+    print("=== Detected Capabilities ===")
+    for k, v in caps.to_public_dict().items():
+        print(f"  {k}: {v}")
+
+    tmp = Path(tempfile.mkdtemp(prefix="copyshift_test_"))
+    out = tmp / "out"
+    out.mkdir()
+    try:
+        fx = _make_fixtures(tmp)
+        print(f"\nCreated {len(fx)} test fixtures in {tmp}")
+
+        # Test 1: PNG -> JPG (white background), WebP, ICO, A4 PDF
+        for fmt in ("jpg", "webp", "ico", "pdf"):
+            outs, eng = convert_image_file(fx["png"], out, f"png_to_{fmt}", fmt, ConversionOptions(target_format=fmt))
+            assert outs and outs[0].stat().st_size > 100
+            print(f"  [OK] PNG -> {fmt.upper():4s} ({outs[0].stat().st_size:>7d} B) via {eng}")
+
+        # Test 2: iPhone HEIC -> JPG & B&W scan PDF
+        if "heic" in fx:
+            outs, eng = convert_image_file(fx["heic"], out, "heic_to_jpg", "jpg", ConversionOptions(target_format="jpg", quality=94))
+            assert outs and outs[0].stat().st_size > 1000
+            print(f"  [OK] HEIC -> JPG ({outs[0].stat().st_size:>7d} B) via {eng}")
+
+        # Test 3: Scan JPG -> B&W Scan A4 PDF
+        bw_opts = ConversionOptions(target_format="pdf", color_mode="bw_scan", page_size="a4_auto", dpi=300)
+        outs, eng = convert_image_file(fx["jpg"], out, "scan_bw", "pdf", bw_opts)
+        assert outs and outs[0].stat().st_size > 1000
+        print(f"  [OK] Scan JPG -> B&W A4 PDF ({outs[0].stat().st_size:>7d} B) via {eng}")
+
+        # Test 4: SVG -> PNG 300 DPI & PDF
+        outs, eng = convert_image_file(fx["svg"], out, "svg_png", "png", ConversionOptions(target_format="png", dpi=300))
+        assert outs and outs[0].stat().st_size > 500
+        print(f"  [OK] SVG -> PNG ({outs[0].stat().st_size:>7d} B) via {eng}")
+
+        # Test 5: PDF -> JPG (300 DPI), PDF compress (medium), PDF -> DOCX, PDF -> TXT
+        outs, eng = convert_pdf_file(fx["pdf"], out, "pdf_imgs", "jpg", ConversionOptions(target_format="jpg", dpi=150))
+        assert len(outs) == 2
+        print(f"  [OK] PDF -> JPG x{len(outs)} ({sum(p.stat().st_size for p in outs):>7d} B) via {eng}")
+
+        orig_pdf_sz = fx["pdf"].stat().st_size
+        outs, eng = convert_pdf_file(fx["pdf"], out, "pdf_comp", "pdf", ConversionOptions(target_format="pdf", pdf_compress="medium"))
+        comp_sz = outs[0].stat().st_size
+        print(f"  [OK] PDF Compress: {orig_pdf_sz} B -> {comp_sz} B via {eng}")
+
+        outs, eng = convert_pdf_file(fx["pdf"], out, "pdf_word", "docx", ConversionOptions(target_format="docx"))
+        assert outs and outs[0].stat().st_size > 2000
+        print(f"  [OK] PDF -> DOCX ({outs[0].stat().st_size:>7d} B) via {eng}")
+
+        outs, eng = convert_pdf_file(fx["pdf"], out, "pdf_txt", "txt", ConversionOptions(target_format="txt"))
+        assert "CopyShift Test Document" in outs[0].read_text(encoding="utf-8")
+        print(f"  [OK] PDF -> TXT ({outs[0].stat().st_size:>7d} B) via {eng}")
+
+        # Test 6: Office docs -> PDF + CSV <-> XLSX + MD -> PDF/DOCX
+        for key in ("docx", "xlsx", "pptx", "csv", "md"):
+            t0 = time.perf_counter()
+            outs, eng = convert_document_file(fx[key], out, f"{key}_to_pdf", "pdf", ConversionOptions(target_format="pdf"))
+            ms = int((time.perf_counter() - t0) * 1000)
+            assert outs and outs[0].stat().st_size > 500
+            with pymupdf.open(str(outs[0])) as check_doc:
+                assert len(check_doc) >= 1
+            print(f"  [OK] {key.upper():4s} -> PDF ({outs[0].stat().st_size:>7d} B, {ms:>4d} ms) via {eng}")
+
+        outs, eng = convert_document_file(fx["csv"], out, "csv_to_xlsx", "xlsx", ConversionOptions(target_format="xlsx"))
+        assert outs and outs[0].stat().st_size > 2000
+        print(f"  [OK] CP1251 CSV -> XLSX ({outs[0].stat().st_size:>7d} B) via {eng}")
+
+        outs, eng = convert_document_file(fx["xlsx"], out, "xlsx_to_csv", "csv", ConversionOptions(target_format="csv"))
+        assert "Цветная печать" in outs[0].read_text(encoding="utf-8-sig")
+        print(f"  [OK] XLSX -> CSV UTF-8 BOM ({outs[0].stat().st_size:>7d} B) via {eng}")
+
+        # Test 7: Mixed Batch Merge (DOCX + PNG + PDF + MD -> 1 Unified A4 PDF!)
+        job = JobStatus(job_id="test_mixed_merge")
+        batch_files = [
+            ("f1", fx["docx"], fx["docx"].name),
+            ("f2", fx["png"], fx["png"].name),
+            ("f3", fx["pdf"], fx["pdf"].name),
+            ("f4", fx["md"], fx["md"].name),
+        ]
+        merge_opts = ConversionOptions(
+            target_format="pdf",
+            merge_to_single_pdf=True,
+            merged_filename="Сводный_заказ_клиента",
+            page_size="a4_auto",
+        )
+        run_batch_job(job, batch_files, merge_opts, {})
+        assert job.status == "done" and job.merged_output is not None
+        merged_file = Path(job.output_dir) / job.merged_output.name
+        with pymupdf.open(str(merged_file)) as mdoc:
+            pages = len(mdoc)
+        assert pages >= 5
+        print(f"  [OK] Mixed Merge (DOCX+PNG+PDF+MD) -> {merged_file.name} ({pages} pages, {merged_file.stat().st_size} B, {job.total_duration_ms} ms)")
+
+        # Cleanup test job output from real output dir
+        shutil.rmtree(Path(job.output_dir), ignore_errors=True)
+
+        # Test 8: Passport 2 spreads onto 1 portrait A4 sheet (with 1 sideways spread auto-rotated!)
+        job_pass = JobStatus(job_id="test_passport_a4")
+        pass_opts = ConversionOptions(
+            target_format="pdf",
+            merge_to_single_pdf=True,
+            sheet_layout="passport_a4",
+            page_size="a4_portrait",
+            page_margin_mm=8,
+            sheet_gap_mm=10,
+            color_mode="bw_scan",
+            auto_rotate_layout=True,
+            cut_lines=True,
+            merged_filename="Паспорт_A4_тест",
+        )
+        run_batch_job(
+            job_pass,
+            [("p1", fx["png"], fx["png"].name), ("p2", fx["jpg"], fx["jpg"].name)],
+            pass_opts,
+            {},
+        )
+        assert job_pass.status == "done" and job_pass.merged_output is not None
+        pass_pdf = Path(job_pass.output_dir) / job_pass.merged_output.name
+        with pymupdf.open(str(pass_pdf)) as pdoc:
+            assert len(pdoc) == 1
+            r = pdoc[0].rect
+            assert 590 <= r.width <= 600 and 838 <= r.height <= 846
+        print(f"  [OK] Passport 2-on-1 A4 -> {pass_pdf.name} (1 A4 page, {pass_pdf.stat().st_size} B)")
+        shutil.rmtree(Path(job_pass.output_dir), ignore_errors=True)
+
+        # Test 9: 4 photos on A4 (repeat 1 photo to fill 4 slots + dashed cut lines)
+        job_4up_single = JobStatus(job_id="test_4up_repeat")
+        four_opts = ConversionOptions(
+            target_format="pdf",
+            merge_to_single_pdf=True,
+            sheet_layout="grid_2x2_a4",
+            page_size="a4_portrait",
+            page_margin_mm=6,
+            sheet_gap_mm=6,
+            cut_lines=True,
+            auto_rotate_layout=True,
+            repeat_single_on_sheet=True,
+            merged_filename="Фото_4_на_A4_повтор",
+        )
+        run_batch_job(job_4up_single, [("f1", fx["png"], fx["png"].name)], four_opts, {})
+        assert job_4up_single.status == "done" and job_4up_single.merged_output is not None
+        four_pdf = Path(job_4up_single.output_dir) / job_4up_single.merged_output.name
+        with pymupdf.open(str(four_pdf)) as fdoc:
+            assert len(fdoc) == 1
+        print(f"  [OK] 4-up A4 (1 photo repeated x4 + cut lines) -> {four_pdf.name} (1 A4 page, {four_pdf.stat().st_size} B)")
+        shutil.rmtree(Path(job_4up_single.output_dir), ignore_errors=True)
+
+        # Test 10: 4 photos on A4 with 5 images -> 2 A4 pages
+        job_4up_multi = JobStatus(job_id="test_4up_multi")
+        run_batch_job(
+            job_4up_multi,
+            [(f"m{i}", fx["png"], f"photo_{i}.png") for i in range(5)],
+            four_opts,
+            {},
+        )
+        assert job_4up_multi.status == "done" and job_4up_multi.merged_output is not None
+        multi_pdf = Path(job_4up_multi.output_dir) / job_4up_multi.merged_output.name
+        with pymupdf.open(str(multi_pdf)) as mdoc:
+            assert len(mdoc) == 2
+        print(f"  [OK] 4-up A4 (5 photos -> 2 A4 pages) -> {multi_pdf.name} ({multi_pdf.stat().st_size} B)")
+        shutil.rmtree(Path(job_4up_multi.output_dir), ignore_errors=True)
+
+        # Test 11: Memory leak stress test (20 repeated B&W + PDF imposition cycles)
+        proc = psutil.Process()
+        release_pdf_memory()
+        rss_before = proc.memory_info().rss / (1024 * 1024)
+        for i in range(20):
+            outs, _ = convert_image_file(fx["jpg"], out, f"mem_{i}", "pdf", bw_opts)
+            for p in outs:
+                p.unlink(missing_ok=True)
+        release_pdf_memory()
+        rss_after = proc.memory_info().rss / (1024 * 1024)
+        rss_delta = rss_after - rss_before
+        print(f"  [OK] Memory stress (20x B&W A4 PDF): {rss_before:.1f} MB -> {rss_after:.1f} MB (delta {rss_delta:+.1f} MB)")
+        assert rss_delta < 35.0, f"Unexpected RSS growth: {rss_delta:.1f} MB"
+
+        # Test 12: Windows reserved filenames & special characters URL encoding
+        assert sanitize_filename("CON.pdf") == "_CON.pdf"
+        assert sanitize_filename("aux") == "_aux"
+        special_png = tmp / "Счёт #2 100% + копия.png"
+        shutil.copy2(fx["png"], special_png)
+        job_sp = JobStatus(job_id="test_special_chars")
+        run_batch_job(job_sp, [("s1", special_png, "Счёт #2 100%? + копия.png")], ConversionOptions(target_format="jpg"), {})
+        assert job_sp.status == "done" and job_sp.results[0].outputs
+        dl_url = job_sp.results[0].outputs[0].download_url
+        assert "#" not in dl_url and "?" not in dl_url
+        print(f"  [OK] Special filename URL encoding: {dl_url}")
+        shutil.rmtree(Path(job_sp.output_dir), ignore_errors=True)
+
+        # Test 13: 16-bit grayscale PNG (mode I;16) does NOT clip to solid white
+        img16_path = tmp / "scan_16bit.png"
+        im16 = Image.new("I;16", (200, 200), 16384)  # ~25% gray (64/255)
+        im16.save(img16_path, format="PNG")
+        outs, _ = convert_image_file(img16_path, out, "scan16_jpg", "jpg", ConversionOptions(target_format="jpg"))
+        with Image.open(outs[0]) as check16:
+            px = check16.getpixel((100, 100))
+            assert 40 <= px[0] <= 90, f"16-bit image clipped improperly: {px}"
+        print(f"  [OK] 16-bit PNG -> JPG preserved tonal value: RGB={px}")
+
+        # Test 14: Password-protected PDF & invalid page range give clean Russian errors
+        enc_pdf = tmp / "secret.pdf"
+        ep = pymupdf.open()
+        ep.new_page().insert_text((72, 72), "Secret")
+        ep.save(str(enc_pdf), encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw="1234", owner_pw="5678")
+        ep.close()
+        try:
+            convert_pdf_file(enc_pdf, out, "enc_out", "jpg", ConversionOptions(target_format="jpg"))
+            raise AssertionError("Encrypted PDF should have raised ValueError")
+        except ValueError as exc:
+            assert "паролем" in str(exc).lower()
+            print(f"  [OK] Password-protected PDF message: {exc}")
+
+        try:
+            parse_page_range("1-3, абв", 5)
+            raise AssertionError("Bad range should have raised ValueError")
+        except ValueError as exc:
+            assert "неверный формат" in str(exc).lower()
+            print(f"  [OK] Invalid page range message: {exc}")
+
+        # Test 15: FastAPI endpoints mixed upload (valid + unsupported + empty) & CLI ingest
+        async def _verify_api() -> None:
+            caps_resp = await get_capabilities()
+            caps_json = json.loads(caps_resp.body.decode("utf-8"))
+            assert caps_json["app"]["author"] == "qtatarchikq"
+
+            up_resp = await upload_files(
+                files=[
+                    UploadFile(filename="ok.png", file=io.BytesIO(fx["png"].read_bytes())),
+                    UploadFile(filename="junk.xyz", file=io.BytesIO(b"1234")),
+                    UploadFile(filename="empty.txt", file=io.BytesIO(b"")),
+                ]
+            )
+            up_body = json.loads(up_resp.body.decode("utf-8"))
+            assert len(up_body["uploaded"]) == 1 and len(up_body["skipped"]) == 2
+            listed = await list_uploaded_files()
+            assert len(listed) == 1
+            await clear_uploads()
+            assert len(await list_uploaded_files()) == 0
+
+            ingested = ingest_local_paths([fx["png"], tmp / "missing.jpg"])
+            assert len(ingested) == 1
+            assert len(await list_uploaded_files()) == 1
+            await clear_uploads()
+
+        asyncio.run(_verify_api())
+        print("  [OK] FastAPI mixed upload + skip + CLI ingest + cleanup verified")
+
+        # Test 16: Atomic settings.json + Custom Presets CRUD (isolated temp settings file)
+        orig_settings_file = app_config._SETTINGS_FILE
+        orig_out_dir = app_config.get_output_dir()
+        orig_history_file = app_history._HISTORY_FILE
+        try:
+            app_config._SETTINGS_FILE = tmp / "test_settings.json"
+            app_history._HISTORY_FILE = tmp / "test_history.json"
+
+            async def _verify_v11_presets_and_ipc() -> None:
+                # Create custom preset
+                res = await create_custom_preset(
+                    CustomPresetCreate(
+                        name="Тест Договор Ч/Б",
+                        description="",
+                        settings=ConversionOptions(target_format="pdf", color_mode="bw_scan", dpi=300),
+                    )
+                )
+                body = json.loads(res.body.decode("utf-8"))
+                created_id = body["preset"]["id"]
+                assert created_id.startswith("custom_")
+                assert "PDF" in body["preset"]["description"] and "Ч/Б скан" in body["preset"]["description"]
+
+                # Changing output_dir must NOT wipe custom_presets!
+                alt_out = tmp / "alt_output"
+                app_config.set_output_dir(alt_out)
+                assert any(p["id"] == created_id for p in app_config.get_custom_presets())
+
+                # Cannot delete built-in preset
+                from fastapi import HTTPException
+                try:
+                    await remove_custom_preset("passport_a4")
+                    raise AssertionError("Should reject deleting built-in preset")
+                except HTTPException as exc:
+                    assert exc.status_code == 400
+
+                # Delete custom preset cleanly
+                del_res = await remove_custom_preset(created_id)
+                del_body = json.loads(del_res.body.decode("utf-8"))
+                assert del_body["ok"] is True
+                assert not any(p["id"] == created_id for p in app_config.get_custom_presets())
+
+                # Single-Instance IPC auth + focus callback + recursive folder ingest
+                focused = []
+                tok = generate_ipc_token()
+                configure_ipc(tok, on_focus=lambda: focused.append(True))
+
+                try:
+                    await internal_ipc_ingest(InternalIngestRequest(paths=[str(fx["png"])]), x_copyshift_token="wrong")
+                    raise AssertionError("Should reject bad IPC token")
+                except HTTPException as exc:
+                    assert exc.status_code == 403
+
+                folder_drop = tmp / "client_folder"
+                (folder_drop / "sub").mkdir(parents=True)
+                shutil.copy2(fx["png"], folder_drop / "a.png")
+                shutil.copy2(fx["jpg"], folder_drop / "sub" / "b.jpg")
+                (folder_drop / "ignore.xyz").write_text("nope", encoding="utf-8")
+                (folder_drop / ".hidden.png").write_bytes(fx["png"].read_bytes())
+                (folder_drop / "empty.txt").write_bytes(b"")
+
+                ipc_res = await internal_ipc_ingest(
+                    InternalIngestRequest(paths=[str(folder_drop)], focus=True),
+                    x_copyshift_token=tok,
+                )
+                ipc_body = json.loads(ipc_res.body.decode("utf-8"))
+                assert ipc_body["ok"] is True and ipc_body["added"] == 2
+                time.sleep(0.05)
+                assert focused == [True]
+                await clear_uploads()
+
+            asyncio.run(_verify_v11_presets_and_ipc())
+            print("  [OK] Atomic settings.json + Custom Presets CRUD + IPC token auth + recursive folder ingest verified")
+
+            # Test 17: Single-Instance Named Mutex behavior
+            test_mutex = f"Local\\CopyShift_UnitTest_{int(time.time() * 1000)}"
+            g1 = SingleInstanceGuard(mutex_name=test_mutex, state_file=tmp / "inst.json")
+            g2 = SingleInstanceGuard(mutex_name=test_mutex, state_file=tmp / "inst.json")
+            try:
+                assert g1.acquire() is True
+                assert g2.acquire() is False
+                g1.release()
+                assert g2.acquire() is True
+            finally:
+                g1.release()
+                g2.release()
+            print("  [OK] Single-Instance Named Mutex lock/handoff verified")
+
+            # Test 18: Shift History persistence + restart _resolve_job_dir + missing file flag
+            hist_out = tmp / "hist_output"
+            app_config.set_output_dir(hist_out)
+            h_job = JobStatus(job_id="hist_test_001")
+            run_batch_job(h_job, [("h1", fx["png"], fx["png"].name)], ConversionOptions(target_format="jpg"), {})
+            entry = app_history.record_job_history(h_job, source="manual", preset_label="Тест JPG")
+            assert entry is not None and entry.folder_exists and entry.primary_exists
+            # _resolve_job_dir must find the folder via history even when job is not in in-memory _JOBS
+            resolved_dir = _resolve_job_dir("hist_test_001")
+            assert resolved_dir == Path(h_job.output_dir).resolve()
+            # Simulate operator deleting output folder -> history flags gracefully update
+            shutil.rmtree(Path(h_job.output_dir), ignore_errors=True)
+            listed_hist = app_history.list_history()
+            assert listed_hist and listed_hist[0].job_id == "hist_test_001"
+            assert listed_hist[0].folder_exists is False and listed_hist[0].primary_exists is False
+            assert app_history.delete_history_entry("hist_test_001") is True
+            assert len(app_history.list_history()) == 0
+            print("  [OK] Shift History persistence, restart path resolution & missing-file detection verified")
+
+            # Test 19: Watch Folder anti-loop, pre-existing snapshot, temp ignore & auto-conversion
+            watch_in = tmp / "watch_inbox"
+            watch_out = tmp / "watch_outbox"
+            watch_in.mkdir()
+            watch_out.mkdir()
+            app_config.set_output_dir(watch_out)
+
+            # Anti-loop validation
+            _, err_same = validate_watch_directory(str(watch_out), output_dir=watch_out)
+            assert err_same is not None
+            _, err_parent = validate_watch_directory(str(tmp), output_dir=watch_out)
+            assert err_parent is not None
+            sub_out = watch_out / "nested"
+            sub_out.mkdir()
+            _, err_child = validate_watch_directory(str(sub_out), output_dir=watch_out)
+            assert err_child is not None
+
+            # Pre-existing file must NOT be touched when watch starts
+            shutil.copy2(fx["png"], watch_in / "already_here.png")
+            watch_events = []
+            svc = WatchFolderService(poll_interval=0.1, on_status_change=lambda st, ent: watch_events.append((st, ent)))
+            try:
+                st = svc.configure(
+                    enabled=True,
+                    watch_dir=str(watch_in),
+                    preset_id="heic_to_jpg",
+                    auto_start=False,
+                    recursive=False,
+                )
+                assert st.running is True
+                time.sleep(0.35)
+                assert svc.get_status().processed_count == 0
+
+                # Temp download file must be ignored
+                (watch_in / "in_progress.crdownload").write_bytes(b"partial")
+                # Drop a new real image -> should stabilize across 2 ticks & convert automatically
+                shutil.copy2(fx["png"], watch_in / "fresh_client.png")
+
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline and svc.get_status().processed_count < 1:
+                    time.sleep(0.1)
+
+                final_st = svc.get_status()
+                assert final_st.processed_count == 1, f"Watch folder did not convert new file: {final_st}"
+                assert final_st.last_file == "fresh_client.png"
+                assert (watch_in / "fresh_client.png").is_file()  # Original untouched!
+                hist_after_watch = app_history.list_history()
+                assert hist_after_watch and hist_after_watch[0].source == "watch"
+                assert hist_after_watch[0].primary_exists is True
+            finally:
+                svc.stop(persist=False)
+            print("  [OK] Watch Folder anti-loop, snapshot isolation, stability check & auto-convert verified")
+
+            # Test 20: GitHub Auto-Updater semver, URL security, asset selector, SHA-256 parser & prefs
+            assert parse_semver("v1.2.0") == (1, 2, 0)
+            assert is_newer_version("v1.2.0", "1.1.0") is True
+            assert is_newer_version("1.1.0", "1.1.0") is False
+            assert is_newer_version("1.0.9", "1.1.0") is False
+            assert is_trusted_github_url("https://github.com/qtatarchikq/CopyShift/releases/download/v1.2.0/CopyShift_Setup_1.2.0.exe") is True
+            assert is_trusted_github_url("https://objects.githubusercontent.com/abc/setup.exe") is True
+            assert is_trusted_github_url("http://github.com/qtatarchikq/CopyShift/x.exe") is False
+            assert is_trusted_github_url("https://evil.example.com/CopyShift_Setup_1.2.0.exe") is False
+
+            picked, chk = _select_installer_asset([
+                {"name": "CopyShift.exe", "browser_download_url": "https://github.com/qtatarchikq/CopyShift/releases/download/v1.2.0/CopyShift.exe"},
+                {"name": "CopyShift_Setup_1.2.0.exe", "browser_download_url": "https://github.com/qtatarchikq/CopyShift/releases/download/v1.2.0/CopyShift_Setup_1.2.0.exe"},
+                {"name": "SHA256SUMS.txt", "browser_download_url": "https://github.com/qtatarchikq/CopyShift/releases/download/v1.2.0/SHA256SUMS.txt"},
+            ])
+            assert picked and picked["name"] == "CopyShift_Setup_1.2.0.exe"
+            assert chk and chk["name"] == "SHA256SUMS.txt"
+            fake_hash = "a" * 64
+            assert parse_sha256_for_file(f"{fake_hash}  CopyShift_Setup_1.2.0.exe\n", "CopyShift_Setup_1.2.0.exe") == fake_hash
+            app_config.save_update_prefs(False)
+            assert app_config.get_update_prefs()["check_on_start"] is False
+            app_config.save_update_prefs(True)
+            assert app_config.get_update_prefs()["check_on_start"] is True
+            print("  [OK] GitHub Auto-Updater semver, URL allowlist, SHA-256 parser & prefs verified")
+        finally:
+            app_config._SETTINGS_FILE = orig_settings_file
+            app_config._CURRENT_OUTPUT_DIR = orig_out_dir
+            app_config.OUTPUT_DIR = orig_out_dir
+            app_history._HISTORY_FILE = orig_history_file
+
+        print("\nALL CONVERSION TESTS PASSED!")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,451 @@
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import threading
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Set
+
+IS_FROZEN = bool(getattr(sys, "frozen", False))
+BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+APP_DIR = Path(sys.executable).resolve().parent if IS_FROZEN else Path(__file__).resolve().parent.parent
+BASE_DIR = APP_DIR
+
+STATIC_DIR = (BUNDLE_DIR / "app" / "static") if IS_FROZEN else (Path(__file__).resolve().parent / "static")
+ASSETS_DIR = (BUNDLE_DIR / "assets") if IS_FROZEN else (APP_DIR / "assets")
+
+if IS_FROZEN:
+    # Isolate temp workspace per process PID so simultaneous instances never clash
+    WORK_DIR = Path(tempfile.gettempdir()) / f"CopyShift_tmp_{os.getpid()}"
+else:
+    WORK_DIR = APP_DIR / "workspace_tmp"
+
+UPLOAD_DIR = WORK_DIR / "uploads"
+
+_SETTINGS_DIR = Path(os.environ.get("APPDATA") or Path.home()) / "CopyShift"
+_SETTINGS_FILE = _SETTINGS_DIR / "settings.json"
+_SETTINGS_LOCK = threading.Lock()
+MAX_CUSTOM_PRESETS = 20
+
+DEFAULT_WATCH_CONFIG: Dict[str, Any] = {
+    "enabled": False,
+    "watch_dir": "",
+    "preset_id": "photos_to_a4_pdf",
+    "preset_name": "Фото → A4 PDF",
+    "options": {},
+    "auto_start": False,
+    "recursive": False,
+}
+
+
+def _read_settings_unlocked() -> Dict[str, Any]:
+    try:
+        if _SETTINGS_FILE.is_file():
+            raw = json.loads(_SETTINGS_FILE.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                return raw
+    except Exception:
+        pass
+    return {}
+
+
+def _write_settings_unlocked(data: Dict[str, Any]) -> None:
+    _SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = _SETTINGS_FILE.with_suffix(".json.tmp")
+    tmp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp_path, _SETTINGS_FILE)
+
+
+def load_settings() -> Dict[str, Any]:
+    with _SETTINGS_LOCK:
+        return dict(_read_settings_unlocked())
+
+
+def update_settings(patch: Dict[str, Any]) -> Dict[str, Any]:
+    with _SETTINGS_LOCK:
+        data = _read_settings_unlocked()
+        data.update(patch)
+        try:
+            _write_settings_unlocked(data)
+        except OSError:
+            pass
+        return dict(data)
+
+
+def _default_output_dir() -> Path:
+    if IS_FROZEN:
+        app_str = str(APP_DIR).lower()
+        # Installed under AppData\Local\Programs or Program Files -> visible Documents\CopyShift folder
+        if "appdata" in app_str or "program files" in app_str:
+            docs = Path.home() / "Documents" / "CopyShift"
+            try:
+                docs.mkdir(parents=True, exist_ok=True)
+                return docs
+            except OSError:
+                pass
+    preferred = APP_DIR / ("CopyShift_Output" if IS_FROZEN else "output")
+    try:
+        preferred.mkdir(parents=True, exist_ok=True)
+        probe = preferred / ".write_test"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+        return preferred
+    except OSError:
+        fallback = Path.home() / "Documents" / "CopyShift"
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
+
+
+def _load_saved_output_dir() -> Path:
+    try:
+        data = load_settings()
+        raw = data.get("output_dir")
+        if raw:
+            p = Path(raw)
+            p.mkdir(parents=True, exist_ok=True)
+            return p
+    except Exception:
+        pass
+    return _default_output_dir()
+
+
+_CURRENT_OUTPUT_DIR: Path = _load_saved_output_dir()
+OUTPUT_DIR = _CURRENT_OUTPUT_DIR
+
+
+def get_output_dir() -> Path:
+    _CURRENT_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    return _CURRENT_OUTPUT_DIR
+
+
+def set_output_dir(new_path: str | Path) -> Path:
+    global _CURRENT_OUTPUT_DIR, OUTPUT_DIR
+    resolved = Path(new_path).expanduser().resolve()
+    resolved.mkdir(parents=True, exist_ok=True)
+    _CURRENT_OUTPUT_DIR = resolved
+    OUTPUT_DIR = resolved
+    update_settings({"output_dir": str(resolved)})
+    return resolved
+
+
+def get_custom_presets() -> List[Dict[str, Any]]:
+    data = load_settings()
+    raw_list = data.get("custom_presets")
+    if not isinstance(raw_list, list):
+        return []
+    cleaned: List[Dict[str, Any]] = []
+    for item in raw_list:
+        if (
+            isinstance(item, dict)
+            and isinstance(item.get("id"), str)
+            and isinstance(item.get("name"), str)
+            and isinstance(item.get("settings"), dict)
+        ):
+            cleaned.append(
+                {
+                    "id": item["id"],
+                    "name": item["name"],
+                    "description": str(item.get("description") or ""),
+                    "icon": str(item.get("icon") or "custom"),
+                    "is_custom": True,
+                    "settings": dict(item["settings"]),
+                }
+            )
+    return cleaned[:MAX_CUSTOM_PRESETS]
+
+
+def add_custom_preset(preset: Dict[str, Any]) -> Dict[str, Any]:
+    with _SETTINGS_LOCK:
+        data = _read_settings_unlocked()
+        existing = data.get("custom_presets")
+        if not isinstance(existing, list):
+            existing = []
+        if len(existing) >= MAX_CUSTOM_PRESETS:
+            raise ValueError(f"Можно сохранить не более {MAX_CUSTOM_PRESETS} своих сценариев.")
+        entry = {
+            "id": str(preset["id"]),
+            "name": str(preset["name"]),
+            "description": str(preset.get("description") or ""),
+            "icon": str(preset.get("icon") or "custom"),
+            "is_custom": True,
+            "settings": dict(preset["settings"]),
+        }
+        existing.append(entry)
+        data["custom_presets"] = existing
+        _write_settings_unlocked(data)
+        return dict(entry)
+
+
+def delete_custom_preset(preset_id: str) -> bool:
+    with _SETTINGS_LOCK:
+        data = _read_settings_unlocked()
+        existing = data.get("custom_presets")
+        if not isinstance(existing, list):
+            return False
+        kept = [item for item in existing if isinstance(item, dict) and item.get("id") != preset_id]
+        if len(kept) == len(existing):
+            return False
+        data["custom_presets"] = kept
+        _write_settings_unlocked(data)
+        return True
+
+
+def get_all_presets() -> List[Dict[str, Any]]:
+    builtins = [{**p, "is_custom": False} for p in COPY_CENTER_PRESETS]
+    return builtins + get_custom_presets()
+
+
+def find_preset_by_id(preset_id: str) -> Optional[Dict[str, Any]]:
+    for p in get_all_presets():
+        if p["id"] == preset_id:
+            return p
+    return None
+
+
+def get_watch_config() -> Dict[str, Any]:
+    data = load_settings()
+    raw = data.get("watch_folder")
+    merged = dict(DEFAULT_WATCH_CONFIG)
+    if isinstance(raw, dict):
+        for key in DEFAULT_WATCH_CONFIG:
+            if key in raw:
+                merged[key] = raw[key]
+    return merged
+
+
+def save_watch_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    merged = dict(DEFAULT_WATCH_CONFIG)
+    for key in DEFAULT_WATCH_CONFIG:
+        if key in cfg:
+            merged[key] = cfg[key]
+    update_settings({"watch_folder": merged})
+    return merged
+
+
+def get_update_prefs() -> Dict[str, Any]:
+    data = load_settings()
+    raw = data.get("updates")
+    prefs = {"check_on_start": True}
+    if isinstance(raw, dict) and "check_on_start" in raw:
+        prefs["check_on_start"] = bool(raw["check_on_start"])
+    return prefs
+
+
+def save_update_prefs(check_on_start: bool) -> Dict[str, Any]:
+    prefs = {"check_on_start": bool(check_on_start)}
+    update_settings({"updates": prefs})
+    return prefs
+
+
+for _d in (WORK_DIR, UPLOAD_DIR, _CURRENT_OUTPUT_DIR):
+    _d.mkdir(parents=True, exist_ok=True)
+
+IMAGE_INPUTS: Set[str] = {
+    "jpg", "jpeg", "png", "webp", "heic", "heif", "avif",
+    "bmp", "tif", "tiff", "gif", "ico", "svg",
+}
+
+PDF_INPUTS: Set[str] = {"pdf"}
+
+WORD_INPUTS: Set[str] = {"docx", "doc", "rtf", "odt"}
+EXCEL_INPUTS: Set[str] = {"xlsx", "xls", "csv"}
+POWERPOINT_INPUTS: Set[str] = {"pptx", "ppt"}
+TEXT_INPUTS: Set[str] = {"txt", "md", "html", "htm"}
+
+DOC_INPUTS: Set[str] = WORD_INPUTS | EXCEL_INPUTS | POWERPOINT_INPUTS | TEXT_INPUTS
+ALL_INPUTS: Set[str] = IMAGE_INPUTS | PDF_INPUTS | DOC_INPUTS
+
+# Target output formats by input category
+OUTPUT_MATRIX: Dict[str, List[str]] = {
+    "image": ["jpg", "png", "pdf", "webp", "tiff", "bmp", "ico", "avif"],
+    "pdf": ["jpg", "png", "pdf", "docx", "tiff", "webp", "txt"],
+    "word": ["pdf", "jpg", "png", "docx", "html", "txt"],
+    "excel": ["pdf", "xlsx", "csv", "jpg", "png", "html"],
+    "powerpoint": ["pdf", "jpg", "png"],
+    "text": ["pdf", "docx", "html", "txt", "jpg", "png"],
+}
+
+FORMAT_LABELS: Dict[str, str] = {
+    "jpg": "JPG (Фото)",
+    "png": "PNG (Без потерь)",
+    "pdf": "PDF (Документ)",
+    "webp": "WebP (Веб)",
+    "tiff": "TIFF (Полиграфия)",
+    "bmp": "BMP",
+    "ico": "ICO (Иконка)",
+    "avif": "AVIF (Сжатый)",
+    "docx": "DOCX (Word)",
+    "xlsx": "XLSX (Excel)",
+    "csv": "CSV (Таблица)",
+    "html": "HTML",
+    "txt": "TXT (Текст)",
+}
+
+COPY_CENTER_PRESETS = [
+    {
+        "id": "passport_a4",
+        "name": "Паспорт → 1 лист A4",
+        "description": "2 разворота друг под другом на один лист A4 (автоповорот)",
+        "icon": "passport",
+        "settings": {
+            "target_format": "pdf",
+            "merge_to_single_pdf": True,
+            "sheet_layout": "passport_a4",
+            "page_size": "a4_portrait",
+            "page_margin_mm": 8,
+            "sheet_gap_mm": 10,
+            "fit_mode": "contain",
+            "auto_rotate_layout": True,
+            "repeat_single_on_sheet": False,
+            "cut_lines": False,
+            "dpi": 300,
+            "quality": 92,
+            "color_mode": "bw_scan",
+            "merged_filename": "Паспорт_A4",
+        },
+    },
+    {
+        "id": "four_photos_a4",
+        "name": "4 фото на лист A4",
+        "description": "Сетка 2×2 на A4 (если 1 фото — размножит на все 4) + линии реза",
+        "icon": "grid4",
+        "settings": {
+            "target_format": "pdf",
+            "merge_to_single_pdf": True,
+            "sheet_layout": "grid_2x2_a4",
+            "page_size": "a4_portrait",
+            "page_margin_mm": 6,
+            "sheet_gap_mm": 6,
+            "fit_mode": "contain",
+            "auto_rotate_layout": True,
+            "repeat_single_on_sheet": True,
+            "cut_lines": True,
+            "dpi": 300,
+            "quality": 94,
+            "color_mode": "original",
+            "merged_filename": "Фото_4_на_A4",
+        },
+    },
+    {
+        "id": "photos_to_a4_pdf",
+        "name": "Фото → A4 PDF",
+        "description": "Склеить фото/сканы по 1 на лист в один PDF A4 (300 DPI)",
+        "icon": "print-pdf",
+        "settings": {
+            "target_format": "pdf",
+            "merge_to_single_pdf": True,
+            "sheet_layout": "single",
+            "page_size": "a4_auto",
+            "page_margin_mm": 6,
+            "fit_mode": "contain",
+            "cut_lines": False,
+            "dpi": 300,
+            "quality": 92,
+            "color_mode": "original",
+            "merged_filename": "Документ_печать",
+        },
+    },
+    {
+        "id": "heic_to_jpg",
+        "name": "iPhone HEIC → JPG",
+        "description": "Быстро перевести фото с телефона в стандартный JPG",
+        "icon": "phone-jpg",
+        "settings": {
+            "target_format": "jpg",
+            "merge_to_single_pdf": False,
+            "sheet_layout": "single",
+            "dpi": 300,
+            "quality": 94,
+            "color_mode": "original",
+            "resize_preset": "original",
+        },
+    },
+    {
+        "id": "docs_to_pdf",
+        "name": "Документы → PDF",
+        "description": "Word, Excel, PowerPoint в PDF без слетевшей вёрстки",
+        "icon": "doc-pdf",
+        "settings": {
+            "target_format": "pdf",
+            "merge_to_single_pdf": False,
+            "sheet_layout": "single",
+            "fit_excel_width": True,
+            "color_mode": "original",
+            "dpi": 300,
+        },
+    },
+    {
+        "id": "bw_laser_print",
+        "name": "Ч/Б для печати",
+        "description": "Контрастный Ч/Б (отбеливает фон сканов, экономит тонер)",
+        "icon": "bw-scan",
+        "settings": {
+            "target_format": "pdf",
+            "merge_to_single_pdf": True,
+            "sheet_layout": "single",
+            "page_size": "a4_auto",
+            "page_margin_mm": 6,
+            "color_mode": "bw_scan",
+            "cut_lines": False,
+            "dpi": 300,
+            "quality": 88,
+        },
+    },
+    {
+        "id": "compress_gosuslugi",
+        "name": "Сжать для Госуслуг",
+        "description": "Уменьшить вес PDF/фото для почты и порталов (до минимума)",
+        "icon": "compress",
+        "settings": {
+            "target_format": "pdf",
+            "merge_to_single_pdf": False,
+            "sheet_layout": "single",
+            "pdf_compress": "medium",
+            "dpi": 150,
+            "quality": 76,
+            "color_mode": "original",
+        },
+    },
+    {
+        "id": "pdf_to_jpg_300",
+        "name": "PDF → JPG 300 DPI",
+        "description": "Разложить страницы PDF в чёткие картинки для печати/редакции",
+        "icon": "pdf-images",
+        "settings": {
+            "target_format": "jpg",
+            "merge_to_single_pdf": False,
+            "sheet_layout": "single",
+            "dpi": 300,
+            "quality": 92,
+            "color_mode": "original",
+        },
+    },
+]
+
+
+def get_extension(filename: str) -> str:
+    return Path(filename).suffix.lower().lstrip(".")
+
+
+def get_category(ext: str) -> str:
+    ext = ext.lower().lstrip(".")
+    if ext in IMAGE_INPUTS:
+        return "image"
+    if ext in PDF_INPUTS:
+        return "pdf"
+    if ext in WORD_INPUTS:
+        return "word"
+    if ext in EXCEL_INPUTS:
+        return "excel"
+    if ext in POWERPOINT_INPUTS:
+        return "powerpoint"
+    if ext in TEXT_INPUTS:
+        return "text"
+    return "unknown"
+
+
+def get_allowed_targets(ext: str) -> List[str]:
+    cat = get_category(ext)
+    return OUTPUT_MATRIX.get(cat, [])
