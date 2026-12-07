@@ -6,13 +6,24 @@ cd /d "%~dp0"
 for /f "delims=" %%v in ('".venv\Scripts\python.exe" -c "from app.meta import APP_VERSION; print(APP_VERSION)"') do set APP_VER=%%v
 echo [CopyShift] Сборка версии %APP_VER%...
 
-echo [1/2] Собираю CopyShift через PyInstaller...
+echo [1/3] Проверяю и загружаю предустановленные ИИ-модели (ONNX)...
+".venv\Scripts\python.exe" scripts\fetch_models.py
+if errorlevel 1 (
+  echo [ОШИБКА] Не удалось подготовить ИИ-модели ONNX.
+  pause
+  exit /b 1
+)
+
+echo [2/3] Собираю CopyShift через PyInstaller...
 ".venv\Scripts\python.exe" -m PyInstaller --clean --noconfirm CopyShift.spec
 if errorlevel 1 (
   echo [ОШИБКА] Сборка PyInstaller не удалась.
   pause
   exit /b 1
 )
+
+if not exist "dist\CopyShift_Fast\models" mkdir "dist\CopyShift_Fast\models"
+xcopy /Y /Q "models\*.onnx" "dist\CopyShift_Fast\models\" >nul
 
 set "ISCC="
 if exist "%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe" set "ISCC=%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe"
@@ -25,7 +36,7 @@ if not defined ISCC (
   exit /b 1
 )
 
-echo [2/2] Собираю русский установщик CopyShift_Setup_%APP_VER%.exe...
+echo [3/3] Собираю русский установщик CopyShift_Setup_%APP_VER%.exe...
 "%ISCC%" "/DMyAppVersion=%APP_VER%" "installer\CopyShift.iss"
 if errorlevel 1 (
   echo [ОШИБКА] Сборка установщика не удалась.

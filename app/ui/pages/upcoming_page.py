@@ -15,7 +15,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.converters.ai_bg import get_ai_bg_status
 from app.ui.icons import svg_pixmap
 from app.ui.theme import ThemePalette
 
@@ -47,21 +46,6 @@ UPCOMING_MODULES: Dict[str, UpcomingModuleSpec] = {
         ],
         quick_jump_label="Базовая склейка и сжатие уже работают в «Конвертации» →",
         quick_jump_target="convert",
-    ),
-    "ai_tools": UpcomingModuleSpec(
-        module_id="ai_tools",
-        title="ИИ-обработка фото и сканов",
-        badge="Запланировано · v2.2",
-        subtitle="Локальные офлайн-нейросети на базе встроенного движка ONNX Runtime (без облака и подписок) для повседневных задач копицентра.",
-        icon_name="ai_tools",
-        features=[
-            ("Пакетное удаление фона", "Массовая вырезка товаров, портретов и логотипов в прозрачный PNG или на однотонный фон за один клик."),
-            ("Очистка сканов и фото с телефона", "Автоматическое удаление теней, серого фона, заломов и выравнивание перспективы сфотографированных документов."),
-            ("Апскейл и резкость фото", "Локальное увеличение разрешения размытых фото с мессенджеров перед печатью 10×15 или A4."),
-            ("Единый менеджер ONNX-моделей", "Общие локальные веса моделей в %APPDATA%\\CopyShift\\models с работой 100% без интернета."),
-        ],
-        quick_jump_label="Локальный ИИ-фон уже работает в студии «Фото на документы» →",
-        quick_jump_target="id_photo",
     ),
     "print_layouts": UpcomingModuleSpec(
         module_id="print_layouts",
@@ -131,20 +115,6 @@ class UpcomingModulePage(QWidget):
         h_lay.addWidget(self._icon_box, 0, Qt.AlignmentFlag.AlignTop)
         h_lay.addLayout(txt_col, 1)
         root.addWidget(hero)
-
-        # Extra live engine info on AI Tools tab
-        if self.spec.module_id == "ai_tools":
-            st = get_ai_bg_status()
-            installed_count = sum(1 for m in st["models"] if m["installed"])
-            ai_bar = QFrame()
-            ai_bar.setObjectName("ActiveModeBar")
-            ab_lay = QHBoxLayout(ai_bar)
-            ab_lay.setContentsMargins(14, 10, 14, 10)
-            onnx_txt = "ONNX Runtime (CPU) встроен и готов" if st["onnx_available"] else "ONNX Runtime не найден"
-            lbl = QLabel(f"Статус локального ИИ-движка: {onnx_txt}  ·  Загружено моделей: {installed_count} из {len(st['models'])}")
-            lbl.setObjectName("ActiveModeLabel")
-            ab_lay.addWidget(lbl)
-            root.addWidget(ai_bar)
 
         # Planned tools 2x2 grid
         sec_lbl = QLabel("Что появится в этом разделе")

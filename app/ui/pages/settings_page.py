@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.config import get_output_dir, set_output_dir
-from app.converters.ai_bg import AI_MODELS_DIR, get_ai_bg_status
+from app.converters.ai_models import AI_MODELS_DIR, BUNDLED_MODELS_DIR, get_ai_models_status
 from app.converters.capabilities import detect_capabilities
 from app.meta import APP_AUTHOR, APP_COPYRIGHT, APP_DESCRIPTION, APP_NAME, APP_VERSION, GITHUB_REPO_URL
 from app.models import UpdateStatus
@@ -255,8 +255,9 @@ class SettingsPage(QWidget):
             self.toast_requested.emit("Нет прав на запись в выбранную папку", "error")
 
     def _open_models_dir(self) -> None:
-        AI_MODELS_DIR.mkdir(parents=True, exist_ok=True)
-        open_path_in_os(AI_MODELS_DIR)
+        target = BUNDLED_MODELS_DIR if BUNDLED_MODELS_DIR.is_dir() else AI_MODELS_DIR
+        target.mkdir(parents=True, exist_ok=True)
+        open_path_in_os(target)
 
     def refresh_engines(self) -> None:
         while self._eng_grid.count():
@@ -265,8 +266,10 @@ class SettingsPage(QWidget):
                 it.widget().deleteLater()
 
         caps = detect_capabilities()
-        ai = get_ai_bg_status()
-        installed_models = [m["id"] for m in ai["models"] if m["installed"]]
+        ai = get_ai_models_status()
+        installed_cnt = int(ai["installed_count"])
+        total_cnt = int(ai["total_count"])
+        sz_txt = format_bytes(int(ai["total_installed_bytes"]))
 
         has_office = bool(caps.pywin32 and (caps.ms_word or caps.ms_excel or caps.ms_powerpoint))
         rows = [
@@ -274,7 +277,7 @@ class SettingsPage(QWidget):
             ("PDF-движок", "PyMuPDF (1:1 печать)", True),
             ("Microsoft Office (COM)", "Word / Excel / PowerPoint" if has_office else "Не обнаружен", has_office),
             ("LibreOffice", "Доступен (headless)" if caps.libreoffice else "Не установлен", bool(caps.libreoffice)),
-            ("ONNX Runtime (CPU)", f"Готов · моделей: {len(installed_models)}/{len(ai['models'])}" if ai["onnx_available"] else "Недоступен", bool(ai["onnx_available"])),
+            ("ONNX Runtime (CPU)", f"Готов · {installed_cnt}/{total_cnt} моделей ({sz_txt})" if ai["onnx_available"] else "Недоступен", bool(ai["onnx_available"])),
             ("Автообновление", "GitHub Releases (SHA-256)", True),
         ]
         for idx, (title, detail, ok) in enumerate(rows):

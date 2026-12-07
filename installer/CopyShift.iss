@@ -1,6 +1,6 @@
 ﻿#define MyAppName "CopyShift"
 #ifndef MyAppVersion
-  #define MyAppVersion "2.0.1"
+  #define MyAppVersion "2.1.0"
 #endif
 #define MyAppPublisher "qtatarchikq"
 #define MyAppExeName "CopyShift.exe"
@@ -24,8 +24,8 @@ OutputBaseFilename=CopyShift_Setup_{#MyAppVersion}
 SetupIconFile=..\assets\copyshift.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName={#MyAppName} — Рабочая станция копицентра
-Compression=lzma2/max
-SolidCompression=yes
+Compression=lzma2/fast
+SolidCompression=no
 WizardStyle=modern dynamic
 CloseApplications=force
 CloseApplicationsFilter=*.*
@@ -49,7 +49,8 @@ Name: "contextmenu"; Description: "Добавить «Открыть в CopyShif
 Type: filesandordirs; Name: "{app}\_internal"
 
 [Files]
-Source: "..\dist\CopyShift_Fast\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\dist\CopyShift_Fast\*"; DestDir: "{app}"; Excludes: "models\*"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\models\*.onnx"; DestDir: "{app}\models"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; AppUserModelID: "{#MyAppUserModelId}"; Comment: "Конвертер фото, PDF и документов для копицентра"

@@ -194,13 +194,49 @@ class UpdateStatus(BaseModel):
     checked_at: str = ""
 
 
+AiBgModelId = Literal["birefnet_lite", "silueta", "u2netp", "u2net_human_seg", "isnet_general"]
+AiScanModelId = Literal["docaligner_pro", "docaligner_fast"]
+AiUpscaleModelId = Literal["realesrgan_4x", "span_2x"]
+
+
 class AiBgRemoveRequest(BaseModel):
     file_id: str
-    model_id: Literal["silueta", "u2netp", "u2net_human_seg"] = "silueta"
+    model_id: AiBgModelId = "birefnet_lite"
 
 
 class AiModelDownloadRequest(BaseModel):
-    model_id: Literal["silueta", "u2netp", "u2net_human_seg"] = "silueta"
+    model_id: str = "birefnet_lite"
+
+
+class AiBgBatchOptions(BaseModel):
+    model_id: AiBgModelId = "birefnet_lite"
+    bg_mode: Literal["transparent", "solid"] = "transparent"
+    bg_color: str = "#FFFFFF"
+    output_format: Literal["png", "jpg", "webp"] = "png"
+    auto_trim: bool = False
+    padding_pct: float = Field(default=4.0, ge=0.0, le=25.0)
+    edge_softness: float = Field(default=0.5, ge=0.0, le=1.0)
+    quality: int = Field(default=92, ge=70, le=100)
+
+
+class AiScanOptions(BaseModel):
+    model_id: AiScanModelId = "docaligner_pro"
+    auto_perspective: bool = True
+    lock_a4: bool = False
+    clean_mode: Literal["color_clean", "bw_scanner", "soft_shadow", "warp_only"] = "color_clean"
+    strength: float = Field(default=0.85, ge=0.0, le=1.0)
+    sharpen: bool = True
+    output_format: Literal["pdf", "jpg", "png"] = "pdf"
+    merge_pdf: bool = True
+    quality: int = Field(default=92, ge=75, le=100)
+
+
+class AiUpscaleOptions(BaseModel):
+    model_id: AiUpscaleModelId = "realesrgan_4x"
+    output_format: Literal["jpg", "png", "webp"] = "jpg"
+    quality: int = Field(default=94, ge=75, le=100)
+    sharpen_pct: int = Field(default=0, ge=0, le=150)
+    tile_size: int = Field(default=256, ge=128, le=512)
 
 
 class IdPhotoGenerateRequest(BaseModel):
@@ -217,7 +253,7 @@ class IdPhotoGenerateRequest(BaseModel):
     corner_cut: Literal["none", "right", "left"] = "none"
     bg_replace: bool = False
     bg_color: str = "#FFFFFF"
-    bg_model_id: Literal["silueta", "u2netp", "u2net_human_seg"] = "silueta"
+    bg_model_id: AiBgModelId = "birefnet_lite"
     sheet_size: Literal["10x15", "a4"] = "10x15"
     count: Literal[4, 6, 8] = 6
     gap_mm: float = Field(default=2.0, ge=0.0, le=6.0)

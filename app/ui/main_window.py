@@ -21,6 +21,7 @@ from app.meta import APP_TITLE
 from app.models import HistoryEntry, UpdateStatus, WatchFolderStatus
 from app.services import CopyShiftCore
 from app.ui.icons import clear_icon_cache
+from app.ui.pages.ai_studio_page import AiStudioPage
 from app.ui.pages.convert_page import ConvertPage
 from app.ui.pages.help_page import HelpPage
 from app.ui.pages.history_page import HistoryPage
@@ -121,6 +122,7 @@ class CopyShiftMainWindow(QMainWindow):
     def _register_pages(self) -> None:
         self.convert_page = ConvertPage(self._core, self._palette, self)
         self.id_photo_page = IdPhotoPage(self._core, self._palette, self)
+        self.ai_studio_page = AiStudioPage(self._core, self._palette, self)
         self.watch_page = WatchPage(self._core, self._palette, self)
         self.history_page = HistoryPage(self._palette, self)
         self.help_page = HelpPage(self._palette, self)
@@ -128,6 +130,7 @@ class CopyShiftMainWindow(QMainWindow):
 
         self._add_page("convert", self.convert_page)
         self._add_page("id_photo", self.id_photo_page)
+        self._add_page("ai_tools", self.ai_studio_page)
         self._add_page("watch", self.watch_page)
         self._add_page("history", self.history_page)
 
@@ -167,6 +170,10 @@ class CopyShiftMainWindow(QMainWindow):
         self.id_photo_page.toast_requested.connect(self.show_toast)
         self.id_photo_page.history_changed.connect(self._on_history_changed)
 
+        self.ai_studio_page.toast_requested.connect(self.show_toast)
+        self.ai_studio_page.history_changed.connect(self._on_history_changed)
+        self.ai_studio_page.models_changed.connect(self._on_ai_models_changed)
+
         self.watch_page.toast_requested.connect(self.show_toast)
         self.watch_page.watch_status_changed.connect(self._sync_watch_indicators)
 
@@ -195,11 +202,19 @@ class CopyShiftMainWindow(QMainWindow):
         self._titlebar.set_breadcrumb(self._page_titles.get(page_id, page_id))
         if page_id == "history":
             self.history_page.refresh()
+        elif page_id == "ai_tools":
+            self.ai_studio_page.refresh_models_ui()
+        elif page_id == "id_photo":
+            self.id_photo_page.refresh_ai_models()
         elif page_id == "watch":
             self.watch_page.refresh_presets()
         elif page_id == "settings":
             self.settings_page.refresh_engines()
             self.settings_page.sync_update_status(self._core.update_service.get_status())
+
+    def _on_ai_models_changed(self) -> None:
+        self.id_photo_page.refresh_ai_models()
+        self.settings_page.refresh_engines()
 
     def _open_photo_in_studio(self, photo_path: Path) -> None:
         self.navigate_to("id_photo")

@@ -20,7 +20,7 @@ if sys.stderr is None:
 os.environ.setdefault("NO_PROXY", "127.0.0.1,localhost")
 
 from app.config import IS_FROZEN, WORK_DIR, get_output_dir
-from app.converters.ai_bg import is_onnx_available
+from app.converters.ai_models import get_ai_models_status, is_onnx_available
 from app.converters.capabilities import detect_capabilities
 from app.converters.id_photo import ID_PHOTO_PRESETS
 from app.ipc import (
@@ -99,6 +99,7 @@ def _run_smoke_test() -> None:
     win.close()
     core.shutdown()
 
+    ai_st = get_ai_models_status()
     payload = {
         "app": {
             "name": APP_NAME,
@@ -113,6 +114,8 @@ def _run_smoke_test() -> None:
             "ms_excel": bool(caps.ms_excel),
             "libreoffice": bool(caps.libreoffice),
             "onnx_available": is_onnx_available(),
+            "ai_models_installed": int(ai_st["installed_count"]),
+            "ai_models_total": int(ai_st["total_count"]),
             "id_presets": len(ID_PHOTO_PRESETS),
         },
     }

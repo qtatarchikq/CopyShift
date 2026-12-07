@@ -773,7 +773,7 @@ class IdPhotoPage(QWidget):
         sw_row.addWidget(btn_custom_col)
         ai_lay.addLayout(sw_row)
 
-        self._ai_hint = QLabel("Локальный CPU без облака · модель докачивается 1 раз")
+        self._ai_hint = QLabel("Локальный CPU без облака · BiRefNet Pro и Silueta предустановлены офлайн")
         self._ai_hint.setObjectName("MutedLabel")
         self._ai_hint.setWordWrap(True)
         self._ai_hint.setStyleSheet("font-size: 11px;")
@@ -1022,6 +1022,9 @@ class IdPhotoPage(QWidget):
         self._dpi_badge.style().polish(self._dpi_badge)
 
     # ==== ONNX AI Background Removal ====
+    def refresh_ai_models(self) -> None:
+        self._refresh_ai_models_ui()
+
     def _refresh_ai_models_ui(self) -> None:
         st = get_ai_bg_status()
         cur_data = self._cmb_ai_model.currentData() or DEFAULT_BG_MODEL

@@ -359,6 +359,13 @@ QPushButton#NavItemBtn[upcoming="true"][active="true"] {{
     border-radius: 14px;
 }}
 
+#SubNavBar {{
+    background-color: {p.sheet_bg};
+    border-bottom: 1px solid {p.hairline};
+    border-top-left-radius: 14px;
+    border-top-right-radius: 14px;
+}}
+
 #InspectorPane {{
     background-color: {p.inspector_bg};
     border: none;

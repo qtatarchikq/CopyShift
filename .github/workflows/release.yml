@@ -50,18 +50,27 @@ jobs:
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
+      - name: Fetch & verify preinstalled ONNX AI models
+        shell: pwsh
+        run: |
+          python scripts/fetch_models.py
+
       - name: Run Python & PySide6 test suite (zero deprecation warnings)
         shell: pwsh
         run: |
           $env:PYTHONPATH = "."
           $env:QT_QPA_PLATFORM = "offscreen"
           $env:COPYSHIFT_DISABLE_AUTO_UPDATE = "1"
+          python -W "default::DeprecationWarning:app" tests/test_ai_studio.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -W "default::DeprecationWarning:app" tests/test_conversions.py
 
       - name: Build executables with PyInstaller
         shell: pwsh
         run: |
           python -m PyInstaller --clean --noconfirm CopyShift.spec
+          New-Item -ItemType Directory -Force -Path "dist\CopyShift_Fast\models" | Out-Null
+          Copy-Item -Path "models\*.onnx" -Destination "dist\CopyShift_Fast\models\" -Force
 
       - name: Ensure Inno Setup 6 is installed
         shell: pwsh

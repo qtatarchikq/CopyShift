@@ -1,6 +1,7 @@
 .venv/
 build/
 dist/
+models/
 output/
 workspace_tmp/
 __pycache__/

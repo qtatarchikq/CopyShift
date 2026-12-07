@@ -59,14 +59,14 @@ _GUIDE_SECTIONS: List[_GuideSection] = [
     _GuideSection(
         icon="ai_tools",
         tone="purple",
-        title="Локальный ИИ-фон (ONNX на CPU)",
+        title="ИИ-обработка фото и сканов (100% офлайн)",
         bullets=[
-            "В студии «Фото на документы» выберите модель и нажмите «Вырезать и заменить фон (ИИ)».",
-            "Стандарт (Silueta · 42 МБ) — лучший баланс; Лёгкая (4.4 МБ) — для слабых ПК; Портрет Pro (168 МБ) — для сложных волос.",
-            "Веса модели скачиваются один раз в %APPDATA%\\CopyShift\\models, после чего ИИ работает 100% без интернета.",
-            "После вырезки переключение фона (Белый / Светло-серый / Голубой / свой цвет) происходит мгновенно.",
+            "Пакетное удаление фона: флагманская BiRefNet Pro (1024px) и быстрая Silueta вырезают товары, портреты и логотипы в прозрачный PNG/WebP или на цветной фон (с автообрезкой полей).",
+            "Очистка сканов и фото с телефона: DocAligner Pro находит 4 угла документа (можно поправить мышью), убирает тени и серую бумагу с сохранением синих печатей/подписей и сохраняет в A4 PDF.",
+            "Апскейл 4× / 2×: Real-ESRGAN Pro (4× для печати 10×15 и A4) и SPAN MultiJPG (2× + очистка артефактов WhatsApp/Telegram) со шторкой сравнения «До / После».",
+            "Все 7 ONNX-моделей предустановлены сразу в программе и управляются на подвкладке «Модели ONNX» без интернета.",
         ],
-        keywords="ии фон удалить вырезать нейросеть onnx silueta u2net офлайн белый серый голубой волосы",
+        keywords="ии фон удалить вырезать нейросеть onnx birefnet silueta u2net скан тени перспектива docaligner апскейл 4x 2x realesrgan span офлайн модели",
     ),
     _GuideSection(
         icon="watch",
@@ -255,9 +255,14 @@ class HelpPage(QWidget):
         btn_id.setObjectName("SecondaryBtn")
         btn_id.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_id.clicked.connect(lambda: self.navigate_requested.emit("id_photo"))
+        btn_ai = QPushButton("ИИ-обработка →")
+        btn_ai.setObjectName("SecondaryBtn")
+        btn_ai.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_ai.clicked.connect(lambda: self.navigate_requested.emit("ai_tools"))
         sc_hdr.addWidget(sc_title, 1)
         sc_hdr.addWidget(btn_conv)
         sc_hdr.addWidget(btn_id)
+        sc_hdr.addWidget(btn_ai)
         scl.addLayout(sc_hdr)
 
         sc_grid = QGridLayout()
