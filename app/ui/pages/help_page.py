@@ -97,7 +97,7 @@ _GUIDE_SECTIONS: List[_GuideSection] = [
         tone="accent",
         title="Движки, темы и обновления в 1 клик",
         bullets=[
-            "В «Настройках» задаётся постоянная папка выдачи и переключение тем (Светлая Pro / Тёмная Obsidian).",
+            "В «Настройках» задаётся постоянная папка выдачи и переключение темы (Авто / Светлая / Тёмная Fluent Blue, а на Windows 11 — эффект Mica).",
             "Офисные файлы (DOCX, XLSX, PPTX) конвертируются через установленный Microsoft Office или LibreOffice с сохранением вёрстки.",
             "При наличии интернета CopyShift тихо проверяет релизы на GitHub, проверяет SHA-256, обновляется и сам перезапускается.",
             "Без интернета программа работает в полном объёме — все конвертеры и ИИ-модели полностью локальны.",
@@ -153,8 +153,9 @@ class HelpPage(QWidget):
         hdr.addLayout(t_col, 1)
 
         self._search = QLineEdit()
-        self._search.setPlaceholderText("Поиск по справке (паспорт, 3×4, ИИ, печать…)")
-        self._search.setFixedWidth(310)
+        self._search.setPlaceholderText("Поиск (паспорт, 3×4, ИИ, печать…)")
+        self._search.setClearButtonEnabled(True)
+        self._search.setFixedWidth(295)
         self._search.textChanged.connect(self._filter_sections)
         hdr.addWidget(self._search, 0, Qt.AlignmentFlag.AlignVCenter)
         root.addLayout(hdr)
@@ -292,14 +293,17 @@ class HelpPage(QWidget):
 
     def _filter_sections(self, text: str) -> None:
         q = text.strip().lower()
-        visible_count = 0
+        while self._grid.count():
+            self._grid.takeAt(0)
+        visible_idx = 0
         for sec, card, _icon_lbl in self._cards:
             hay = f"{sec.title} {' '.join(sec.bullets)} {sec.keywords}".lower()
             matched = (not q) or all(tok in hay for tok in q.split())
             card.setVisible(matched)
             if matched:
-                visible_count += 1
-        self._empty_lbl.setVisible(visible_count == 0)
+                self._grid.addWidget(card, visible_idx // 2, visible_idx % 2)
+                visible_idx += 1
+        self._empty_lbl.setVisible(visible_idx == 0)
 
     def apply_theme(self, palette: ThemePalette) -> None:
         self._palette = palette

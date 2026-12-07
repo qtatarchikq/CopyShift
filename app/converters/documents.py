@@ -243,11 +243,16 @@ def _ms_word_convert(src_path: Path, out_path: Path, target_ext: str) -> bool:
             word_app = win32com.client.DispatchEx("Word.Application")
             word_app.Visible = False
             word_app.DisplayAlerts = 0
+            try:
+                word_app.AutomationSecurity = 3  # msoAutomationSecurityForceDisable
+            except Exception:
+                pass
             doc = word_app.Documents.Open(
                 str(src_path.resolve()),
                 ConfirmConversions=False,
                 ReadOnly=True,
                 AddToRecentFiles=False,
+                PasswordDocument="",
                 Visible=False,
             )
             if target_ext == "pdf":
@@ -306,7 +311,16 @@ def _ms_excel_convert(src_path: Path, out_path: Path, target_ext: str, fit_width
             excel_app.Visible = False
             excel_app.DisplayAlerts = False
             excel_app.AskToUpdateLinks = False
-            wb = excel_app.Workbooks.Open(str(src_path.resolve()), UpdateLinks=0, ReadOnly=True)
+            try:
+                excel_app.AutomationSecurity = 3  # msoAutomationSecurityForceDisable
+            except Exception:
+                pass
+            wb = excel_app.Workbooks.Open(
+                str(src_path.resolve()),
+                UpdateLinks=0,
+                ReadOnly=True,
+                Password="",
+            )
             if target_ext == "pdf":
                 if fit_width:
                     for sheet in wb.Worksheets:
@@ -360,6 +374,10 @@ def _ms_powerpoint_convert(src_path: Path, out_path: Path) -> bool:
         pres = None
         try:
             ppt_app = win32com.client.DispatchEx("PowerPoint.Application")
+            try:
+                ppt_app.AutomationSecurity = 3  # msoAutomationSecurityForceDisable
+            except Exception:
+                pass
             pres = ppt_app.Presentations.Open(
                 str(src_path.resolve()),
                 ReadOnly=True,
@@ -619,7 +637,7 @@ def convert_document_file(
         if fmt == "docx":
             out_path = out_dir / f"{stem}.docx"
             if src_ext == "docx":
-                out_path.write_bytes(src_path.read_bytes())
+                shutil.copy2(src_path, out_path)
                 return [out_path], "Direct Copy"
             if _ms_word_convert(src_path, out_path, "docx"):
                 return [out_path], "Microsoft Word (COM)"
@@ -633,6 +651,8 @@ def convert_document_file(
                 return [out_path], "mammoth"
             if _ms_word_convert(src_path, out_path, "html"):
                 return [out_path], "Microsoft Word (COM)"
+            if _libreoffice_convert(src_path, out_path, "html"):
+                return [out_path], "LibreOffice"
             raise RuntimeError(f"Не удалось перевести .{src_ext} в HTML.")
         if fmt == "txt":
             out_path = out_dir / f"{stem}.txt"
@@ -641,6 +661,8 @@ def convert_document_file(
                 return [out_path], "python-docx"
             if _ms_word_convert(src_path, out_path, "txt"):
                 return [out_path], "Microsoft Word (COM)"
+            if _libreoffice_convert(src_path, out_path, "txt"):
+                return [out_path], "LibreOffice"
             raise RuntimeError(f"Не удалось перевести .{src_ext} в TXT.")
 
     # Excel / CSV conversions
@@ -676,23 +698,37 @@ def convert_document_file(
                 import openpyxl
 
                 wb = openpyxl.Workbook()
-                ws = wb.active
-                ws.title = "Данные"
-                for row in _csv_read_rows(src_path):
-                    ws.append(row)
-                wb.save(str(out_path))
-                wb.close()
+                try:
+                    ws = wb.active
+                    ws.title = "Данные"
+                    for row in _csv_read_rows(src_path):
+                        ws.append([_clean_xml_str(c) for c in row])
+                    wb.save(str(out_path))
+                finally:
+                    wb.close()
                 return [out_path], "openpyxl"
             if src_ext == "xlsx":
-                out_path.write_bytes(src_path.read_bytes())
+                shutil.copy2(src_path, out_path)
                 return [out_path], "Direct Copy"
             if _ms_excel_convert(src_path, out_path, "xlsx"):
                 return [out_path], "Microsoft Excel (COM)"
+            if _libreoffice_convert(src_path, out_path, "xlsx"):
+                return [out_path], "LibreOffice Calc"
             raise RuntimeError("Не удалось конвертировать в XLSX.")
 
         if fmt == "html":
             out_path = out_dir / f"{stem}.html"
-            body = _csv_to_html_body(src_path) if src_ext == "csv" else _xlsx_to_html_body(src_path)
+            if src_ext == "csv":
+                body = _csv_to_html_body(src_path)
+            elif src_ext == "xlsx":
+                body = _xlsx_to_html_body(src_path)
+            else:
+                with tempfile.TemporaryDirectory(prefix="copyshift_xls_html_") as tmpdir:
+                    tmp_xlsx = Path(tmpdir) / f"{stem}.xlsx"
+                    if _ms_excel_convert(src_path, tmp_xlsx, "xlsx") or _libreoffice_convert(src_path, tmp_xlsx, "xlsx"):
+                        body = _xlsx_to_html_body(tmp_xlsx)
+                    else:
+                        raise RuntimeError("Для конвертации старого .xls в HTML требуется Microsoft Excel или LibreOffice.")
             out_path.write_text(_wrap_html(body, stem), encoding="utf-8")
             return [out_path], "HTML Table Export"
 

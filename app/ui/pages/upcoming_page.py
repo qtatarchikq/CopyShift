@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -35,7 +36,7 @@ UPCOMING_MODULES: Dict[str, UpcomingModuleSpec] = {
     "pdf_tools": UpcomingModuleSpec(
         module_id="pdf_tools",
         title="PDF-инструменты",
-        badge="Запланировано · v2.1",
+        badge="Запланировано · v2.3",
         subtitle="Визуальный редактор страниц PDF прямо внутри CopyShift: перетаскивание страниц, удаление лишних листов, склейка, сжатие и штампы.",
         icon_name="pdf_tools",
         features=[
@@ -50,7 +51,7 @@ UPCOMING_MODULES: Dict[str, UpcomingModuleSpec] = {
     "print_layouts": UpcomingModuleSpec(
         module_id="print_layouts",
         title="Макеты печати и полиграфия",
-        badge="Запланировано · v2.3",
+        badge="Запланировано · v2.4",
         subtitle="Быстрая миллиметровая вёрстка типовых заказов копицентра с точными линиями реза и вылетами под гильотину или резак.",
         icon_name="print_layout",
         features=[
@@ -78,7 +79,14 @@ class UpcomingModulePage(QWidget):
         self.apply_theme(palette)
 
     def _build_ui(self) -> None:
-        root = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        host = QWidget()
+        root = QVBoxLayout(host)
         root.setContentsMargins(24, 20, 24, 20)
         root.setSpacing(16)
 
@@ -151,6 +159,8 @@ class UpcomingModulePage(QWidget):
         foot.addStretch(1)
         root.addLayout(foot)
         root.addStretch(1)
+        scroll.setWidget(host)
+        outer.addWidget(scroll)
 
     def apply_theme(self, palette: ThemePalette) -> None:
         self._palette = palette

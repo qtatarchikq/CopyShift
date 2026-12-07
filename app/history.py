@@ -42,20 +42,24 @@ def _check_entry_files(entry: HistoryEntry) -> HistoryEntry:
     folder_exists = False
     primary_exists = False
 
-    if out_dir and out_dir.is_dir():
-        folder_exists = True
-        if entry.primary_artifact and entry.primary_artifact.rel_path:
-            try:
-                root = out_dir.resolve()
-                cand = (root / entry.primary_artifact.rel_path).resolve()
-                cand.relative_to(root)
-                primary_exists = cand.is_file()
-            except (ValueError, OSError):
-                primary_exists = False
-        elif entry.zip_url:
-            zip_8 = out_dir / f"CopyShift_{entry.job_id[:8]}.zip"
-            zip_12 = out_dir / f"CopyShift_{entry.job_id[:12]}.zip"
-            primary_exists = zip_8.is_file() or zip_12.is_file() or any(out_dir.glob("*.zip"))
+    try:
+        if out_dir and out_dir.is_dir():
+            folder_exists = True
+            if entry.primary_artifact and entry.primary_artifact.rel_path:
+                try:
+                    root = out_dir.resolve()
+                    cand = (root / entry.primary_artifact.rel_path).resolve()
+                    cand.relative_to(root)
+                    primary_exists = cand.is_file()
+                except (ValueError, OSError):
+                    primary_exists = False
+            elif entry.zip_url:
+                zip_8 = out_dir / f"CopyShift_{entry.job_id[:8]}.zip"
+                zip_12 = out_dir / f"CopyShift_{entry.job_id[:12]}.zip"
+                primary_exists = zip_8.is_file() or zip_12.is_file() or any(out_dir.glob("*.zip"))
+    except OSError:
+        folder_exists = False
+        primary_exists = False
 
     return entry.model_copy(
         update={
@@ -154,9 +158,12 @@ def get_history_output_dir(job_id: str) -> Optional[Path]:
         if item.get("job_id") == job_id:
             raw_dir = item.get("output_dir")
             if raw_dir:
-                p = Path(str(raw_dir)).resolve()
-                if p.is_dir():
-                    return p
+                try:
+                    p = Path(str(raw_dir)).resolve()
+                    if p.is_dir():
+                        return p
+                except OSError:
+                    return None
     return None
 
 

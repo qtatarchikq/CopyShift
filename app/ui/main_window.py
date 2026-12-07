@@ -1,4 +1,4 @@
-"""Main custom frameless Light/Dark Pro desktop window for CopyShift v2.0 (PySide6 / Qt 6)."""
+"""Main custom frameless Microsoft Fluent 2 (WinUI 3 · Fluent Blue) window for CopyShift."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -16,7 +16,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.config import ASSETS_DIR, get_theme, set_theme
+from app.config import (
+    ASSETS_DIR,
+    get_mica_enabled,
+    get_theme,
+    set_mica_enabled,
+    set_theme,
+)
 from app.meta import APP_TITLE
 from app.models import HistoryEntry, UpdateStatus, WatchFolderStatus
 from app.services import CopyShiftCore
@@ -33,9 +39,22 @@ from app.ui.sidebar import NAV_ITEMS, NavigationSidebar
 from app.ui.theme import ThemePalette, build_stylesheet, get_palette
 from app.ui.titlebar import CustomTitleBar
 from app.ui.widgets import ToastOverlay, apply_soft_shadow
-from app.ui.win_dwm import apply_windows_dwm_style, load_bundled_fonts
+from app.ui.win_dwm import (
+    apply_windows_dwm_style,
+    detect_windows_dark_theme,
+    load_bundled_fonts,
+)
 
 _RESIZE_MARGIN = 6
+
+
+def resolve_effective_theme(theme_pref: str) -> str:
+    """Resolve user preference ('system' | 'light' | 'dark') to effective 'light' or 'dark'."""
+    if theme_pref == "dark":
+        return "dark"
+    if theme_pref == "light":
+        return "light"
+    return "dark" if detect_windows_dark_theme() else "light"
 
 
 class CopyShiftMainWindow(QMainWindow):
@@ -50,7 +69,12 @@ class CopyShiftMainWindow(QMainWindow):
         super().__init__()
         self._core = core
         self._font_family = load_bundled_fonts()
-        self._theme_name = get_theme()
+        self._theme_pref = get_theme()
+        self._theme_name = resolve_effective_theme(self._theme_pref)
+        self._mica_enabled = get_mica_enabled()
+        self._mica_active = False
+        self._user_compact_override: Optional[bool] = None
+        self._auto_compact_updating = False
         self._palette: ThemePalette = get_palette(self._theme_name)
         self._pages: Dict[str, QWidget] = {}
         self._page_titles: Dict[str, str] = {spec.page_id: spec.title for spec in NAV_ITEMS}
@@ -73,7 +97,7 @@ class CopyShiftMainWindow(QMainWindow):
 
         self._build_shell()
         self._connect_signals()
-        self._apply_theme(self._theme_name, persist=False)
+        self._apply_theme(self._theme_pref, persist=False)
 
         app = QApplication.instance()
         if app is not None:
@@ -111,7 +135,7 @@ class CopyShiftMainWindow(QMainWindow):
         self._register_pages()
         ws_lay.addWidget(self._stack, 1)
 
-        apply_soft_shadow(self._workspace_sheet, blur=20.0, offset_y=2.0, color=QColor(15, 23, 42, 16))
+        apply_soft_shadow(self._workspace_sheet, blur=14.0, offset_y=1.0, color=QColor(0, 0, 0, 14))
         body.addWidget(self._workspace_sheet, 1)
 
         outer.addLayout(body, 1)
@@ -161,6 +185,7 @@ class CopyShiftMainWindow(QMainWindow):
         self._help_shortcut.activated.connect(lambda: self.navigate_to("help"))
 
         self._sidebar.page_selected.connect(self.navigate_to)
+        self._sidebar.compact_changed.connect(self._on_sidebar_compact_changed)
         self.help_page.navigate_requested.connect(self.navigate_to)
 
         self.convert_page.toast_requested.connect(self.show_toast)
@@ -183,6 +208,7 @@ class CopyShiftMainWindow(QMainWindow):
         )
 
         self.settings_page.theme_changed.connect(lambda mode: self._apply_theme(mode, persist=True))
+        self.settings_page.mica_changed.connect(self._on_mica_toggled)
         self.settings_page.toast_requested.connect(self.show_toast)
 
         self.watch_event_received.connect(self._on_watch_event_ui)
@@ -270,30 +296,90 @@ class CopyShiftMainWindow(QMainWindow):
             self.convert_page.add_paths(paths)
 
     def toggle_theme(self) -> None:
-        nxt = "dark" if self._theme_name == "light" else "light"
+        nxt = "light" if self._palette.is_dark else "dark"
         self._apply_theme(nxt, persist=True)
 
-    def _apply_theme(self, theme_name: str, persist: bool = True) -> None:
-        self._theme_name = "dark" if theme_name == "dark" else "light"
+    def _on_mica_toggled(self, enabled: bool) -> None:
+        self._mica_enabled = bool(enabled)
+        set_mica_enabled(self._mica_enabled)
+        self._sync_dwm_and_stylesheet()
+
+    def _sync_dwm_and_stylesheet(self) -> None:
+        mica_active = apply_windows_dwm_style(
+            self,
+            dark_mode=self._palette.is_dark,
+            border_hex=self._palette.window_border,
+            mica=self._mica_enabled,
+        )
+        self._mica_active = bool(mica_active)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, self._mica_active)
+        app = QApplication.instance()
+        if app is not None:
+            app.setStyleSheet(
+                build_stylesheet(
+                    self._palette,
+                    font_family=self._font_family,
+                    mica_active=self._mica_active,
+                )
+            )
+
+    def _apply_theme(self, theme_pref: str, persist: bool = True) -> None:
+        pref = theme_pref if theme_pref in ("system", "light", "dark") else "system"
+        self._theme_pref = pref
+        self._theme_name = resolve_effective_theme(pref)
         if persist:
-            set_theme(self._theme_name)
+            set_theme(pref)
         self._palette = get_palette(self._theme_name)
         clear_icon_cache()
 
-        app = QApplication.instance()
-        if app is not None:
-            app.setStyleSheet(build_stylesheet(self._palette, font_family=self._font_family))
-
+        self._sync_dwm_and_stylesheet()
         self._titlebar.apply_theme(self._palette)
         self._sidebar.apply_theme(self._palette)
+        self._toast.apply_theme(self._palette.is_dark)
         for page in self._pages.values():
             if hasattr(page, "apply_theme"):
                 page.apply_theme(self._palette)  # type: ignore[attr-defined]
-        apply_windows_dwm_style(self, dark_mode=self._palette.is_dark, border_hex=self._palette.window_border)
+        self.settings_page.sync_theme_pref(self._theme_pref)
+
+    def _on_sidebar_compact_changed(self, compact: bool) -> None:
+        self._titlebar.set_sidebar_compact(compact)
+        if not self._auto_compact_updating:
+            self._user_compact_override = bool(compact)
+
+    def _sync_responsive_sidebar(self) -> None:
+        """WinUI 3 NavigationView adaptive auto-compact below 1160px width."""
+        if self._user_compact_override is not None:
+            return
+        want_compact = self.width() < 1160
+        if self._sidebar.is_compact() != want_compact:
+            self._auto_compact_updating = True
+            try:
+                self._sidebar.set_compact(want_compact)
+            finally:
+                self._auto_compact_updating = False
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        apply_windows_dwm_style(self, dark_mode=self._palette.is_dark, border_hex=self._palette.window_border)
+        self._sync_responsive_sidebar()
+        prev_mica = self._mica_active
+        mica_active = apply_windows_dwm_style(
+            self,
+            dark_mode=self._palette.is_dark,
+            border_hex=self._palette.window_border,
+            mica=self._mica_enabled,
+        )
+        if bool(mica_active) != prev_mica:
+            self._mica_active = bool(mica_active)
+            self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, self._mica_active)
+            app = QApplication.instance()
+            if app is not None:
+                app.setStyleSheet(
+                    build_stylesheet(
+                        self._palette,
+                        font_family=self._font_family,
+                        mica_active=self._mica_active,
+                    )
+                )
 
     def show_toast(self, text: str, kind: str = "info") -> None:
         self._toast.show_message(text, kind=kind)
@@ -315,6 +401,7 @@ class CopyShiftMainWindow(QMainWindow):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        self._sync_responsive_sidebar()
         self._toast.reposition()
 
     def _detect_resize_edges(self, local_pos: QPoint) -> Qt.Edge:

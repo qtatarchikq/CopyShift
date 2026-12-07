@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.config import get_output_dir, set_output_dir
+from app.config import get_mica_enabled, get_output_dir, get_theme, set_output_dir
 from app.converters.ai_models import AI_MODELS_DIR, BUNDLED_MODELS_DIR, get_ai_models_status
 from app.converters.capabilities import detect_capabilities
 from app.meta import APP_AUTHOR, APP_COPYRIGHT, APP_DESCRIPTION, APP_NAME, APP_VERSION, GITHUB_REPO_URL
@@ -29,12 +29,14 @@ from app.models import UpdateStatus
 from app.services import CopyShiftCore, format_bytes, open_path_in_os
 from app.ui.theme import ThemePalette
 from app.ui.widgets import SegmentedControl, ToggleSwitch, clear_layout
+from app.ui.win_dwm import is_mica_supported
 
 
 class SettingsPage(QWidget):
     """Settings, appearance, local engines, and GitHub Releases updater page."""
 
     theme_changed = Signal(str)
+    mica_changed = Signal(bool)
     toast_requested = Signal(str, str)
 
     def __init__(self, core: CopyShiftCore, palette: ThemePalette, parent: Optional[QWidget] = None) -> None:
@@ -76,6 +78,10 @@ class SettingsPage(QWidget):
         ot = QLabel("Папка для готовых файлов")
         ot.setObjectName("SectionTitle")
         ol.addWidget(ot)
+        osub = QLabel("Сюда сохраняются готовые PDF, фото на документы и результаты ИИ-студии.")
+        osub.setObjectName("MutedLabel")
+        osub.setWordWrap(True)
+        ol.addWidget(osub)
 
         out_r = QHBoxLayout()
         self._edit_out = QLineEdit(str(get_output_dir()))
@@ -92,23 +98,39 @@ class SettingsPage(QWidget):
         out_r.addWidget(b_pick)
         out_r.addWidget(b_open)
         ol.addLayout(out_r)
+        ol.addStretch(1)
         top_row.addWidget(out_card, 3)
 
-        # Theme card
+        # Theme & Fluent appearance card
         th_card = QFrame()
         th_card.setObjectName("Card")
         tl = QVBoxLayout(th_card)
         tl.setContentsMargins(16, 14, 16, 14)
         tl.setSpacing(8)
-        tt = QLabel("Тема оформления")
+        tt = QLabel("Оформление · Fluent Blue")
         tt.setObjectName("SectionTitle")
         tl.addWidget(tt)
         self._seg_theme = SegmentedControl(
-            [("light", "Светлая"), ("dark", "Тёмная")],
-            initial=self._palette.name,
+            [("system", "Авто"), ("light", "Светлая"), ("dark", "Тёмная")],
+            initial=get_theme(),
         )
         self._seg_theme.changed.connect(self.theme_changed.emit)
         tl.addWidget(self._seg_theme)
+
+        mica_ok = is_mica_supported()
+        self._chk_mica = ToggleSwitch(
+            "Полупрозрачность Mica (Win 11)",
+            checked=get_mica_enabled() if mica_ok else False,
+        )
+        self._chk_mica.setEnabled(mica_ok)
+        self._chk_mica.toggled.connect(self.mica_changed.emit)
+        tl.addWidget(self._chk_mica)
+        if not mica_ok:
+            mica_note = QLabel("На Windows 10 используется нативный фон Fluent 2.")
+            mica_note.setObjectName("MutedLabel")
+            mica_note.setStyleSheet("font-size: 11px;")
+            tl.addWidget(mica_note)
+
         top_row.addWidget(th_card, 2)
         root.addLayout(top_row)
 
@@ -224,7 +246,7 @@ class SettingsPage(QWidget):
         al.setContentsMargins(16, 12, 16, 12)
         about_txt = QLabel(
             f"<b>{APP_NAME} v{APP_VERSION}</b> — {APP_DESCRIPTION}<br>"
-            f"<span style='font-size: 11.5px;'>Автор: {APP_AUTHOR}  ·  {APP_COPYRIGHT}  ·  Нативный интерфейс PySide6 (Qt 6)</span>"
+            f"<span style='font-size: 11.5px;'>Автор: {APP_AUTHOR}  ·  {APP_COPYRIGHT}  ·  Нативный интерфейс PySide6 · Windows 11 Fluent 2 Blue</span>"
         )
         about_txt.setWordWrap(True)
         b_gh = QPushButton("GitHub репозиторий")
@@ -260,6 +282,7 @@ class SettingsPage(QWidget):
         open_path_in_os(target)
 
     def refresh_engines(self) -> None:
+        self._edit_out.setText(str(get_output_dir()))
         clear_layout(self._eng_grid)
 
         caps = detect_capabilities()
@@ -417,8 +440,12 @@ class SettingsPage(QWidget):
         self._upd_badge.style().unpolish(self._upd_badge)
         self._upd_badge.style().polish(self._upd_badge)
 
+    def sync_theme_pref(self, pref: str) -> None:
+        if pref in ("system", "light", "dark"):
+            self._seg_theme.set_value(pref, emit=False)
+
     def apply_theme(self, palette: ThemePalette) -> None:
         self._palette = palette
-        self._seg_theme.set_value(palette.name, emit=False)
         self._seg_theme.set_theme(palette.is_dark, palette.accent)
+        self._chk_mica.set_theme(palette.accent, palette.is_dark, palette.text_secondary)
         self._chk_upd_start.set_theme(palette.accent, palette.is_dark, palette.text_secondary)

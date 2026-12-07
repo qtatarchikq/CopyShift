@@ -1,4 +1,4 @@
-"""Light Pro & Obsidian Dark Pro design system for CopyShift v2.0 (Inter + tonal layering)."""
+"""Microsoft Fluent 2 (WinUI 3 · Fluent Blue) Light & Dark design system for CopyShift."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -11,24 +11,27 @@ from app.config import ASSETS_DIR
 class ThemePalette:
     name: str
     is_dark: bool
-    shell_bg: str          # Unified outer frame + sidebar + titlebar
-    window_border: str
-    sheet_bg: str          # Floating elevated workspace canvas
-    sheet_border: str
-    inspector_bg: str      # Seamless right dock inside sheet
-    tile_bg: str           # Soft tonal tile (no heavy border!)
+    shell_bg: str             # SolidBackgroundFillColorBase (#F3F3F3 / #202020)
+    window_border: str        # SurfaceStrokeColorDefault
+    sheet_bg: str             # LayerFillColorDefault solid / translucent over Mica
+    sheet_bg_mica: str        # Translucent LayerFillColorDefault when Win11 Mica is active
+    sheet_border: str         # CardStrokeColorDefault
+    inspector_bg: str         # Secondary tonal layer inside workspace
+    tile_bg: str              # CardBackgroundFillColorSecondary / ControlFill
     tile_hover: str
-    surface: str
-    surface_alt: str
-    surface_hover: str
-    card_bg: str
-    card_border: str
-    hairline: str
-    border_strong: str
-    text: str
-    text_secondary: str
-    text_muted: str
-    accent: str
+    surface: str              # ControlFillColorDefault
+    surface_alt: str          # ControlFillColorSecondary
+    surface_hover: str        # SubtleFillColorSecondary
+    card_bg: str              # CardBackgroundFillColorDefault
+    card_border: str          # CardStrokeColorDefault
+    hairline: str             # DividerStrokeColorDefault
+    border_strong: str        # ControlStrokeColorDefault
+    control_edge_hi: str      # WinUI 3 elevation bevel (bottom in Light, top specular in Dark)
+    text: str                 # TextFillColorPrimary
+    text_secondary: str       # TextFillColorSecondary
+    text_muted: str           # TextFillColorTertiary
+    text_on_accent: str       # TextOnAccentFillColorPrimary (#FFFFFF Light / #000000 Dark!)
+    accent: str               # Fluent Blue Rest (#0067C0 Light / #60CDFF Dark)
     accent_top: str
     accent_bottom: str
     accent_hover_top: str
@@ -57,127 +60,163 @@ class ThemePalette:
     scrollbar_hover: str
 
 
-LIGHT_PRO_PALETTE = ThemePalette(
+# Official Microsoft WinUI 3 Light + Fluent Blue tokens (Common_themeresources_any.xaml)
+FLUENT_LIGHT_BLUE = ThemePalette(
     name="light",
     is_dark=False,
-    shell_bg="#EFF1F5",
-    window_border="#D5D9E2",
-    sheet_bg="#FFFFFF",
-    sheet_border="rgba(15, 23, 42, 0.085)",
-    inspector_bg="#F9FAFC",
-    tile_bg="#F4F5F9",
-    tile_hover="#ECEEF5",
+    shell_bg="#F3F3F3",
+    window_border="#D4D7DD",
+    sheet_bg="#FAFBFD",
+    sheet_bg_mica="rgba(255, 255, 255, 0.78)",
+    sheet_border="rgba(0, 0, 0, 0.07)",
+    inspector_bg="#F5F7FA",
+    tile_bg="#F3F5F8",
+    tile_hover="#EAEFF5",
     surface="#FFFFFF",
-    surface_alt="#F6F7FA",
-    surface_hover="#ECEEF4",
+    surface_alt="#F9F9F9",
+    surface_hover="rgba(0, 0, 0, 0.04)",
     card_bg="#FFFFFF",
-    card_border="rgba(15, 23, 42, 0.08)",
-    hairline="rgba(15, 23, 42, 0.075)",
-    border_strong="rgba(15, 23, 42, 0.14)",
-    text="#111318",
-    text_secondary="#454C59",
-    text_muted="#7A8291",
-    accent="#4F46E5",
-    accent_top="#5B54EE",
-    accent_bottom="#4338CA",
-    accent_hover_top="#4F46E5",
-    accent_hover_bottom="#3730A3",
-    accent_pressed="#312E81",
-    accent_edge="#3730A3",
-    accent_soft="#EEF0FF",
-    accent_text="#4338CA",
-    success="#059669",
-    success_soft="#E6F8F0",
-    warning="#D97706",
-    warning_soft="#FEF5E6",
-    danger="#DC2626",
-    danger_soft="#FEECEC",
-    amber_soft="#FEF3D9",
-    amber_ink="#B45309",
-    emerald_soft="#DFF7EC",
-    emerald_ink="#047857",
-    purple_soft="#EFEAFE",
-    purple_ink="#6D28D9",
-    slate_soft="#E9ECF2",
-    slate_ink="#475569",
-    canvas_bg="#EAECEF",
+    card_border="rgba(0, 0, 0, 0.068)",
+    hairline="rgba(0, 0, 0, 0.062)",
+    border_strong="rgba(0, 0, 0, 0.115)",
+    control_edge_hi="rgba(0, 0, 0, 0.21)",
+    text="#1A1A1A",
+    text_secondary="#525866",
+    text_muted="#717680",
+    text_on_accent="#FFFFFF",
+    accent="#0067C0",
+    accent_top="#0072D0",
+    accent_bottom="#0067C0",
+    accent_hover_top="#1975C5",
+    accent_hover_bottom="#126BBA",
+    accent_pressed="#00549E",
+    accent_edge="#00549E",
+    accent_soft="#E8F3FC",
+    accent_text="#004E8C",
+    success="#0F7B0F",
+    success_soft="#DFF6DD",
+    warning="#9D5D00",
+    warning_soft="#FFF4CE",
+    danger="#C42B1C",
+    danger_soft="#FDE7E9",
+    amber_soft="#FFF4CE",
+    amber_ink="#9D5D00",
+    emerald_soft="#DFF6DD",
+    emerald_ink="#0F7B0F",
+    purple_soft="#EEF1FF",
+    purple_ink="#005FB8",
+    slate_soft="rgba(0, 0, 0, 0.055)",
+    slate_ink="#525866",
+    canvas_bg="#EAEEF3",
     input_bg="#FFFFFF",
-    scrollbar_handle="rgba(15, 23, 42, 0.16)",
-    scrollbar_hover="rgba(15, 23, 42, 0.30)",
+    scrollbar_handle="rgba(0, 0, 0, 0.18)",
+    scrollbar_hover="rgba(0, 0, 0, 0.34)",
 )
 
-DARK_PRO_PALETTE = ThemePalette(
+# Official Microsoft WinUI 3 Dark + Fluent Blue tokens (Common_themeresources_any.xaml)
+FLUENT_DARK_BLUE = ThemePalette(
     name="dark",
     is_dark=True,
-    shell_bg="#0D0F14",
-    window_border="#242834",
-    sheet_bg="#14171F",
+    shell_bg="#202020",
+    window_border="#363636",
+    sheet_bg="#272727",
+    sheet_bg_mica="rgba(42, 42, 42, 0.72)",
     sheet_border="rgba(255, 255, 255, 0.075)",
-    inspector_bg="#11141B",
-    tile_bg="#1B1F2A",
-    tile_hover="#232836",
-    surface="#1A1E28",
-    surface_alt="#161A23",
-    surface_hover="#222735",
-    card_bg="#181C25",
+    inspector_bg="#232528",
+    tile_bg="#2F3033",
+    tile_hover="#383A3E",
+    surface="#323336",
+    surface_alt="#2B2C2F",
+    surface_hover="rgba(255, 255, 255, 0.065)",
+    card_bg="#2C2C2E",
     card_border="rgba(255, 255, 255, 0.075)",
-    hairline="rgba(255, 255, 255, 0.07)",
+    hairline="rgba(255, 255, 255, 0.075)",
     border_strong="rgba(255, 255, 255, 0.13)",
-    text="#F3F4F6",
-    text_secondary="#B8C0CE",
-    text_muted="#798294",
-    accent="#6366F1",
-    accent_top="#6F72F6",
-    accent_bottom="#4F46E5",
-    accent_hover_top="#6366F1",
-    accent_hover_bottom="#4338CA",
-    accent_pressed="#3730A3",
-    accent_edge="#4338CA",
-    accent_soft="rgba(99, 102, 241, 0.18)",
-    accent_text="#A5B4FC",
-    success="#10B981",
-    success_soft="rgba(16, 185, 129, 0.15)",
-    warning="#F59E0B",
-    warning_soft="rgba(245, 158, 11, 0.15)",
-    danger="#EF4444",
-    danger_soft="rgba(239, 68, 68, 0.16)",
-    amber_soft="rgba(245, 158, 11, 0.16)",
-    amber_ink="#FBBF24",
-    emerald_soft="rgba(16, 185, 129, 0.16)",
-    emerald_ink="#34D399",
-    purple_soft="rgba(139, 92, 246, 0.18)",
-    purple_ink="#C4B5FD",
-    slate_soft="rgba(148, 163, 184, 0.14)",
-    slate_ink="#CBD5E1",
-    canvas_bg="#0A0C10",
-    input_bg="#11141B",
-    scrollbar_handle="rgba(255, 255, 255, 0.15)",
-    scrollbar_hover="rgba(255, 255, 255, 0.28)",
+    control_edge_hi="rgba(255, 255, 255, 0.16)",
+    text="#FFFFFF",
+    text_secondary="#CFCFCF",
+    text_muted="#9A9A9A",
+    text_on_accent="#000000",
+    accent="#60CDFF",
+    accent_top="#6AD1FF",
+    accent_bottom="#4CC2FF",
+    accent_hover_top="#56BCEB",
+    accent_hover_bottom="#43B0E4",
+    accent_pressed="#3697C7",
+    accent_edge="#4CC2FF",
+    accent_soft="rgba(96, 205, 255, 0.15)",
+    accent_text="#99EBFF",
+    success="#6CCB5F",
+    success_soft="rgba(108, 203, 95, 0.16)",
+    warning="#FCE100",
+    warning_soft="rgba(252, 225, 0, 0.15)",
+    danger="#FF99A4",
+    danger_soft="rgba(255, 153, 164, 0.16)",
+    amber_soft="rgba(252, 225, 0, 0.14)",
+    amber_ink="#FCE100",
+    emerald_soft="rgba(108, 203, 95, 0.16)",
+    emerald_ink="#6CCB5F",
+    purple_soft="rgba(96, 205, 255, 0.16)",
+    purple_ink="#99EBFF",
+    slate_soft="rgba(255, 255, 255, 0.08)",
+    slate_ink="#CFCFCF",
+    canvas_bg="#1A1A1C",
+    input_bg="#2B2B2D",
+    scrollbar_handle="rgba(255, 255, 255, 0.18)",
+    scrollbar_hover="rgba(255, 255, 255, 0.34)",
 )
 
+# Backwards-compatible aliases
+LIGHT_PRO_PALETTE = FLUENT_LIGHT_BLUE
+DARK_PRO_PALETTE = FLUENT_DARK_BLUE
+
 PALETTES: Dict[str, ThemePalette] = {
-    "light": LIGHT_PRO_PALETTE,
-    "dark": DARK_PRO_PALETTE,
+    "light": FLUENT_LIGHT_BLUE,
+    "dark": FLUENT_DARK_BLUE,
 }
 
 
 def get_palette(theme_name: str) -> ThemePalette:
-    return PALETTES.get(theme_name, LIGHT_PRO_PALETTE)
+    return PALETTES.get(theme_name, FLUENT_LIGHT_BLUE)
 
 
-def build_stylesheet(p: ThemePalette, font_family: str = "Inter") -> str:
-    check_url = (ASSETS_DIR / "check_white.svg").as_posix()
-    chevron_url = (ASSETS_DIR / "chevron_down.svg").as_posix()
+def build_stylesheet(p: ThemePalette, font_family: str = "Segoe UI Variable Text", mica_active: bool = False) -> str:
+    check_url = (ASSETS_DIR / ("check_black.svg" if p.is_dark else "check_white.svg")).as_posix()
+    chevron_url = (ASSETS_DIR / ("chevron_down_light.svg" if p.is_dark else "chevron_down.svg")).as_posix()
+    chevron_up_url = (ASSETS_DIR / ("chevron_up_light.svg" if p.is_dark else "chevron_up.svg")).as_posix()
+
+    root_bg = "transparent" if mica_active else p.shell_bg
+    sheet_fill = p.sheet_bg_mica if mica_active else p.sheet_bg
+    # Signature WinUI 3 elevation bevel: darker bottom border in Light, lighter top highlight in Dark
+    if p.is_dark:
+        ctrl_bevel = f"border: 1px solid {p.border_strong}; border-top: 1px solid {p.control_edge_hi};"
+        input_bevel = f"border: 1px solid {p.border_strong}; border-bottom: 1.5px solid rgba(255, 255, 255, 0.38);"
+        primary_bevel = f"border: 1px solid {p.accent_edge}; border-top: 1px solid rgba(255, 255, 255, 0.35);"
+        toast_bg = "#2C2C2E"
+        toast_border = "rgba(255, 255, 255, 0.12)"
+        tooltip_bg = "#2C2C2E"
+        tooltip_fg = "#FFFFFF"
+        tooltip_border = "rgba(255, 255, 255, 0.12)"
+    else:
+        ctrl_bevel = f"border: 1px solid {p.border_strong}; border-bottom: 1px solid {p.control_edge_hi};"
+        input_bevel = f"border: 1px solid {p.border_strong}; border-bottom: 1.5px solid rgba(0, 0, 0, 0.36);"
+        primary_bevel = f"border: 1px solid {p.accent_edge}; border-bottom: 1px solid rgba(0, 0, 0, 0.35);"
+        toast_bg = "#FFFFFF"
+        toast_border = "rgba(0, 0, 0, 0.12)"
+        tooltip_bg = "#FFFFFF"
+        tooltip_fg = "#1A1A1A"
+        tooltip_border = "rgba(0, 0, 0, 0.12)"
+
     return f"""
-/* ==== Base Typography (Inter Pro) ==== */
+/* ==== Base Typography (Windows 11 Fluent 2) ==== */
 QWidget {{
-    font-family: "{font_family}", "Segoe UI", sans-serif;
+    font-family: "{font_family}", "Inter", "Segoe UI", sans-serif;
     font-size: 13px;
     color: {p.text};
 }}
 
 QMainWindow, #AppRootFrame {{
-    background-color: {p.shell_bg};
+    background-color: {root_bg};
 }}
 
 #AppRootFrame {{
@@ -190,24 +229,24 @@ QMainWindow, #AppRootFrame {{
     border-radius: 0px;
 }}
 
-/* ==== Unified Seamless Titlebar ==== */
+/* ==== Fluent 2 Frameless Titlebar ==== */
 #CustomTitleBar {{
     background-color: transparent;
     border: none;
 }}
 
 #BrandNameLabel {{
-    font-size: 14px;
+    font-size: 13.5px;
     font-weight: 700;
     color: {p.text};
-    letter-spacing: -0.3px;
+    letter-spacing: -0.2px;
 }}
 
 #VersionChip {{
     background-color: {p.accent_soft};
     color: {p.accent_text};
-    border-radius: 8px;
-    padding: 2px 7px;
+    border-radius: 5px;
+    padding: 2px 6px;
     font-size: 10.5px;
     font-weight: 700;
 }}
@@ -222,7 +261,7 @@ QMainWindow, #AppRootFrame {{
     background-color: {p.success_soft};
     color: {p.success};
     border: none;
-    border-radius: 10px;
+    border-radius: 6px;
     padding: 3px 10px;
     font-size: 11px;
     font-weight: 600;
@@ -232,7 +271,7 @@ QMainWindow, #AppRootFrame {{
     background-color: {p.accent_soft};
     color: {p.accent_text};
     border: 1px solid {p.accent};
-    border-radius: 10px;
+    border-radius: 6px;
     padding: 3px 10px;
     font-size: 11px;
     font-weight: 600;
@@ -240,40 +279,53 @@ QMainWindow, #AppRootFrame {{
 
 #TitleUpdateChip:hover {{
     background-color: {p.accent};
-    color: #FFFFFF;
+    color: {p.text_on_accent};
 }}
 
 QPushButton#TitleIconBtn {{
     background: transparent;
     border: none;
-    border-radius: 7px;
-    padding: 0px;
-    min-width: 30px;
-    max-width: 30px;
-    min-height: 28px;
-    max-height: 28px;
+    border-radius: 6px;
+    min-width: 34px;
+    max-width: 34px;
+    min-height: 30px;
+    max-height: 30px;
 }}
 
 QPushButton#TitleIconBtn:hover {{
     background-color: {p.surface_hover};
 }}
 
+QPushButton#TitleCaptionBtn {{
+    background: transparent;
+    border: none;
+    border-radius: 0px;
+    min-width: 44px;
+    max-width: 44px;
+    min-height: 36px;
+    max-height: 36px;
+}}
+
+QPushButton#TitleCaptionBtn:hover {{
+    background-color: {p.surface_hover};
+}}
+
 QPushButton#TitleCloseBtn {{
     background: transparent;
     border: none;
-    border-radius: 7px;
-    padding: 0px;
-    min-width: 32px;
-    max-width: 32px;
-    min-height: 28px;
-    max-height: 28px;
+    border-radius: 6px;
+    min-width: 42px;
+    max-width: 42px;
+    min-height: 32px;
+    max-height: 32px;
 }}
 
 QPushButton#TitleCloseBtn:hover {{
-    background-color: {p.danger};
+    background-color: #C42B1C;
+    color: #FFFFFF;
 }}
 
-/* ==== Left Sidebar Navigation (Seamless Rail) ==== */
+/* ==== WinUI 3 NavigationView Sidebar ==== */
 #NavSidebar {{
     background-color: transparent;
     border: none;
@@ -281,16 +333,30 @@ QPushButton#TitleCloseBtn:hover {{
 
 #NavSectionHeader {{
     color: {p.text_muted};
-    font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 0.8px;
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.4px;
     padding: 10px 12px 4px 12px;
+}}
+
+QPushButton#NavToggleBtn {{
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    min-width: 36px;
+    max-width: 36px;
+    min-height: 34px;
+    max-height: 34px;
+}}
+
+QPushButton#NavToggleBtn:hover {{
+    background-color: {p.surface_hover};
 }}
 
 QPushButton#NavItemBtn {{
     background: transparent;
     border: none;
-    border-radius: 9px;
+    border-radius: 6px;
     padding: 7px 10px;
     text-align: left;
     color: {p.text_secondary};
@@ -304,8 +370,8 @@ QPushButton#NavItemBtn:hover {{
 }}
 
 QPushButton#NavItemBtn[active="true"] {{
-    background-color: {p.surface};
-    border: 1px solid {p.card_border};
+    background-color: {p.surface_hover};
+    border: none;
     color: {p.text};
 }}
 
@@ -314,15 +380,15 @@ QPushButton#NavItemBtn[upcoming="true"] {{
 }}
 
 QPushButton#NavItemBtn[upcoming="true"][active="true"] {{
-    background-color: {p.surface};
-    border: 1px solid {p.card_border};
+    background-color: {p.surface_hover};
+    border: none;
     color: {p.text};
 }}
 
 #NavBadge {{
     background-color: {p.accent_soft};
     color: {p.accent_text};
-    border-radius: 7px;
+    border-radius: 5px;
     padding: 1px 6px;
     font-size: 10px;
     font-weight: 700;
@@ -331,7 +397,7 @@ QPushButton#NavItemBtn[upcoming="true"][active="true"] {{
 #NavBadgeGreen {{
     background-color: {p.success_soft};
     color: {p.success};
-    border-radius: 7px;
+    border-radius: 5px;
     padding: 1px 6px;
     font-size: 10px;
     font-weight: 700;
@@ -340,7 +406,7 @@ QPushButton#NavItemBtn[upcoming="true"][active="true"] {{
 #NavSoonBadge {{
     background-color: {p.slate_soft};
     color: {p.text_muted};
-    border-radius: 6px;
+    border-radius: 5px;
     padding: 1px 6px;
     font-size: 9.5px;
     font-weight: 600;
@@ -352,57 +418,57 @@ QPushButton#NavItemBtn[upcoming="true"][active="true"] {{
     padding: 4px 12px;
 }}
 
-/* ==== Floating Elevated Workspace Sheet (Linear / Figma Light Pro!) ==== */
+/* ==== WinUI 3 Layered Content Sheet (LayerFillColorDefault) ==== */
 #WorkspaceSheet {{
-    background-color: {p.sheet_bg};
+    background-color: {sheet_fill};
     border: 1px solid {p.sheet_border};
-    border-radius: 14px;
+    border-radius: 10px;
 }}
 
 #SubNavBar {{
-    background-color: {p.sheet_bg};
+    background-color: transparent;
     border-bottom: 1px solid {p.hairline};
-    border-top-left-radius: 14px;
-    border-top-right-radius: 14px;
+    border-top-left-radius: 10px;
+    border-top-right-radius: 10px;
 }}
 
 #InspectorPane {{
     background-color: {p.inspector_bg};
     border: none;
     border-left: 1px solid {p.hairline};
-    border-top-right-radius: 13px;
-    border-bottom-right-radius: 13px;
+    border-top-right-radius: 9px;
+    border-bottom-right-radius: 9px;
 }}
 
-/* ==== Hairline-Separated Cards & Surfaces ==== */
+/* ==== WinUI 3 Cards & Surfaces (8px Radius) ==== */
 #Card, #HistoryCard, #RoadmapCard, #ResultCard {{
     background-color: {p.card_bg};
     border: 1px solid {p.card_border};
-    border-radius: 12px;
+    border-radius: 8px;
 }}
 
 #TonalCard {{
     background-color: {p.tile_bg};
-    border: none;
-    border-radius: 11px;
+    border: 1px solid {p.hairline};
+    border-radius: 8px;
 }}
 
 #QueueItemCard {{
-    background-color: {p.tile_bg};
-    border: 1px solid transparent;
-    border-radius: 10px;
+    background-color: {p.card_bg};
+    border: 1px solid {p.card_border};
+    border-radius: 7px;
 }}
 
 #QueueItemCard:hover {{
     background-color: {p.tile_hover};
-    border-color: {p.card_border};
+    border-color: {p.border_strong};
 }}
 
 #PageTitle {{
-    font-size: 20px;
-    font-weight: 700;
+    font-size: 21px;
+    font-weight: 600;
     color: {p.text};
-    letter-spacing: -0.4px;
+    letter-spacing: -0.3px;
 }}
 
 #PageSubtitle {{
@@ -412,20 +478,20 @@ QPushButton#NavItemBtn[upcoming="true"][active="true"] {{
 
 #SectionTitle {{
     font-size: 14px;
-    font-weight: 700;
+    font-weight: 600;
     color: {p.text};
-    letter-spacing: -0.2px;
+    letter-spacing: -0.1px;
 }}
 
 #MicroHeader {{
-    font-size: 10.5px;
-    font-weight: 700;
-    letter-spacing: 0.65px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.35px;
     color: {p.text_muted};
 }}
 
 #FieldLabel {{
-    font-size: 11.5px;
+    font-size: 12px;
     font-weight: 600;
     color: {p.text_secondary};
 }}
@@ -437,8 +503,8 @@ QPushButton#NavItemBtn[upcoming="true"][active="true"] {{
 
 #ActiveModeBar {{
     background-color: {p.accent_soft};
-    border: none;
-    border-radius: 9px;
+    border: 1px solid {p.hairline};
+    border-radius: 6px;
 }}
 
 #ActiveModeLabel {{
@@ -447,18 +513,18 @@ QPushButton#NavItemBtn[upcoming="true"][active="true"] {{
     font-weight: 600;
 }}
 
-/* ==== Tonal Borderless Preset Tiles (Zero Clutter!) ==== */
+/* ==== WinUI 3 Preset Action Tiles ==== */
 QPushButton#PresetBtn {{
-    background-color: {p.tile_bg};
-    border: 1px solid transparent;
-    border-radius: 11px;
+    background-color: {p.card_bg};
+    {ctrl_bevel}
+    border-radius: 8px;
     padding: 8px 9px;
     text-align: left;
     color: {p.text};
 }}
 
 QPushButton#PresetBtn:hover {{
-    background-color: {p.surface};
+    background-color: {p.surface_alt};
     border-color: {p.border_strong};
 }}
 
@@ -469,9 +535,9 @@ QPushButton#PresetBtn[selected="true"] {{
 
 /* ==== Step Pills ==== */
 #StepPill {{
-    background-color: {p.surface};
+    background-color: {p.card_bg};
     border: 1px solid {p.card_border};
-    border-radius: 9px;
+    border-radius: 7px;
     padding: 5px 10px;
 }}
 
@@ -487,13 +553,13 @@ QPushButton#PresetBtn[selected="true"] {{
     max-height: 18px;
 }}
 
-/* ==== Specular Tactile Primary & Secondary Buttons ==== */
+/* ==== WinUI 3 Accent & Standard Buttons (6px Radius + Elevation Bevel) ==== */
 QPushButton#PrimaryBtn {{
     background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {p.accent_top}, stop:1 {p.accent_bottom});
-    color: #FFFFFF;
-    border: 1px solid {p.accent_edge};
-    border-radius: 10px;
-    padding: 9px 16px;
+    color: {p.text_on_accent};
+    {primary_bevel}
+    border-radius: 6px;
+    padding: 8px 16px;
     font-size: 13px;
     font-weight: 600;
 }}
@@ -508,23 +574,27 @@ QPushButton#PrimaryBtn:pressed {{
 
 QPushButton#PrimaryBtn:disabled {{
     background-color: {p.tile_bg};
-    border-color: {p.hairline};
+    border: 1px solid {p.hairline};
     color: {p.text_muted};
 }}
 
 QPushButton#SecondaryBtn {{
     background-color: {p.surface};
     color: {p.text};
-    border: 1px solid {p.border_strong};
-    border-radius: 9px;
-    padding: 7px 12px;
+    {ctrl_bevel}
+    border-radius: 6px;
+    padding: 6px 12px;
     font-size: 12.5px;
-    font-weight: 600;
+    font-weight: 500;
 }}
 
 QPushButton#SecondaryBtn:hover {{
-    background-color: {p.surface_alt};
-    border-color: {p.accent};
+    background-color: {p.tile_hover};
+}}
+
+QPushButton#SecondaryBtn:pressed {{
+    background-color: {p.tile_bg};
+    border-color: {p.hairline};
 }}
 
 QPushButton#SecondaryBtn:disabled {{
@@ -536,10 +606,10 @@ QPushButton#GhostBtn {{
     background: transparent;
     color: {p.text_secondary};
     border: none;
-    border-radius: 8px;
+    border-radius: 6px;
     padding: 5px 9px;
     font-size: 12px;
-    font-weight: 600;
+    font-weight: 500;
 }}
 
 QPushButton#GhostBtn:hover {{
@@ -547,40 +617,58 @@ QPushButton#GhostBtn:hover {{
     color: {p.text};
 }}
 
+QPushButton#GhostBtn:disabled {{
+    background: transparent;
+    color: {p.text_muted};
+}}
+
 QPushButton#DangerBtn {{
     background-color: {p.danger_soft};
     color: {p.danger};
-    border: none;
-    border-radius: 9px;
-    padding: 7px 12px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 6px 12px;
     font-size: 12px;
     font-weight: 600;
 }}
 
 QPushButton#DangerBtn:hover {{
     background-color: {p.danger};
-    color: #FFFFFF;
+    color: {p.text_on_accent};
+}}
+
+QPushButton#DangerBtn:disabled {{
+    background-color: {p.tile_bg};
+    color: {p.text_muted};
+    border: 1px solid {p.hairline};
 }}
 
 QPushButton#SuccessBtn {{
     background-color: {p.success};
-    color: #FFFFFF;
+    color: {p.text_on_accent};
     border: none;
-    border-radius: 9px;
-    padding: 8px 14px;
+    border-radius: 6px;
+    padding: 7px 14px;
     font-size: 12.5px;
     font-weight: 600;
 }}
 
 QPushButton#SuccessBtn:hover {{
-    background-color: #047857;
+    background-color: #0D6B0D;
+    color: #FFFFFF;
+}}
+
+QPushButton#SuccessBtn:disabled {{
+    background-color: {p.tile_bg};
+    color: {p.text_muted};
+    border: 1px solid {p.hairline};
 }}
 
 /* ==== Format Pill Tiles ==== */
 QPushButton#FormatCardBtn {{
-    background-color: {p.tile_bg};
-    border: 1px solid transparent;
-    border-radius: 9px;
+    background-color: {p.surface};
+    {ctrl_bevel}
+    border-radius: 6px;
     padding: 7px 8px;
     text-align: center;
     color: {p.text_secondary};
@@ -589,8 +677,7 @@ QPushButton#FormatCardBtn {{
 }}
 
 QPushButton#FormatCardBtn:hover {{
-    background-color: {p.surface};
-    border-color: {p.border_strong};
+    background-color: {p.tile_hover};
     color: {p.text};
 }}
 
@@ -600,7 +687,13 @@ QPushButton#FormatCardBtn:checked {{
     color: {p.accent_text};
 }}
 
-/* ==== Seamless Borderless Inspector Disclosures ==== */
+QPushButton#FormatCardBtn:disabled {{
+    background-color: {p.tile_bg};
+    border: 1px solid {p.hairline};
+    color: {p.text_muted};
+}}
+
+/* ==== Seamless WinUI 3 Expander Disclosures ==== */
 #InspectorSection {{
     background: transparent;
     border: none;
@@ -611,7 +704,7 @@ QPushButton#FormatCardBtn:checked {{
 QPushButton#InspectorHeader {{
     background: transparent;
     border: none;
-    border-radius: 8px;
+    border-radius: 6px;
     padding: 6px 4px;
     text-align: left;
     color: {p.text};
@@ -631,9 +724,9 @@ QPushButton#InspectorHeader:hover {{
 
 /* ==== Swatch Buttons ==== */
 QPushButton#SwatchBtn {{
-    background-color: {p.tile_bg};
-    border: 1px solid transparent;
-    border-radius: 8px;
+    background-color: {p.surface};
+    {ctrl_bevel}
+    border-radius: 6px;
     padding: 5px 4px;
     color: {p.text_secondary};
     font-size: 11.5px;
@@ -641,8 +734,7 @@ QPushButton#SwatchBtn {{
 }}
 
 QPushButton#SwatchBtn:hover {{
-    background-color: {p.surface};
-    border-color: {p.border_strong};
+    background-color: {p.tile_hover};
 }}
 
 QPushButton#SwatchBtn:checked {{
@@ -651,20 +743,71 @@ QPushButton#SwatchBtn:checked {{
     color: {p.accent_text};
 }}
 
-/* ==== Clean Modern Inputs ==== */
+/* ==== Signature WinUI 3 Inputs (Bottom Fluent Blue Focus Bar!) ==== */
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
     background-color: {p.input_bg};
     color: {p.text};
-    border: 1px solid {p.border_strong};
-    border-radius: 8px;
+    {input_bevel}
+    border-radius: 6px;
     padding: 6px 9px;
     min-height: 18px;
     selection-background-color: {p.accent};
-    selection-color: #FFFFFF;
+    selection-color: {p.text_on_accent};
+}}
+
+QLineEdit:hover, QComboBox:hover, QSpinBox:hover, QDoubleSpinBox:hover {{
+    background-color: {p.surface_alt};
 }}
 
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
-    border: 1.5px solid {p.accent};
+    background-color: {p.input_bg};
+    border: 1px solid {p.border_strong};
+    border-bottom: 2px solid {p.accent};
+}}
+
+QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {{
+    background-color: {p.tile_bg};
+    color: {p.text_muted};
+    border: 1px solid {p.hairline};
+}}
+
+QSpinBox, QDoubleSpinBox {{
+    padding-right: 22px;
+}}
+
+QSpinBox::up-button, QDoubleSpinBox::up-button {{
+    subcontrol-origin: border;
+    subcontrol-position: top right;
+    width: 20px;
+    border: none;
+    border-top-right-radius: 5px;
+    background: transparent;
+}}
+
+QSpinBox::down-button, QDoubleSpinBox::down-button {{
+    subcontrol-origin: border;
+    subcontrol-position: bottom right;
+    width: 20px;
+    border: none;
+    border-bottom-right-radius: 5px;
+    background: transparent;
+}}
+
+QSpinBox::up-button:hover, QSpinBox::down-button:hover,
+QDoubleSpinBox::up-button:hover, QDoubleSpinBox::down-button:hover {{
+    background-color: {p.surface_hover};
+}}
+
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{
+    image: url("{chevron_up_url}");
+    width: 11px;
+    height: 11px;
+}}
+
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{
+    image: url("{chevron_url}");
+    width: 11px;
+    height: 11px;
 }}
 
 QComboBox::drop-down {{
@@ -679,10 +822,10 @@ QComboBox::down-arrow {{
 }}
 
 QComboBox QAbstractItemView {{
-    background-color: {p.surface};
+    background-color: {p.card_bg};
     color: {p.text};
     border: 1px solid {p.border_strong};
-    border-radius: 9px;
+    border-radius: 8px;
     padding: 4px;
     selection-background-color: {p.accent_soft};
     selection-color: {p.accent_text};
@@ -695,9 +838,9 @@ QCheckBox {{
 }}
 
 QCheckBox::indicator {{
-    width: 17px;
-    height: 17px;
-    border-radius: 5px;
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
     border: 1.5px solid {p.border_strong};
     background-color: {p.input_bg};
 }}
@@ -708,22 +851,20 @@ QCheckBox::indicator:checked {{
     image: url("{check_url}");
 }}
 
-/* ==== Progress Bar ==== */
+/* ==== WinUI 3 Thin Progress Bar ==== */
 QProgressBar {{
-    background-color: {p.tile_bg};
+    background-color: {p.slate_soft};
     border: none;
-    border-radius: 5px;
+    border-radius: 3px;
     text-align: center;
-    color: {p.text_secondary};
-    font-size: 10.5px;
-    font-weight: 600;
-    min-height: 10px;
-    max-height: 12px;
+    color: transparent;
+    min-height: 5px;
+    max-height: 5px;
 }}
 
 QProgressBar::chunk {{
     background-color: {p.accent};
-    border-radius: 5px;
+    border-radius: 3px;
 }}
 
 /* ==== Scrollbars & Lists ==== */
@@ -770,11 +911,33 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
     height: 0px;
 }}
 
-/* ==== Status Pills ==== */
+QScrollBar:horizontal {{
+    background: transparent;
+    height: 7px;
+    margin: 1px 2px;
+}}
+
+QScrollBar::handle:horizontal {{
+    background-color: {p.scrollbar_handle};
+    border-radius: 3.5px;
+    min-width: 28px;
+}}
+
+QScrollBar::handle:horizontal:hover {{
+    background-color: {p.scrollbar_hover};
+}}
+
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal,
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{
+    background: none;
+    width: 0px;
+}}
+
+/* ==== WinUI 3 Semantic Badges ==== */
 #PillInfo {{
     background-color: {p.accent_soft};
     color: {p.accent_text};
-    border-radius: 7px;
+    border-radius: 5px;
     padding: 2px 8px;
     font-size: 11px;
     font-weight: 600;
@@ -783,7 +946,7 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
 #PillSuccess {{
     background-color: {p.success_soft};
     color: {p.success};
-    border-radius: 7px;
+    border-radius: 5px;
     padding: 2px 8px;
     font-size: 11px;
     font-weight: 600;
@@ -792,7 +955,7 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
 #PillWarning {{
     background-color: {p.warning_soft};
     color: {p.warning};
-    border-radius: 7px;
+    border-radius: 5px;
     padding: 2px 8px;
     font-size: 11px;
     font-weight: 600;
@@ -801,7 +964,7 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
 #PillDanger {{
     background-color: {p.danger_soft};
     color: {p.danger};
-    border-radius: 7px;
+    border-radius: 5px;
     padding: 2px 8px;
     font-size: 11px;
     font-weight: 600;
@@ -810,17 +973,17 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
 #PillNeutral {{
     background-color: {p.slate_soft};
     color: {p.slate_ink};
-    border-radius: 7px;
+    border-radius: 5px;
     padding: 2px 8px;
     font-size: 11px;
     font-weight: 600;
 }}
 
-/* ==== High-Contrast Sonner/Linear Floating Toast ==== */
+/* ==== WinUI 3 InfoBar Toast ==== */
 #ToastWidget {{
-    background-color: #161822;
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    border-radius: 10px;
+    background-color: {toast_bg};
+    border: 1px solid {toast_border};
+    border-radius: 8px;
 }}
 
 QDialog {{
@@ -829,10 +992,10 @@ QDialog {{
 }}
 
 QToolTip {{
-    background-color: #161822;
-    color: #F8FAFC;
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    border-radius: 7px;
+    background-color: {tooltip_bg};
+    color: {tooltip_fg};
+    border: 1px solid {tooltip_border};
+    border-radius: 6px;
     padding: 5px 9px;
     font-size: 12px;
 }}

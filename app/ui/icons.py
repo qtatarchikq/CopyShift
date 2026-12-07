@@ -10,9 +10,20 @@ from PySide6.QtSvg import QSvgRenderer
 
 _SVGS: Dict[str, str] = {
     "brand": """<svg viewBox="0 0 28 28" fill="none">
-      <rect x="2" y="2" width="24" height="24" rx="7" fill="{accent}"/>
+      <defs>
+        <linearGradient id="fb" x1="0" y1="0" x2="28" y2="28" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#0078D4"/>
+          <stop offset="100%" stop-color="#005FB8"/>
+        </linearGradient>
+      </defs>
+      <rect x="2" y="2" width="24" height="24" rx="6.5" fill="url(#fb)"/>
       <path d="M9 11.5L13 7.5L17 11.5M13 7.5V16.5" stroke="#FFFFFF" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
-      <path d="M19 16.5L15 20.5L11 16.5M15 20.5V11.5" stroke="#BFDBFE" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M19 16.5L15 20.5L11 16.5M15 20.5V11.5" stroke="#BAE6FD" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>""",
+    "menu": """<svg viewBox="0 0 20 20" fill="none" stroke="{color}" stroke-width="1.65" stroke-linecap="round">
+      <line x1="3" y1="5.5" x2="17" y2="5.5"/>
+      <line x1="3" y1="10" x2="17" y2="10"/>
+      <line x1="3" y1="14.5" x2="17" y2="14.5"/>
     </svg>""",
     "convert": """<svg viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
       <path d="M7 16V4m0 0L3 8m4-4 4 4"/>
@@ -167,7 +178,7 @@ _SVGS: Dict[str, str] = {
 
 
 @lru_cache(maxsize=256)
-def svg_pixmap(name: str, color: str = "#334155", size: int = 18, accent: str = "#2563EB") -> QPixmap:
+def svg_pixmap(name: str, color: str = "#334155", size: int = 18, accent: str = "#0067C0") -> QPixmap:
     tpl = _SVGS.get(name, _SVGS["file"])
     xml = tpl.format(color=color, accent=accent).encode("utf-8")
     renderer = QSvgRenderer(QByteArray(xml))
@@ -183,7 +194,7 @@ def svg_pixmap(name: str, color: str = "#334155", size: int = 18, accent: str = 
     return pm
 
 
-def svg_icon(name: str, color: str = "#334155", size: int = 18, accent: str = "#2563EB") -> QIcon:
+def svg_icon(name: str, color: str = "#334155", size: int = 18, accent: str = "#0067C0") -> QIcon:
     return QIcon(svg_pixmap(name, color=color, size=size, accent=accent))
 
 

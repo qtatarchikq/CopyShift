@@ -514,6 +514,14 @@ class GitHubUpdaterService:
     def _download_worker(self, dl_url: str, chk_url: str, asset_name: str, mode: str) -> None:
         update_dir = Path(tempfile.gettempdir()) / "CopyShift_Updates"
         update_dir.mkdir(parents=True, exist_ok=True)
+        # Clean stale aborted .part downloads older than 1 hour
+        now_ts = time.time()
+        for old_part in update_dir.glob("*.part"):
+            try:
+                if now_ts - old_part.stat().st_mtime > 3600:
+                    old_part.unlink(missing_ok=True)
+            except OSError:
+                pass
         safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(asset_name).name)
         if not safe_name.lower().endswith(".exe"):
             safe_name += ".exe"
@@ -550,6 +558,8 @@ class GitHubUpdaterService:
                 downloaded = 0
                 with part_path.open("wb") as out_f:
                     while True:
+                        if self._shutdown_event.is_set():
+                            raise InterruptedError("Загрузка обновления прервана при закрытии программы.")
                         chunk = resp.read(128 * 1024)
                         if not chunk:
                             break
@@ -565,6 +575,10 @@ class GitHubUpdaterService:
                                 self._state.progress_pct = pct
                                 snap = self._state.model_copy(deep=True)
                             self._emit(snap)
+
+            if self._shutdown_event.is_set():
+                part_path.unlink(missing_ok=True)
+                return
 
             # Validate Windows PE header ('MZ') and non-trivial file size
             if not part_path.is_file() or part_path.stat().st_size < 1024 * 1024:
@@ -662,6 +676,8 @@ class GitHubUpdaterService:
                     self._state.message = "Установщик запущен! После завершения он автоматически откроет CopyShift."
                     snap_dev = self._state.model_copy(deep=True)
                 self._emit(snap_dev)
+        except InterruptedError:
+            part_path.unlink(missing_ok=True)
         except Exception as exc:
             part_path.unlink(missing_ok=True)
             with self._lock:

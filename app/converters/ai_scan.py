@@ -406,7 +406,8 @@ def process_scan_image(
             )
         warped = warp_document_perspective(img, used_corners, lock_a4=lock_a4)
     else:
-        warped = flatten_to_rgb(img).copy()
+        flat = flatten_to_rgb(img)
+        warped = flat.copy() if flat is img else flat
 
     try:
         cleaned = clean_scan_image(warped, mode=clean_mode, strength=strength, sharpen=sharpen)
@@ -438,7 +439,7 @@ def save_scan_image_file(
             quality=quality,
             page_size="a4_auto",
             fit_mode="contain",
-            page_margin_mm=5.0,
+            page_margin_mm=5,
         )
         pdf_doc = pymupdf.open()
         try:

@@ -103,7 +103,7 @@ def create_pdf_thumbnail(src_path: Path, thumb_path: Path, max_size: int = 240) 
 
 
 def parse_page_range(spec: str, total_pages: int) -> List[int]:
-    spec = (spec or "").strip()
+    spec = (spec or "").strip().replace("\u2013", "-").replace("\u2014", "-")
     if not spec:
         return list(range(total_pages))
 
@@ -447,15 +447,21 @@ def pdf_to_docx(
             for block in blocks:
                 btype = block.get("type")
                 if btype == 0:
-                    para = word_doc.add_paragraph()
-                    para.paragraph_format.space_after = Pt(4)
+                    para = None
                     for line_idx, line in enumerate(block.get("lines", [])):
-                        if line_idx > 0:
-                            para.add_run("\n")
+                        line_spans = []
                         for span in line.get("spans", []):
                             txt = _XML_ILLEGAL_RE.sub("", span.get("text", ""))
-                            if not txt:
-                                continue
+                            if txt:
+                                line_spans.append((txt, span))
+                        if not line_spans:
+                            continue
+                        if para is None:
+                            para = word_doc.add_paragraph()
+                            para.paragraph_format.space_after = Pt(4)
+                        elif line_idx > 0:
+                            para.add_run("\n")
+                        for txt, span in line_spans:
                             has_content = True
                             run = para.add_run(txt)
                             size = span.get("size", 11)

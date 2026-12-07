@@ -1,11 +1,11 @@
-"""Native modal dialogs for CopyShift v2.0 (PDF/Image Preview and Custom Preset creation)."""
+"""Native modal dialogs for CopyShift (PDF/Image Preview and Custom Preset creation)."""
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Optional
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtGui import QImage, QKeyEvent, QPixmap
 from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
@@ -13,8 +13,10 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -24,6 +26,15 @@ from app.converters.images import load_image
 from app.converters.pdf_tools import _get_pymupdf, release_pdf_memory
 from app.services import copy_artifact_to_dest, format_bytes, open_path_in_os, reveal_in_explorer
 from app.ui.widgets import pil_to_qpixmap
+from app.ui.win_dwm import apply_windows_dwm_style
+
+
+def _is_parent_dark(parent: Optional[QWidget]) -> bool:
+    if parent is None:
+        return False
+    win = parent.window()
+    pal = getattr(win, "_palette", None) or getattr(parent, "_palette", None)
+    return bool(getattr(pal, "is_dark", False))
 
 
 class NativePreviewDialog(QDialog):
@@ -33,6 +44,7 @@ class NativePreviewDialog(QDialog):
         super().__init__(parent)
         self._path = Path(file_path)
         self._ext = self._path.suffix.lower().lstrip(".")
+        self._dark = _is_parent_dark(parent)
         self._pdf_doc = None
         self._page_index = 0
         self._page_count = 1
@@ -56,13 +68,18 @@ class NativePreviewDialog(QDialog):
         top_lay.setSpacing(8)
 
         size_str = format_bytes(self._path.stat().st_size) if self._path.is_file() else ""
-        self._name_lbl = QLabel(f"{title or self._path.name}  ·  {size_str}")
+        full_title = f"{title or self._path.name}  ·  {size_str}" if size_str else (title or self._path.name)
+        self._name_lbl = QLabel(full_title)
+        self._name_lbl.setToolTip(str(self._path))
+        self._name_lbl.setMinimumWidth(0)
+        self._name_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._name_lbl.setStyleSheet("font-weight: 700; font-size: 13.5px;")
         top_lay.addWidget(self._name_lbl, 1)
 
         # PDF pagination controls
         self._prev_btn = QPushButton("◂ Пред.")
         self._prev_btn.setObjectName("SecondaryBtn")
+        self._prev_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._prev_btn.clicked.connect(lambda: self._go_page(self._page_index - 1))
 
         self._page_lbl = QLabel("1 / 1")
@@ -70,6 +87,7 @@ class NativePreviewDialog(QDialog):
 
         self._next_btn = QPushButton("След. ▸")
         self._next_btn.setObjectName("SecondaryBtn")
+        self._next_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._next_btn.clicked.connect(lambda: self._go_page(self._page_index + 1))
 
         for w in (self._prev_btn, self._page_lbl, self._next_btn):
@@ -78,19 +96,24 @@ class NativePreviewDialog(QDialog):
 
         # Zoom controls
         self._fit_btn = QPushButton("Вписать")
-        self._fit_btn.setObjectName("SegBtn")
+        self._fit_btn.setObjectName("FormatCardBtn")
         self._fit_btn.setCheckable(True)
         self._fit_btn.setChecked(True)
+        self._fit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._fit_btn.clicked.connect(self._enable_fit)
 
         self._zoom_out_btn = QPushButton("−")
         self._zoom_out_btn.setObjectName("SecondaryBtn")
         self._zoom_out_btn.setFixedWidth(34)
+        self._zoom_out_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._zoom_out_btn.setToolTip("Уменьшить")
         self._zoom_out_btn.clicked.connect(lambda: self._step_zoom(0.8))
 
         self._zoom_in_btn = QPushButton("+")
         self._zoom_in_btn.setObjectName("SecondaryBtn")
         self._zoom_in_btn.setFixedWidth(34)
+        self._zoom_in_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._zoom_in_btn.setToolTip("Увеличить")
         self._zoom_in_btn.clicked.connect(lambda: self._step_zoom(1.25))
 
         top_lay.addWidget(self._fit_btn)
@@ -115,18 +138,22 @@ class NativePreviewDialog(QDialog):
 
         open_btn = QPushButton("Открыть / Печать")
         open_btn.setObjectName("PrimaryBtn")
+        open_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         open_btn.clicked.connect(lambda: open_path_in_os(self._path))
 
         save_btn = QPushButton("Сохранить как…")
         save_btn.setObjectName("SecondaryBtn")
+        save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         save_btn.clicked.connect(self._save_as)
 
         folder_btn = QPushButton("Показать в папке")
         folder_btn.setObjectName("SecondaryBtn")
+        folder_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         folder_btn.clicked.connect(lambda: reveal_in_explorer(self._path))
 
         close_btn = QPushButton("Закрыть")
         close_btn.setObjectName("GhostBtn")
+        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         close_btn.clicked.connect(self.accept)
 
         bot.addWidget(open_btn)
@@ -138,6 +165,22 @@ class NativePreviewDialog(QDialog):
 
         self._load_source()
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        apply_windows_dwm_style(self, dark_mode=self._dark)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if self._pdf_doc is not None and self._page_count > 1:
+            if event.key() in (Qt.Key.Key_Left, Qt.Key.Key_PageUp):
+                self._go_page(self._page_index - 1)
+                event.accept()
+                return
+            if event.key() in (Qt.Key.Key_Right, Qt.Key.Key_PageDown):
+                self._go_page(self._page_index + 1)
+                event.accept()
+                return
+        super().keyPressEvent(event)
+
     def _load_source(self) -> None:
         if not self._path.is_file():
             self._img_lbl.setText("Файл не найден на диске.")
@@ -145,8 +188,17 @@ class NativePreviewDialog(QDialog):
         try:
             if self._ext == "pdf":
                 pymupdf = _get_pymupdf()
-                self._pdf_doc = pymupdf.open(str(self._path))
-                self._page_count = max(1, len(self._pdf_doc))
+                doc = pymupdf.open(str(self._path))
+                if doc.needs_pass:
+                    doc.close()
+                    self._img_lbl.setText("PDF защищён паролем — предпросмотр недоступен.")
+                    return
+                if len(doc) == 0:
+                    doc.close()
+                    self._img_lbl.setText("PDF-файл не содержит страниц.")
+                    return
+                self._pdf_doc = doc
+                self._page_count = len(self._pdf_doc)
                 show_nav = self._page_count > 1
                 self._prev_btn.setVisible(show_nav)
                 self._page_lbl.setVisible(show_nav)
@@ -231,8 +283,8 @@ class NativePreviewDialog(QDialog):
         if dest:
             try:
                 copy_artifact_to_dest(self._path, Path(dest))
-            except OSError:
-                pass
+            except OSError as exc:
+                QMessageBox.warning(self, "Не удалось сохранить", f"Ошибка записи файла:\n{exc}")
 
     def _release_resources(self) -> None:
         if self._pdf_doc is not None:
@@ -258,6 +310,7 @@ class CustomPresetDialog(QDialog):
 
     def __init__(self, summary_hint: str, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
+        self._dark = _is_parent_dark(parent)
         self.setWindowTitle("Сохранить свой сценарий")
         self.setFixedWidth(420)
 
@@ -295,15 +348,23 @@ class CustomPresetDialog(QDialog):
         row.addStretch(1)
         cancel_btn = QPushButton("Отмена")
         cancel_btn.setObjectName("SecondaryBtn")
+        cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         cancel_btn.clicked.connect(self.reject)
 
         save_btn = QPushButton("Сохранить сценарий")
         save_btn.setObjectName("PrimaryBtn")
+        save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        save_btn.setDefault(True)
         save_btn.clicked.connect(self._on_accept)
 
         row.addWidget(cancel_btn)
         row.addWidget(save_btn)
         root.addLayout(row)
+        self._name_edit.setFocus()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        apply_windows_dwm_style(self, dark_mode=self._dark)
 
     def _on_accept(self) -> None:
         if not self._name_edit.text().strip():

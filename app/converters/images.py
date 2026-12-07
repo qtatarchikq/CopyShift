@@ -223,13 +223,27 @@ def apply_image_transforms(img: Image.Image, options: ConversionOptions) -> Imag
         cur = rotated
 
     if options.resize_preset == "custom" and (options.custom_width or options.custom_height):
+        if cur.mode in ("P", "1"):
+            conv = cur.convert("RGBA") if (cur.mode == "P" and "transparency" in cur.info) else flatten_to_rgb(cur)
+            if cur is not img:
+                cur.close()
+            cur = conv
         cw = options.custom_width or cur.width
         ch = options.custom_height or cur.height
+        if cur is img:
+            cur = cur.copy()
         cur.thumbnail((cw, ch), Image.Resampling.LANCZOS)
     elif options.resize_preset in RESIZE_TARGETS:
+        if cur.mode in ("P", "1"):
+            conv = cur.convert("RGBA") if (cur.mode == "P" and "transparency" in cur.info) else flatten_to_rgb(cur)
+            if cur is not img:
+                cur.close()
+            cur = conv
         tw, th = RESIZE_TARGETS[options.resize_preset]
         if (cur.width > cur.height and tw < th) or (cur.height > cur.width and tw > th):
             tw, th = th, tw
+        if cur is img:
+            cur = cur.copy()
         cur.thumbnail((tw, th), Image.Resampling.LANCZOS)
 
     if options.color_mode == "grayscale":
@@ -290,35 +304,46 @@ def append_image_page_to_pdf(
         img_ratio = work_img.width / max(1, work_img.height)
         box_ratio = avail_w / avail_h
 
+        cropped_cover: Optional[Image.Image] = None
         if options.fit_mode == "cover":
+            # Center-crop cleanly to the exact printable box ratio so margins are never violated
+            iw, ih = work_img.size
             if img_ratio > box_ratio:
-                draw_h = avail_h
-                draw_w = avail_h * img_ratio
-            else:
+                keep_w = max(1, int(round(ih * box_ratio)))
+                left = max(0, (iw - keep_w) // 2)
+                cropped_cover = work_img.crop((left, 0, min(iw, left + keep_w), ih))
+            elif img_ratio < box_ratio:
+                keep_h = max(1, int(round(iw / box_ratio)))
+                top = max(0, (ih - keep_h) // 2)
+                cropped_cover = work_img.crop((0, top, iw, min(ih, top + keep_h)))
+            enc_img = cropped_cover if cropped_cover is not None else work_img
+            target_rect = pymupdf.Rect(margin_pt, margin_pt, margin_pt + avail_w, margin_pt + avail_h)
+        else:
+            enc_img = work_img
+            if img_ratio > box_ratio:
                 draw_w = avail_w
                 draw_h = avail_w / img_ratio
-        else:
-            if img_ratio > box_ratio:
-                draw_w = avail_w
-                draw_h = avail_w / img_ratio
             else:
                 draw_h = avail_h
                 draw_w = avail_h * img_ratio
+            x0 = (page_w - draw_w) / 2.0
+            y0 = (page_h - draw_h) / 2.0
+            target_rect = pymupdf.Rect(x0, y0, x0 + draw_w, y0 + draw_h)
 
-        x0 = (page_w - draw_w) / 2.0
-        y0 = (page_h - draw_h) / 2.0
-        target_rect = pymupdf.Rect(x0, y0, x0 + draw_w, y0 + draw_h)
-
-        if options.quality >= 100 and options.color_mode != "original":
-            work_img.save(buf, format="PNG", optimize=True)
-        else:
-            q = options.quality
-            if options.pdf_compress == "medium":
-                q = min(q, 76)
-            elif options.pdf_compress == "strong":
-                q = min(q, 60)
-            work_img.save(buf, format="JPEG", quality=q, optimize=True, progressive=False)
-        page.insert_image(target_rect, stream=buf.getvalue())
+        try:
+            if options.quality >= 100 and options.color_mode != "original":
+                enc_img.save(buf, format="PNG", optimize=True)
+            else:
+                q = options.quality
+                if options.pdf_compress == "medium":
+                    q = min(q, 76)
+                elif options.pdf_compress == "strong":
+                    q = min(q, 60)
+                enc_img.save(buf, format="JPEG", quality=q, optimize=True, progressive=False)
+            page.insert_image(target_rect, stream=buf.getvalue())
+        finally:
+            if cropped_cover is not None:
+                cropped_cover.close()
     finally:
         buf.close()
         if work_img is not img:
@@ -338,7 +363,11 @@ def convert_image_file(
         fmt = "jpg"
 
     raw_img = load_image(src_path, dpi=options.dpi)
-    img = apply_image_transforms(raw_img, options)
+    try:
+        img = apply_image_transforms(raw_img, options)
+    except Exception:
+        raw_img.close()
+        raise
     if img is not raw_img:
         raw_img.close()
 
@@ -368,7 +397,7 @@ def convert_image_file(
                 "progressive": False,
                 "dpi": dpi_tuple,
             }
-            if options.quality >= 90:
+            if options.quality >= 90 and out_img.mode == "RGB":
                 save_kwargs["subsampling"] = 0
             out_img.save(out_path, **save_kwargs)
             return [out_path], "Pillow (JPEG)"

@@ -13,6 +13,11 @@ if errorlevel 1 (
   exit /b 1
 )
 
+if exist "models\*.onnx" (
+  if not exist "dist\CopyShift_Fast\models" mkdir "dist\CopyShift_Fast\models"
+  xcopy /Y /Q "models\*.onnx" "dist\CopyShift_Fast\models\" >nul
+)
+
 echo.
 echo ==================================================
 echo  Готово! Собраны оба варианта:

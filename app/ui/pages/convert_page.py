@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import QObject, Qt, QThread, Signal
-from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QPixmap
+from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QPixmap, QTransform
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
@@ -30,6 +30,7 @@ from app.config import (
     ALL_INPUTS,
     COPY_CENTER_PRESETS,
     IMAGE_INPUTS,
+    PDF_INPUTS,
     add_custom_preset,
     delete_custom_preset,
     get_all_presets,
@@ -171,12 +172,16 @@ class _PresetCardButton(QPushButton):
             "pdf_to_jpg_300": "PDF → JPG",
         }
         self._title = QLabel(short_titles.get(str(preset.get("id")), preset["name"]))
+        self._title.setMinimumWidth(0)
+        self._title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._title.setStyleSheet("font-weight: 700; font-size: 12px;")
         self._title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 
         short_sub = self._short_subtitle(preset)
         self._sub = QLabel(short_sub)
         self._sub.setObjectName("MutedLabel")
+        self._sub.setMinimumWidth(0)
+        self._sub.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._sub.setStyleSheet("font-size: 10.5px;")
         self._sub.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 
@@ -199,7 +204,7 @@ class _PresetCardButton(QPushButton):
         if s.get("pdf_compress") in ("medium", "strong"):
             return "Для Госуслуг"
         if s.get("color_mode") == "bw_scan":
-            return "Отбеливание фона"
+            return "Отбеливание"
         if s.get("merge_to_single_pdf"):
             return "В 1 PDF · 300 DPI"
         if fmt == "JPG":
@@ -249,6 +254,8 @@ class _QueueRowWidget(QFrame):
         if qf.thumb_path and qf.thumb_path.is_file():
             pm = QPixmap(str(qf.thumb_path))
             if not pm.isNull():
+                if qf.rotation in (90, 180, 270):
+                    pm = pm.transformed(QTransform().rotate(qf.rotation), Qt.TransformationMode.SmoothTransformation)
                 thumb.setPixmap(
                     pm.scaled(40, 40, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
                 )
@@ -265,6 +272,8 @@ class _QueueRowWidget(QFrame):
         info.setSpacing(2)
 
         name_lbl = QLabel(qf.original_name)
+        name_lbl.setMinimumWidth(0)
+        name_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         name_lbl.setStyleSheet("font-weight: 600; font-size: 12.5px;")
         name_lbl.setToolTip(str(qf.path))
 
@@ -277,6 +286,8 @@ class _QueueRowWidget(QFrame):
             meta_parts.append(f"Поворот {qf.rotation}°")
         meta_lbl = QLabel("  ·  ".join(meta_parts))
         meta_lbl.setObjectName("MutedLabel")
+        meta_lbl.setMinimumWidth(0)
+        meta_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         meta_lbl.setStyleSheet("font-size: 11px;")
 
         info.addWidget(name_lbl)
@@ -287,6 +298,7 @@ class _QueueRowWidget(QFrame):
         if qf.ext in IMAGE_INPUTS:
             id_btn = QPushButton("Фото 3×4")
             id_btn.setObjectName("GhostBtn")
+            id_btn.setStyleSheet("padding: 4px 7px; font-size: 11.5px;")
             id_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             id_btn.setToolTip("Открыть это фото в студии «Фото на документы»")
             id_btn.clicked.connect(lambda: self.id_photo_clicked.emit(self.file_id))
@@ -339,6 +351,7 @@ class ConvertPage(QWidget):
         self._ingest_thread: Optional[QThread] = None
         self._preset_buttons: Dict[str, _PresetCardButton] = {}
         self._format_buttons: Dict[str, QPushButton] = {}
+        self._preset_cols: int = 4
 
         self.setAcceptDrops(True)
         self._build_ui()
@@ -351,18 +364,20 @@ class ConvertPage(QWidget):
         root.setSpacing(0)
 
         # ==== LEFT WORKSPACE CANVAS ====
-        left_wrap = QWidget()
-        left = QVBoxLayout(left_wrap)
+        self._left_wrap = QWidget()
+        left = QVBoxLayout(self._left_wrap)
         left.setContentsMargins(20, 16, 18, 18)
         left.setSpacing(13)
 
-        # 1. Presets header + 4x2 symmetric tonal tiles
+        # 1. Presets header + responsive 4x2 / 2x4 symmetric tonal tiles
         pres_hdr = QHBoxLayout()
         pres_hdr.setSpacing(8)
         pres_title = QLabel("Быстрые задачи")
         pres_title.setObjectName("SectionTitle")
-        pres_hint = QLabel("нажмите для мгновенной настройки")
-        pres_hint.setObjectName("MutedLabel")
+        self._pres_hint = QLabel("нажмите для настройки")
+        self._pres_hint.setObjectName("MutedLabel")
+        self._pres_hint.setMinimumWidth(0)
+        self._pres_hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
         self._btn_save_preset = QPushButton("+ Свой сценарий")
         self._btn_save_preset.setObjectName("GhostBtn")
@@ -370,8 +385,7 @@ class ConvertPage(QWidget):
         self._btn_save_preset.clicked.connect(self._create_custom_preset)
 
         pres_hdr.addWidget(pres_title)
-        pres_hdr.addWidget(pres_hint)
-        pres_hdr.addStretch(1)
+        pres_hdr.addWidget(self._pres_hint, 1)
         pres_hdr.addWidget(self._btn_save_preset)
         left.addLayout(pres_hdr)
 
@@ -382,11 +396,12 @@ class ConvertPage(QWidget):
         self._presets_grid.setVerticalSpacing(8)
         left.addWidget(self._presets_grid_host)
 
-        # Custom presets strip
+        # Custom presets wrapping grid (never overflows horizontally)
         self._custom_strip = QWidget()
-        self._custom_strip_lay = QHBoxLayout(self._custom_strip)
+        self._custom_strip_lay = QGridLayout(self._custom_strip)
         self._custom_strip_lay.setContentsMargins(0, 0, 0, 0)
-        self._custom_strip_lay.setSpacing(6)
+        self._custom_strip_lay.setHorizontalSpacing(6)
+        self._custom_strip_lay.setVerticalSpacing(6)
         self._custom_strip.setVisible(False)
         left.addWidget(self._custom_strip)
 
@@ -424,7 +439,7 @@ class ConvertPage(QWidget):
         btn_pick_files.setObjectName("PrimaryBtn")
         btn_pick_files.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_pick_files.clicked.connect(self._choose_files)
-        apply_soft_shadow(btn_pick_files, blur=16.0, offset_y=4.0, color=QColor(79, 70, 229, 55))
+        apply_soft_shadow(btn_pick_files, blur=14.0, offset_y=3.0, color=QColor(0, 0, 0, 26))
 
         btn_pick_folder = QPushButton("Выбрать папку…")
         btn_pick_folder.setObjectName("SecondaryBtn")
@@ -474,28 +489,32 @@ class ConvertPage(QWidget):
         q_lay.setSpacing(8)
 
         q_hdr = QHBoxLayout()
+        q_hdr.setSpacing(6)
         self._queue_count_lbl = QLabel("Очередь: 0")
         self._queue_count_lbl.setStyleSheet("font-weight: 700; font-size: 13.5px;")
-        q_drag_hint = QLabel("перетаскивайте строки для порядка страниц")
-        q_drag_hint.setObjectName("MutedLabel")
+        self._q_drag_hint = QLabel("перетаскивайте для порядка")
+        self._q_drag_hint.setObjectName("MutedLabel")
 
         btn_add_more = QPushButton("+ Файлы")
         btn_add_more.setObjectName("SecondaryBtn")
+        btn_add_more.setStyleSheet("padding: 4px 8px; font-size: 12px;")
         btn_add_more.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_add_more.clicked.connect(self._choose_files)
 
         btn_add_dir = QPushButton("+ Папка")
         btn_add_dir.setObjectName("SecondaryBtn")
+        btn_add_dir.setStyleSheet("padding: 4px 8px; font-size: 12px;")
         btn_add_dir.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_add_dir.clicked.connect(self._choose_folder)
 
         btn_clear_q = QPushButton("Очистить")
         btn_clear_q.setObjectName("GhostBtn")
+        btn_clear_q.setStyleSheet("padding: 4px 7px; font-size: 12px;")
         btn_clear_q.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_clear_q.clicked.connect(self._clear_queue)
 
         q_hdr.addWidget(self._queue_count_lbl)
-        q_hdr.addWidget(q_drag_hint)
+        q_hdr.addWidget(self._q_drag_hint)
         q_hdr.addStretch(1)
         q_hdr.addWidget(btn_add_more)
         q_hdr.addWidget(btn_add_dir)
@@ -503,6 +522,7 @@ class ConvertPage(QWidget):
 
         self._queue_list = QListWidget()
         self._queue_list.setSpacing(6)
+        self._queue_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._queue_list.setDragDropMode(QListWidget.DragDropMode.InternalMove)
         self._queue_list.setDefaultDropAction(Qt.DropAction.MoveAction)
         self._queue_list.setSelectionMode(QListWidget.SelectionMode.SingleSelection)
@@ -525,12 +545,15 @@ class ConvertPage(QWidget):
 
         res_top = QHBoxLayout()
         self._res_title = QLabel("Готово")
+        self._res_title.setMinimumWidth(0)
+        self._res_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._res_title.setStyleSheet("font-weight: 700; font-size: 13px;")
         self._res_badge = QLabel("")
         self._res_badge.setObjectName("PillSuccess")
         res_close = QPushButton("✕")
         res_close.setObjectName("GhostBtn")
         res_close.setFixedSize(26, 26)
+        res_close.setCursor(Qt.CursorShape.PointingHandCursor)
         res_close.clicked.connect(lambda: self._result_card.setVisible(False))
         res_top.addWidget(self._res_title, 1)
         res_top.addWidget(self._res_badge)
@@ -573,12 +596,12 @@ class ConvertPage(QWidget):
         res_lay.addLayout(self._res_actions_row)
         left.addWidget(self._result_card)
 
-        root.addWidget(left_wrap, 1)
+        root.addWidget(self._left_wrap, 1)
 
         # ==== RIGHT SEAMLESS PRO INSPECTOR ====
         panel = QFrame()
         panel.setObjectName("InspectorPane")
-        panel.setFixedWidth(340)
+        panel.setFixedWidth(332)
         p_root = QVBoxLayout(panel)
         p_root.setContentsMargins(16, 16, 16, 16)
         p_root.setSpacing(12)
@@ -798,13 +821,13 @@ class ConvertPage(QWidget):
         scroll.setWidget(body)
         p_root.addWidget(scroll, 1)
 
-        # Sticky bottom Primary CTA with subtle Indigo elevation glow
+        # Sticky bottom Primary CTA with subtle WinUI 3 elevation shadow
         self._btn_convert = QPushButton("Конвертировать в PDF")
         self._btn_convert.setObjectName("PrimaryBtn")
         self._btn_convert.setMinimumHeight(44)
         self._btn_convert.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_convert.clicked.connect(self._start_conversion)
-        apply_soft_shadow(self._btn_convert, blur=18.0, offset_y=4.0, color=QColor(79, 70, 229, 60))
+        apply_soft_shadow(self._btn_convert, blur=14.0, offset_y=3.0, color=QColor(0, 0, 0, 28))
         p_root.addWidget(self._btn_convert)
 
         root.addWidget(panel)
@@ -815,37 +838,36 @@ class ConvertPage(QWidget):
         clear_layout(self._custom_strip_lay)
         self._preset_buttons.clear()
 
+        cols = self._preset_cols
         for idx, preset in enumerate(COPY_CENTER_PRESETS):
             btn = _PresetCardButton(preset, self._palette, self)
             btn.clicked.connect(lambda _c, p=preset: self._apply_preset(p))
             self._preset_buttons[preset["id"]] = btn
-            self._presets_grid.addWidget(btn, idx // 4, idx % 4)
+            self._presets_grid.addWidget(btn, idx // cols, idx % cols)
 
         customs = [p for p in get_all_presets() if p.get("is_custom")]
         self._custom_strip.setVisible(bool(customs))
         if customs:
-            lbl = QLabel("Свои:")
-            lbl.setObjectName("MutedLabel")
-            self._custom_strip_lay.addWidget(lbl)
-            for cp in customs:
+            for c_idx, cp in enumerate(customs):
                 wrap = QFrame()
                 wrap.setObjectName("StepPill")
                 wl = QHBoxLayout(wrap)
                 wl.setContentsMargins(6, 2, 4, 2)
                 wl.setSpacing(4)
-                use_btn = QPushButton(cp["name"])
+                use_btn = QPushButton(f"★ {cp['name']}")
                 use_btn.setObjectName("GhostBtn")
                 use_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                use_btn.setToolTip(cp.get("description") or cp["name"])
                 use_btn.clicked.connect(lambda _c, p=cp: self._apply_preset(p))
                 del_btn = QPushButton("×")
                 del_btn.setObjectName("GhostBtn")
                 del_btn.setFixedSize(20, 20)
+                del_btn.setCursor(Qt.CursorShape.PointingHandCursor)
                 del_btn.setToolTip("Удалить сценарий")
                 del_btn.clicked.connect(lambda _c, pid=cp["id"]: self._delete_custom_preset(pid))
-                wl.addWidget(use_btn)
+                wl.addWidget(use_btn, 1)
                 wl.addWidget(del_btn)
-                self._custom_strip_lay.addWidget(wrap)
-            self._custom_strip_lay.addStretch(1)
+                self._custom_strip_lay.addWidget(wrap, c_idx // 4, c_idx % 4)
 
     def _apply_preset(self, preset: Dict[str, Any]) -> None:
         s = preset.get("settings") or {}
@@ -870,6 +892,7 @@ class ConvertPage(QWidget):
         self._chk_excel_fit.setChecked(bool(s.get("fit_excel_width", True)))
         self._set_combo_value(self._cmb_resize, str(s.get("resize_preset", "original")))
         self._set_combo_value(self._cmb_rotation, int(s.get("rotation", 0)))
+        self._chk_strip_meta.setChecked(bool(s.get("strip_metadata", False)))
 
         for pid, btn in self._preset_buttons.items():
             btn.set_selected(pid == self._active_preset_id)
@@ -948,12 +971,15 @@ class ConvertPage(QWidget):
         is_img = fmt in ("jpg", "png", "webp", "tiff", "bmp", "ico", "avif")
         is_lossy = fmt in ("jpg", "webp", "pdf", "avif")
 
+        layout_val = str(self._cmb_layout.currentData() or "single")
         self._merge_box.setVisible(is_pdf)
-        self._edit_merged_name.setVisible(is_pdf and self._chk_merge.isChecked())
+        self._edit_merged_name.setVisible(is_pdf and (self._chk_merge.isChecked() or layout_val != "single"))
         self._sec_quality.setVisible(is_pdf or is_img)
         self._qual_row_w.setVisible(is_lossy)
         self._sec_pdf.setVisible(is_pdf)
         self._sec_img.setVisible(is_img)
+        sec_keys = {k for k, _ in SECONDARY_FORMATS}
+        self._more_formats_sec.set_summary(f"Выбран: {fmt.upper()}" if fmt in sec_keys else "WEBP, TIFF, TXT…")
 
         dpi = int(self._cmb_dpi.currentData() or 300)
         col_map = {"original": "Цветной", "grayscale": "Серый", "bw_scan": "Ч/Б скан"}
@@ -1218,14 +1244,28 @@ class ConvertPage(QWidget):
         sec = job.total_duration_ms / 1000.0
         primary = self._get_last_primary_path()
         if job.completed_files > 0 and primary and primary.is_file():
-            self._res_title.setText(f"Готово: {primary.name}")
-            self._res_badge.setText(f"{sec:.1f} с · {format_bytes(primary.stat().st_size)}")
-            self._res_badge.setObjectName("PillSuccess")
+            if job.failed_files > 0:
+                title_txt = f"Готово {job.completed_files}/{job.total_files} (ошибок: {job.failed_files}): {primary.name}"
+                self._res_badge.setText(f"{sec:.1f} с · ошибок: {job.failed_files}")
+                self._res_badge.setObjectName("PillWarning")
+                self.toast_requested.emit(
+                    f"Завершено с ошибками: готово {job.completed_files} из {job.total_files}",
+                    "warning",
+                )
+            else:
+                title_txt = f"Готово: {primary.name}"
+                self._res_badge.setText(f"{sec:.1f} с · {format_bytes(primary.stat().st_size)}")
+                self._res_badge.setObjectName("PillSuccess")
+                self.toast_requested.emit(f"Конвертация завершена за {sec:.1f} с", "success")
+            self._res_title.setText(title_txt)
+            self._res_title.setToolTip(title_txt)
             self._set_result_actions_visible(True)
-            self.toast_requested.emit(f"Конвертация завершена за {sec:.1f} с", "success")
+            can_prev = primary.suffix.lower().lstrip(".") in (IMAGE_INPUTS | PDF_INPUTS)
+            self._btn_res_preview.setVisible(can_prev)
         else:
             err = job.error or (job.results[0].error if job.results and job.results[0].error else "Ошибка конвертации")
             self._res_title.setText(f"Ошибка: {err}")
+            self._res_title.setToolTip(err)
             self._res_badge.setText("Ошибка")
             self._res_badge.setObjectName("PillDanger")
             self._set_result_actions_visible(False)
@@ -1292,6 +1332,29 @@ class ConvertPage(QWidget):
             reveal_in_explorer(p)
         elif self._last_job and self._last_job.output_dir:
             open_path_in_os(self._last_job.output_dir)
+
+    def _reflow_responsive(self) -> None:
+        lw = self._left_wrap.width()
+        if lw <= 0:
+            return
+        self._pres_hint.setVisible(lw >= 520)
+        self._q_drag_hint.setVisible(lw >= 645)
+        want_cols = 4 if lw >= 485 else 2
+        if want_cols != self._preset_cols:
+            self._preset_cols = want_cols
+            for idx, preset in enumerate(COPY_CENTER_PRESETS):
+                btn = self._preset_buttons.get(preset["id"])
+                if btn is not None:
+                    self._presets_grid.removeWidget(btn)
+                    self._presets_grid.addWidget(btn, idx // want_cols, idx % want_cols)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._reflow_responsive()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._reflow_responsive()
 
     def apply_theme(self, palette: ThemePalette) -> None:
         self._palette = palette

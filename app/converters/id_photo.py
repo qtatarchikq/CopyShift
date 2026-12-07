@@ -466,7 +466,10 @@ def _render_sheet_pdf(
     buf = io.BytesIO()
     doc = pymupdf.open()
     try:
-        photo_enc.save(buf, format="JPEG", quality=96, subsampling=0, optimize=True, progressive=False)
+        save_kw = {"format": "JPEG", "quality": 96, "optimize": True, "progressive": False}
+        if photo_enc.mode == "RGB":
+            save_kw["subsampling"] = 0
+        photo_enc.save(buf, **save_kw)
         img_bytes = buf.getvalue()
 
         page = doc.new_page(width=sheet_w_pt, height=sheet_h_pt)
@@ -591,15 +594,16 @@ def generate_id_photo_bundle(
             single_path = job_out_dir / f"Фото_{preset['short_code']}_цифровое.jpg"
             single_img = photo_img if photo_img.mode in ("RGB", "L") else flatten_to_rgb(photo_img)
             try:
-                single_img.save(
-                    single_path,
-                    format="JPEG",
-                    quality=96,
-                    subsampling=0,
-                    optimize=True,
-                    progressive=False,
-                    dpi=(req.dpi, req.dpi),
-                )
+                single_kw = {
+                    "format": "JPEG",
+                    "quality": 96,
+                    "optimize": True,
+                    "progressive": False,
+                    "dpi": (req.dpi, req.dpi),
+                }
+                if single_img.mode == "RGB":
+                    single_kw["subsampling"] = 0
+                single_img.save(single_path, **single_kw)
             finally:
                 if single_img is not photo_img:
                     single_img.close()

@@ -181,10 +181,12 @@ def format_bytes(num_bytes: int) -> str:
 
 
 def expand_local_paths(paths: Sequence[Path | str], limit: int = MAX_INGEST_FILES) -> Tuple[List[Path], int]:
-    """Expand mixed files and folders recursively into supported local file paths."""
+    """Expand mixed files and folders recursively into supported local file paths (bounded os.walk)."""
     collected: List[Path] = []
     skipped = 0
     seen: set[Path] = set()
+    visited_entries = 0
+    max_visit = max(limit * 40, 20_000)
 
     def _consider(p: Path) -> None:
         nonlocal skipped
@@ -209,18 +211,27 @@ def expand_local_paths(paths: Sequence[Path | str], limit: int = MAX_INGEST_FILE
             skipped += 1
 
     for raw in paths:
-        if len(collected) >= limit:
+        if len(collected) >= limit or visited_entries >= max_visit:
             break
         p = Path(raw)
         try:
             if p.is_file():
                 _consider(p)
             elif p.is_dir():
-                for child in sorted(p.rglob("*")):
-                    if len(collected) >= limit:
+                for dirpath, dirnames, filenames in os.walk(p, onerror=lambda _e: None):
+                    dirnames[:] = sorted(
+                        d for d in dirnames
+                        if not d.startswith(".") and d.lower() not in ("$recycle.bin", "system volume information", "__pycache__", "node_modules")
+                    )
+                    filenames.sort()
+                    base = Path(dirpath)
+                    for fname in filenames:
+                        visited_entries += 1
+                        if len(collected) >= limit or visited_entries >= max_visit:
+                            break
+                        _consider(base / fname)
+                    if len(collected) >= limit or visited_entries >= max_visit:
                         break
-                    if child.is_file():
-                        _consider(child)
             else:
                 skipped += 1
         except OSError:
@@ -270,29 +281,31 @@ def probe_local_file(path: Path) -> QueuedFile:
 
 
 def open_path_in_os(path: Path | str) -> bool:
-    p = Path(path)
-    if not p.exists():
-        return False
     try:
+        p = Path(path).resolve()
+        if not p.exists():
+            return False
+        norm = os.path.normpath(str(p))
         if os.name == "nt":
-            os.startfile(str(p))  # type: ignore[attr-defined]
+            os.startfile(norm)  # type: ignore[attr-defined]
         else:
-            subprocess.Popen(["xdg-open", str(p)])
+            subprocess.Popen(["xdg-open", norm])
         return True
     except OSError:
         return False
 
 
 def reveal_in_explorer(path: Path | str) -> bool:
-    p = Path(path)
-    if not p.exists():
-        return False
     try:
+        p = Path(path).resolve()
+        if not p.exists():
+            return False
+        norm = os.path.normpath(str(p))
         if os.name == "nt":
             if p.is_file():
-                subprocess.Popen(["explorer", f"/select,{str(p)}"])
+                subprocess.Popen(["explorer", f"/select,{norm}"])
             else:
-                os.startfile(str(p))  # type: ignore[attr-defined]
+                os.startfile(norm)  # type: ignore[attr-defined]
         return True
     except OSError:
         return False
@@ -477,6 +490,9 @@ class CopyShiftCore:
                 rgba.save(out_rgba_path, format="PNG", compress_level=3)
             finally:
                 rgba.close()
+        except Exception:
+            out_rgba_path.unlink(missing_ok=True)
+            raise
         finally:
             raw.close()
 
@@ -523,14 +539,18 @@ class CopyShiftCore:
         if req.bg_replace and nobg_cache_path is None:
             nobg_cache_path = self.get_cached_ai_cutout(src_path, req.bg_model_id)
 
-        artifacts, zip_url, layout = generate_id_photo_bundle(
-            src_path=src_path,
-            original_name=src_path.name,
-            job_out_dir=job_out_dir,
-            job_id=job_id,
-            req=req,
-            nobg_cache_path=nobg_cache_path,
-        )
+        try:
+            artifacts, zip_url, layout = generate_id_photo_bundle(
+                src_path=src_path,
+                original_name=src_path.name,
+                job_out_dir=job_out_dir,
+                job_id=job_id,
+                req=req,
+                nobg_cache_path=nobg_cache_path,
+            )
+        except Exception:
+            shutil.rmtree(job_out_dir, ignore_errors=True)
+            raise
         duration_ms = int((time.perf_counter() - t0) * 1000)
 
         preset = get_id_photo_preset(req.preset_id)

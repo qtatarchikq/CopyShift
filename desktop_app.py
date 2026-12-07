@@ -74,9 +74,12 @@ def _collect_cli_paths() -> List[Path]:
     for arg in sys.argv[1:]:
         if arg.startswith("-"):
             continue
-        p = Path(arg)
-        if p.is_file() or p.is_dir():
-            found.append(p)
+        try:
+            p = Path(arg).expanduser().resolve()
+            if p.is_file() or p.is_dir():
+                found.append(p)
+        except OSError:
+            continue
     return found
 
 
@@ -200,21 +203,43 @@ def main() -> None:
         if guard_ref is not None:
             guard_ref.release()
 
+    def _safe_emit_ipc(paths: List[Path], focus: bool) -> None:
+        try:
+            window.ipc_ingest_received.emit(paths, focus)
+        except RuntimeError:
+            pass
+
+    def _safe_emit_watch(st, ent) -> None:
+        try:
+            window.watch_event_received.emit(st, ent)
+        except RuntimeError:
+            pass
+
+    def _safe_emit_update(st) -> None:
+        try:
+            window.update_event_received.emit(st)
+        except RuntimeError:
+            pass
+
+    def _safe_emit_exit() -> None:
+        try:
+            window.exit_requested.emit()
+        except RuntimeError:
+            pass
+
     # Wire background services cleanly into Qt main thread via thread-safe Signals
-    core.watch_service.set_callback(
-        lambda st, ent: window.watch_event_received.emit(st, ent)
-    )
+    core.watch_service.set_callback(_safe_emit_watch)
     core.update_service.set_callbacks(
-        on_status_change=lambda st: window.update_event_received.emit(st),
+        on_status_change=_safe_emit_update,
         on_prepare_exit=_release_single_instance_now,
-        on_request_exit=lambda: window.exit_requested.emit(),
+        on_request_exit=_safe_emit_exit,
     )
 
     try:
         ipc_token = generate_ipc_token()
         ipc_listener = LocalIPCListener(
             token=ipc_token,
-            on_ingest=lambda paths, focus: window.ipc_ingest_received.emit(paths, focus),
+            on_ingest=_safe_emit_ipc,
         )
         ipc_port = ipc_listener.start()
         if instance_guard is not None:

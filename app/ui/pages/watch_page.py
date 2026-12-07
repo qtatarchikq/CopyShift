@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -113,6 +114,7 @@ class WatchPage(QWidget):
 
         note = QLabel("Безопасность: старые файлы в папке не трогаются; оригиналы клиентов никогда не удаляются и не перезаписываются.")
         note.setObjectName("MutedLabel")
+        note.setWordWrap(True)
         c_lay.addWidget(note)
 
         btn_row = QHBoxLayout()
@@ -134,7 +136,7 @@ class WatchPage(QWidget):
         c_lay.addLayout(btn_row)
 
         self._err_lbl = QLabel("")
-        self._err_lbl.setStyleSheet("color: #DC2626; font-size: 12px; font-weight: 600;")
+        self._err_lbl.setStyleSheet(f"color: {self._palette.danger}; font-size: 12px; font-weight: 600;")
         self._err_lbl.setWordWrap(True)
         self._err_lbl.setVisible(False)
         c_lay.addWidget(self._err_lbl)
@@ -184,7 +186,9 @@ class WatchPage(QWidget):
         t = QLabel(label)
         t.setObjectName("MutedLabel")
         v = QLabel(initial)
-        v.setStyleSheet("font-size: 16px; font-weight: 700;")
+        v.setMinimumWidth(0)
+        v.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        v.setStyleSheet("font-size: 15px; font-weight: 700;")
         lay.addWidget(t)
         lay.addWidget(v)
         return card, v
@@ -212,8 +216,13 @@ class WatchPage(QWidget):
 
     def _open_watch_dir(self) -> None:
         raw = self._edit_dir.text().strip()
-        if raw and Path(raw).is_dir():
-            open_path_in_os(raw)
+        try:
+            if raw and Path(raw).is_dir():
+                open_path_in_os(raw)
+                return
+        except OSError:
+            pass
+        self.toast_requested.emit("Сначала выберите существующую отслеживаемую папку", "warning")
 
     def _toggle_watch(self) -> None:
         st = self._core.watch_service.get_status()
@@ -277,6 +286,7 @@ class WatchPage(QWidget):
         self._stat_err[1].setText(str(status.error_count))
         last_txt = f"{status.last_file} ({status.last_time})" if status.last_file else "—"
         self._stat_last[1].setText(last_txt)
+        self._stat_last[1].setToolTip(last_txt)
 
         if status.last_error:
             self._err_lbl.setText(status.last_error)
@@ -327,12 +337,15 @@ class WatchPage(QWidget):
             )
             btn_open = QPushButton("Открыть")
             btn_open.setObjectName("SecondaryBtn")
+            btn_open.setCursor(Qt.CursorShape.PointingHandCursor)
             btn_open.setEnabled(primary_path is not None)
             if primary_path:
                 btn_open.clicked.connect(lambda _c, p=primary_path: open_path_in_os(p))
 
             btn_dir = QPushButton("Папка")
             btn_dir.setObjectName("GhostBtn")
+            btn_dir.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_dir.setEnabled(bool(entry.output_dir))
             btn_dir.clicked.connect(lambda _c, d=entry.output_dir, p=primary_path: reveal_in_explorer(p or d))
 
             row.addWidget(btn_open)
@@ -343,5 +356,6 @@ class WatchPage(QWidget):
 
     def apply_theme(self, palette: ThemePalette) -> None:
         self._palette = palette
+        self._err_lbl.setStyleSheet(f"color: {palette.danger}; font-size: 12px; font-weight: 600;")
         for sw in (self._chk_recursive, self._chk_auto_start):
             sw.set_theme(palette.accent, palette.is_dark, palette.text_secondary)

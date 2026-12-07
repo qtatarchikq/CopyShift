@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul
-title CopyShift v2.0 — Нативный запуск
+title CopyShift — Нативный запуск
 cd /d "%~dp0"
 
 if not exist ".venv\Scripts\python.exe" (

@@ -69,7 +69,7 @@ from app.ui.widgets import ModernSlider, SegmentedControl, ToggleSwitch, apply_s
 
 class _AiCutoutWorker(QObject):
     progress = Signal(dict)
-    finished = Signal(Path, str)
+    finished = Signal(Path, Path, str)
     failed = Signal(str)
 
     def __init__(self, core: CopyShiftCore, src_path: Path, model_id: str) -> None:
@@ -85,7 +85,7 @@ class _AiCutoutWorker(QObject):
                 model_id=self._model_id,
                 on_progress=lambda st: self.progress.emit(st),
             )
-            self.finished.emit(rgba_path, self._model_id)
+            self.finished.emit(self._src_path, rgba_path, self._model_id)
         except Exception as exc:
             self.failed.emit(str(exc))
 
@@ -137,6 +137,8 @@ class IdPhotoCanvasWidget(QWidget):
         self._orig_pil: Optional[Image.Image] = None
         self._rgba_pil: Optional[Image.Image] = None
         self._display_pm: Optional[QPixmap] = None
+        self._full_w = 0
+        self._full_h = 0
         self._src_w = 0
         self._src_h = 0
 
@@ -164,10 +166,18 @@ class IdPhotoCanvasWidget(QWidget):
     def set_source_image(self, img: Optional[Image.Image]) -> None:
         if self._orig_pil is not None:
             self._orig_pil.close()
-        self._orig_pil = img
+            self._orig_pil = None
         if self._rgba_pil is not None:
             self._rgba_pil.close()
             self._rgba_pil = None
+        if img is not None:
+            self._full_w, self._full_h = img.size
+            if max(img.size) > 1400:
+                img.thumbnail((1400, 1400), Image.Resampling.LANCZOS)
+            self._orig_pil = img
+        else:
+            self._full_w = 0
+            self._full_h = 0
         self.bg_replace = False
         self.reset_framing()
         self._rebuild_display_pixmap()
@@ -175,7 +185,11 @@ class IdPhotoCanvasWidget(QWidget):
     def set_ai_rgba(self, rgba_img: Optional[Image.Image]) -> None:
         if self._rgba_pil is not None:
             self._rgba_pil.close()
-        self._rgba_pil = rgba_img
+            self._rgba_pil = None
+        if rgba_img is not None:
+            if max(rgba_img.size) > 1400:
+                rgba_img.thumbnail((1400, 1400), Image.Resampling.LANCZOS)
+            self._rgba_pil = rgba_img
         self._rebuild_display_pixmap()
 
     def reset_framing(self) -> None:
@@ -203,9 +217,6 @@ class IdPhotoCanvasWidget(QWidget):
             base = self._orig_pil.copy()
 
         try:
-            # Keep fast preview resolution (max 1400 px) for instant 60fps interaction
-            if max(base.size) > 1400:
-                base.thumbnail((1400, 1400), Image.Resampling.LANCZOS)
             if self.rotation_90 in (90, 180, 270):
                 rot = base.rotate(-self.rotation_90, expand=True)
                 base.close()
@@ -219,7 +230,11 @@ class IdPhotoCanvasWidget(QWidget):
                 base.close()
                 base = c
             if self.color_mode == "grayscale":
-                g = base.convert("L").convert("RGB")
+                gray_l = base.convert("L")
+                try:
+                    g = gray_l.convert("RGB")
+                finally:
+                    gray_l.close()
                 base.close()
                 base = g
             self._src_w, self._src_h = base.size
@@ -232,9 +247,9 @@ class IdPhotoCanvasWidget(QWidget):
         self._rebuild_display_pixmap()
 
     def effective_dpi(self) -> int:
-        if self._orig_pil is None:
+        if self._orig_pil is None or self._full_w <= 0 or self._full_h <= 0:
             return 0
-        ow, oh = self._orig_pil.size
+        ow, oh = self._full_w, self._full_h
         if self.rotation_90 in (90, 270):
             ow, oh = oh, ow
         w_in = float(self.preset["width_mm"]) / 25.4
@@ -480,7 +495,7 @@ class SheetDiagramWidget(QWidget):
 
         ly = self._layout
         # Left side: proportional miniature sheet
-        box = QRectF(12, 10, 104, self.height() - 20)
+        box = QRectF(10, 10, 88, self.height() - 20)
         scale = min(box.width() / ly.sheet_w_mm, box.height() / ly.sheet_h_mm)
         sw = ly.sheet_w_mm * scale
         sh = ly.sheet_h_mm * scale
@@ -492,7 +507,8 @@ class SheetDiagramWidget(QWidget):
         p.setBrush(QColor("#FFFFFF"))
         p.drawRect(QRectF(sx, sy, sw, sh))
 
-        slot_fill = QColor(79, 70, 229, 44) if self._palette.is_dark else QColor(79, 70, 229, 26)
+        slot_fill = QColor(self._palette.accent)
+        slot_fill.setAlpha(46 if self._palette.is_dark else 26)
         p.setPen(QPen(QColor(self._palette.accent), 0.9))
         p.setBrush(slot_fill)
         for x0, y0, x1, y1 in ly.slot_rects_mm():
@@ -500,7 +516,7 @@ class SheetDiagramWidget(QWidget):
             p.drawRect(r)
 
         # Right side: exact physical specs
-        tx = 128
+        tx = 108
         p.setPen(QColor(self._palette.text))
         p.setFont(QFont("Segoe UI", 9.5, QFont.Weight.Bold))
         sheet_lbl = "Лист 10×15 см" if ly.sheet_w_mm <= 160 else "Лист A4 (210×297)"
@@ -534,6 +550,7 @@ class IdPhotoPage(QWidget):
         self._palette = palette
         self._src_path: Optional[Path] = None
         self._nobg_path: Optional[Path] = None
+        self._nobg_model_id: str = ""
         self._preset_id: str = "35x45"
         self._preset_btns: Dict[str, QPushButton] = {}
         self._bg_swatches: Dict[str, QPushButton] = {}
@@ -563,12 +580,12 @@ class IdPhotoPage(QWidget):
         bar = QFrame()
         bar.setObjectName("TonalCard")
         bar_lay = QHBoxLayout(bar)
-        bar_lay.setContentsMargins(10, 7, 10, 7)
-        bar_lay.setSpacing(10)
+        bar_lay.setContentsMargins(9, 6, 9, 6)
+        bar_lay.setSpacing(7)
 
         btn_pick = QPushButton("Выбрать фото")
         btn_pick.setObjectName("PrimaryBtn")
-        btn_pick.setStyleSheet("padding: 6px 14px; font-size: 12.5px;")
+        btn_pick.setStyleSheet("padding: 5px 10px; font-size: 12px;")
         btn_pick.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_pick.clicked.connect(self._choose_photo)
 
@@ -580,17 +597,22 @@ class IdPhotoPage(QWidget):
         self._dpi_badge = QLabel("ГОСТ 1:1")
         self._dpi_badge.setObjectName("PillNeutral")
 
-        self._chk_guides = ToggleSwitch("Сетка ГОСТ", checked=True)
+        self._chk_guides = ToggleSwitch("Сетка", checked=True)
+        self._chk_guides.setToolTip("Показать сетку и овал ГОСТ")
         self._chk_guides.toggled.connect(self._toggle_guides)
 
         btn_rot = QPushButton("↻ 90°")
         btn_rot.setObjectName("SecondaryBtn")
+        btn_rot.setStyleSheet("padding: 5px 8px; font-size: 12px;")
         btn_rot.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_rot.setToolTip("Повернуть фото на 90° по часовой")
         btn_rot.clicked.connect(self._rotate_90)
 
         btn_reset = QPushButton("Сброс")
         btn_reset.setObjectName("GhostBtn")
+        btn_reset.setStyleSheet("padding: 5px 7px; font-size: 12px;")
         btn_reset.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_reset.setToolTip("Сбросить масштаб, сдвиг, поворот и цвет")
         btn_reset.clicked.connect(self._reset_framing)
 
         bar_lay.addWidget(btn_pick)
@@ -623,7 +645,7 @@ class IdPhotoPage(QWidget):
         self._lbl_zoom = QLabel("Масштаб: 100%")
         self._lbl_zoom.setObjectName("FieldLabel")
         self._sld_zoom = ModernSlider(Qt.Orientation.Horizontal)
-        self._sld_zoom.setRange(50, 400)
+        self._sld_zoom.setRange(50, 500)
         self._sld_zoom.setValue(100)
         self._sld_zoom.valueChanged.connect(self._on_zoom_slider)
 
@@ -657,6 +679,8 @@ class IdPhotoPage(QWidget):
         adj_lay.addWidget(self._sld_bright, 1, 1)
         adj_lay.addWidget(self._lbl_contrast, 1, 2)
         adj_lay.addWidget(self._sld_contrast, 1, 3)
+        adj_lay.setColumnStretch(1, 1)
+        adj_lay.setColumnStretch(3, 1)
 
         style_row = QHBoxLayout()
         style_row.setSpacing(10)
@@ -679,7 +703,7 @@ class IdPhotoPage(QWidget):
         # ==== RIGHT SEAMLESS STUDIO INSPECTOR ====
         panel = QFrame()
         panel.setObjectName("InspectorPane")
-        panel.setFixedWidth(366)
+        panel.setFixedWidth(352)
         p_root = QVBoxLayout(panel)
         p_root.setContentsMargins(16, 14, 16, 16)
         p_root.setSpacing(10)
@@ -767,6 +791,7 @@ class IdPhotoPage(QWidget):
         btn_custom_col = QPushButton("+")
         btn_custom_col.setObjectName("SecondaryBtn")
         btn_custom_col.setFixedWidth(32)
+        btn_custom_col.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_custom_col.setStyleSheet("padding: 4px 0px; font-weight: 700; font-size: 14px;")
         btn_custom_col.setToolTip("Выбрать свой цвет фона")
         btn_custom_col.clicked.connect(self._pick_custom_bg)
@@ -840,6 +865,7 @@ class IdPhotoPage(QWidget):
         rl.setContentsMargins(10, 8, 10, 8)
         rl.setSpacing(6)
         self._res_lbl = QLabel("")
+        self._res_lbl.setWordWrap(True)
         self._res_lbl.setStyleSheet("font-weight: 700; font-size: 12px;")
         rl.addWidget(self._res_lbl)
 
@@ -847,12 +873,15 @@ class IdPhotoPage(QWidget):
         ra.setSpacing(6)
         b_open = QPushButton("Открыть")
         b_open.setObjectName("SuccessBtn")
+        b_open.setCursor(Qt.CursorShape.PointingHandCursor)
         b_open.clicked.connect(self._open_result)
         b_prev = QPushButton("Просмотр")
         b_prev.setObjectName("SecondaryBtn")
+        b_prev.setCursor(Qt.CursorShape.PointingHandCursor)
         b_prev.clicked.connect(self._preview_result)
         b_save = QPushButton("На флешку")
         b_save.setObjectName("SecondaryBtn")
+        b_save.setCursor(Qt.CursorShape.PointingHandCursor)
         b_save.clicked.connect(self._save_result)
         ra.addWidget(b_open)
         ra.addWidget(b_prev)
@@ -866,7 +895,7 @@ class IdPhotoPage(QWidget):
         self._btn_generate.setMinimumHeight(44)
         self._btn_generate.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_generate.clicked.connect(self._generate_sheet)
-        apply_soft_shadow(self._btn_generate, blur=18.0, offset_y=4.0, color=QColor(79, 70, 229, 60))
+        apply_soft_shadow(self._btn_generate, blur=14.0, offset_y=3.0, color=QColor(0, 0, 0, 28))
         p_root.addWidget(self._btn_generate)
 
         root.addWidget(panel)
@@ -897,8 +926,10 @@ class IdPhotoPage(QWidget):
 
         self._src_path = path
         self._nobg_path = None
+        self._nobg_model_id = ""
         self._res_box.setVisible(False)
-        self._file_lbl.setText(f"{path.name} ({rgb.width}×{rgb.height})")
+        self._file_lbl.setText(path.name)
+        self._file_lbl.setToolTip(f"{path} ({rgb.width}×{rgb.height} px)")
         self._canvas.set_source_image(rgb)
         self._select_bg_swatch("orig", silent=True)
         self._sync_sliders_from_canvas()
@@ -982,7 +1013,7 @@ class IdPhotoPage(QWidget):
     def _sync_sliders_from_canvas(self) -> None:
         z_pct = int(round(self._canvas.zoom * 100))
         self._sld_zoom.blockSignals(True)
-        self._sld_zoom.setValue(max(50, min(400, z_pct)))
+        self._sld_zoom.setValue(max(50, min(500, z_pct)))
         self._sld_zoom.blockSignals(False)
         self._lbl_zoom.setText(f"Масштаб: {z_pct}%")
 
@@ -1008,15 +1039,19 @@ class IdPhotoPage(QWidget):
         dpi = self._canvas.effective_dpi()
         if dpi <= 0:
             self._dpi_badge.setText("ГОСТ 1:1")
+            self._dpi_badge.setToolTip("Точный размер в миллиметрах 1:1")
             self._dpi_badge.setObjectName("PillNeutral")
         elif dpi >= 280:
-            self._dpi_badge.setText(f"{dpi} DPI · Отлично")
+            self._dpi_badge.setText(f"{dpi} DPI")
+            self._dpi_badge.setToolTip(f"{dpi} DPI · Отличное качество для печати")
             self._dpi_badge.setObjectName("PillSuccess")
         elif dpi >= 180:
-            self._dpi_badge.setText(f"{dpi} DPI · Нормально")
+            self._dpi_badge.setText(f"{dpi} DPI")
+            self._dpi_badge.setToolTip(f"{dpi} DPI · Допустимое качество для печати")
             self._dpi_badge.setObjectName("PillWarning")
         else:
-            self._dpi_badge.setText(f"{dpi} DPI · Низко")
+            self._dpi_badge.setText(f"{dpi} DPI")
+            self._dpi_badge.setToolTip(f"{dpi} DPI · Низкое разрешение — лучше выбрать фото чётче")
             self._dpi_badge.setObjectName("PillDanger")
         self._dpi_badge.style().unpolish(self._dpi_badge)
         self._dpi_badge.style().polish(self._dpi_badge)
@@ -1030,7 +1065,7 @@ class IdPhotoPage(QWidget):
         cur_data = self._cmb_ai_model.currentData() or DEFAULT_BG_MODEL
         self._cmb_ai_model.clear()
         for m in st["models"]:
-            tag = " [Готова офлайн]" if m["installed"] else " [Скачается 1 раз]"
+            tag = " ✓" if m["installed"] else " ↓"
             self._cmb_ai_model.addItem(f"{m['name']}{tag}", m["id"])
         idx = self._cmb_ai_model.findData(cur_data)
         if idx >= 0:
@@ -1040,28 +1075,42 @@ class IdPhotoPage(QWidget):
             self._ai_hint.setText("ONNX Runtime недоступен в текущей сборке.")
 
     def _select_bg_swatch(self, key: str, silent: bool = False) -> None:
-        for k, btn in self._bg_swatches.items():
-            btn.setChecked(k == key)
         if key == "orig":
+            for k, btn in self._bg_swatches.items():
+                btn.setChecked(k == "orig")
             self._canvas.bg_replace = False
             self._canvas.refresh_preview()
             return
 
+        if self._src_path is None:
+            for k, btn in self._bg_swatches.items():
+                btn.setChecked(k == "orig")
+            if not silent:
+                self.toast_requested.emit("Сначала выберите портретное фото", "warning")
+            return
+
+        for k, btn in self._bg_swatches.items():
+            btn.setChecked(k == key)
         self._canvas.bg_color = key
-        if self._nobg_path and self._nobg_path.is_file():
+        cur_model = str(self._cmb_ai_model.currentData() or DEFAULT_BG_MODEL)
+        if self._nobg_path and self._nobg_path.is_file() and self._nobg_model_id == cur_model:
             self._canvas.bg_replace = True
             self._canvas.refresh_preview()
         elif not silent:
             self._run_ai_bg_removal(target_hex=key)
 
     def _pick_custom_bg(self) -> None:
+        if self._src_path is None:
+            self.toast_requested.emit("Сначала выберите портретное фото", "warning")
+            return
         col = QColorDialog.getColor(QColor(self._canvas.bg_color), self, "Выберите цвет фона")
         if col.isValid():
             hex_c = col.name().upper()
             for btn in self._bg_swatches.values():
                 btn.setChecked(False)
             self._canvas.bg_color = hex_c
-            if self._nobg_path and self._nobg_path.is_file():
+            cur_model = str(self._cmb_ai_model.currentData() or DEFAULT_BG_MODEL)
+            if self._nobg_path and self._nobg_path.is_file() and self._nobg_model_id == cur_model:
                 self._canvas.bg_replace = True
                 self._canvas.refresh_preview()
             else:
@@ -1108,13 +1157,17 @@ class IdPhotoPage(QWidget):
         if status.get("downloading"):
             self._btn_ai_cut.setText(f"Скачиваем ИИ-модель ({pct}%)…")
 
-    def _on_ai_finished(self, rgba_path: Path, _model_id: str) -> None:
+    def _on_ai_finished(self, src_path: Path, rgba_path: Path, model_id: str) -> None:
         self._ai_busy = False
         self._btn_ai_cut.setEnabled(True)
         self._btn_ai_cut.setText("Вырезать и заменить фон (ИИ)")
         self._ai_progress.setVisible(False)
-        self._nobg_path = rgba_path
         self._refresh_ai_models_ui()
+        # Ignore stale cutout if user switched to a different portrait while ONNX was running
+        if self._src_path != src_path:
+            return
+        self._nobg_path = rgba_path
+        self._nobg_model_id = model_id
 
         try:
             with Image.open(rgba_path) as im:

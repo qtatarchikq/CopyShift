@@ -1,4 +1,4 @@
-"""Unified seamless frameless titlebar for CopyShift v2.0 Light/Dark Pro shell."""
+"""Unified seamless Fluent 2 frameless titlebar for CopyShift (PySide6 / WinUI 3)."""
 from __future__ import annotations
 
 from typing import Optional
@@ -38,13 +38,13 @@ class CustomTitleBar(QFrame):
         self._close_hovered = False
 
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(16, 4, 12, 2)
+        lay.setContentsMargins(14, 4, 12, 2)
         lay.setSpacing(8)
 
         # Left brand cluster aligned cleanly over sidebar width
-        brand_box = QWidget()
-        brand_box.setFixedWidth(232)
-        b_lay = QHBoxLayout(brand_box)
+        self._brand_box = QWidget()
+        self._brand_box.setFixedWidth(228)
+        b_lay = QHBoxLayout(self._brand_box)
         b_lay.setContentsMargins(0, 0, 0, 0)
         b_lay.setSpacing(8)
 
@@ -70,7 +70,7 @@ class CustomTitleBar(QFrame):
         self._breadcrumb_lbl.setObjectName("TitleBreadcrumb")
         self._breadcrumb_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 
-        lay.addWidget(brand_box)
+        lay.addWidget(self._brand_box)
         lay.addWidget(self._breadcrumb_lbl)
         lay.addStretch(1)
 
@@ -130,6 +130,9 @@ class CustomTitleBar(QFrame):
 
         self.apply_theme(palette)
 
+    def set_sidebar_compact(self, compact: bool) -> None:
+        self._brand_box.setFixedWidth(164 if compact else 228)
+
     def set_breadcrumb(self, text: str) -> None:
         self._breadcrumb_lbl.setText(text)
 
@@ -158,6 +161,7 @@ class CustomTitleBar(QFrame):
     def _refresh_icons(self) -> None:
         p = self._palette
         theme_icon = "sun" if p.is_dark else "moon"
+        self._theme_btn.setToolTip("Включить светлую тему" if p.is_dark else "Включить тёмную тему")
         self._help_btn.setIcon(svg_icon("help", color=p.text_secondary, size=15))
         self._theme_btn.setIcon(svg_icon(theme_icon, color=p.text_secondary, size=15))
         self._min_btn.setIcon(svg_icon("minimize", color=p.text_secondary, size=13))

@@ -119,8 +119,15 @@ OUTPUT_DIR = _CURRENT_OUTPUT_DIR
 
 
 def get_output_dir() -> Path:
-    _CURRENT_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    return _CURRENT_OUTPUT_DIR
+    global _CURRENT_OUTPUT_DIR, OUTPUT_DIR
+    try:
+        _CURRENT_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+        return _CURRENT_OUTPUT_DIR
+    except OSError:
+        fallback = _default_output_dir()
+        _CURRENT_OUTPUT_DIR = fallback
+        OUTPUT_DIR = fallback
+        return fallback
 
 
 def set_output_dir(new_path: str | Path) -> Path:
@@ -172,10 +179,15 @@ def add_custom_preset(preset: Dict[str, Any]) -> Dict[str, Any]:
             existing = []
         if len(existing) >= MAX_CUSTOM_PRESETS:
             raise ValueError(f"Можно сохранить не более {MAX_CUSTOM_PRESETS} своих сценариев.")
+        clean_name = str(preset.get("name") or "").strip()
+        if not clean_name:
+            raise ValueError("Введите название сценария.")
+        pid = str(preset["id"]).strip()
+        existing = [it for it in existing if not (isinstance(it, dict) and it.get("id") == pid)]
         entry = {
-            "id": str(preset["id"]),
-            "name": str(preset["name"]),
-            "description": str(preset.get("description") or ""),
+            "id": pid,
+            "name": clean_name[:48],
+            "description": str(preset.get("description") or "").strip()[:120],
             "icon": str(preset.get("icon") or "custom"),
             "is_custom": True,
             "settings": dict(preset["settings"]),
@@ -250,17 +262,34 @@ def save_update_prefs(check_on_start: bool) -> Dict[str, Any]:
 def get_theme() -> str:
     data = load_settings()
     raw = str(data.get("theme") or "light").strip().lower()
-    return raw if raw in ("light", "dark") else "light"
+    return raw if raw in ("system", "light", "dark") else "light"
 
 
 def set_theme(theme: str) -> str:
-    cleaned = "dark" if str(theme).strip().lower() == "dark" else "light"
+    raw = str(theme).strip().lower()
+    cleaned = raw if raw in ("system", "light", "dark") else "light"
     update_settings({"theme": cleaned})
     return cleaned
 
 
+def get_mica_enabled() -> bool:
+    data = load_settings()
+    if "mica_enabled" in data:
+        return bool(data["mica_enabled"])
+    return True
+
+
+def set_mica_enabled(enabled: bool) -> bool:
+    val = bool(enabled)
+    update_settings({"mica_enabled": val})
+    return val
+
+
 for _d in (WORK_DIR, UPLOAD_DIR, _CURRENT_OUTPUT_DIR):
-    _d.mkdir(parents=True, exist_ok=True)
+    try:
+        _d.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
 
 IMAGE_INPUTS: Set[str] = {
     "jpg", "jpeg", "png", "webp", "heic", "heif", "avif",

@@ -84,7 +84,17 @@ def upscale_image_ai(
     if has_alpha:
         rgba_src = img.convert("RGBA")
         alpha_ch = rgba_src.getchannel("A")
-        rgb_src = rgba_src.convert("RGB")
+        # Composite transparent background onto median opaque subject color to avoid dark/white edge halos
+        rgba_arr = np.asarray(rgba_src, dtype=np.uint8)
+        opaque = rgba_arr[:, :, 3] > 128
+        if np.any(opaque):
+            med = np.median(rgba_arr[opaque, :3], axis=0)
+            matte_col = (int(med[0]), int(med[1]), int(med[2]))
+        else:
+            matte_col = (255, 255, 255)
+        del rgba_arr, opaque
+        rgb_src = Image.new("RGB", rgba_src.size, matte_col)
+        rgb_src.paste(rgba_src, mask=alpha_ch)
         rgba_src.close()
     else:
         rgb_src = flatten_to_rgb(img)
@@ -157,17 +167,23 @@ def upscale_image_ai(
 
                     oh, ow = pred_hwc.shape[:2]
                     ox0, oy0 = x0 * scale, y0 * scale
-                    ox1, oy1 = ox0 + ow, oy0 + oh
+                    ox1 = min(out_w, ox0 + ow)
+                    oy1 = min(out_h, oy0 + oh)
+                    bh, bw = oy1 - oy0, ox1 - ox0
+                    if bh <= 0 or bw <= 0:
+                        del pred_hwc
+                        continue
+                    pred_slice = pred_hwc[:bh, :bw, :]
 
                     fade_l = eff_overlap * scale if ix > 0 else 0
                     fade_t = eff_overlap * scale if iy > 0 else 0
                     fade_r = eff_overlap * scale if ix < len(xs) - 1 else 0
                     fade_b = eff_overlap * scale if iy < len(ys) - 1 else 0
-                    wmask = _build_feather_mask(oh, ow, fade_l, fade_t, fade_r, fade_b)[:, :, None]
+                    wmask = _build_feather_mask(bh, bw, fade_l, fade_t, fade_r, fade_b)[:, :, None]
 
-                    out_acc[oy0:oy1, ox0:ox1, :] += pred_hwc * wmask
+                    out_acc[oy0:oy1, ox0:ox1, :] += pred_slice * wmask
                     weight_acc[oy0:oy1, ox0:ox1, :] += wmask
-                    del pred_hwc, wmask
+                    del pred_hwc, pred_slice, wmask
 
                     done_tiles += 1
                     if on_progress:

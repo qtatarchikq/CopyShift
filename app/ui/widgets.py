@@ -6,6 +6,7 @@ from typing import List, Optional, Tuple
 from PIL import Image
 from PySide6.QtCore import (
     QEasingCurve,
+    QEvent,
     QPointF,
     QRectF,
     Qt,
@@ -109,7 +110,7 @@ def apply_soft_shadow(
 
 
 class ToggleSwitch(QWidget):
-    """Smooth animated pill toggle switch (macOS / Linear / WinUI 3 craft) painted with QPainter."""
+    """Authentic Windows 11 WinUI 3 ToggleSwitch (outlined OFF / Fluent Blue ON) painted with QPainter."""
 
     toggled = Signal(bool)
 
@@ -117,7 +118,7 @@ class ToggleSwitch(QWidget):
         self,
         text: str = "",
         checked: bool = False,
-        accent: str = "#4F46E5",
+        accent: str = "#0067C0",
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
@@ -126,6 +127,7 @@ class ToggleSwitch(QWidget):
         self._dark = False
         self._offset = 1.0 if self._checked else 0.0
         self._hovered = False
+        self._pressed = False
         self._text = text
 
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -139,9 +141,9 @@ class ToggleSwitch(QWidget):
         if text:
             lay = QHBoxLayout(self)
             lay.setContentsMargins(0, 1, 0, 1)
-            lay.setSpacing(9)
+            lay.setSpacing(10)
             self._track_spacer = QWidget()
-            self._track_spacer.setFixedSize(36, 20)
+            self._track_spacer.setFixedSize(40, 20)
             self._track_spacer.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
             self._lbl = QLabel(text)
             self._lbl.setStyleSheet("font-size: 12.5px; font-weight: 500;")
@@ -149,7 +151,7 @@ class ToggleSwitch(QWidget):
             lay.addWidget(self._track_spacer)
             lay.addWidget(self._lbl, 1)
         else:
-            self.setFixedSize(36, 20)
+            self.setFixedSize(40, 20)
             self._lbl = None
 
     def set_theme(self, accent: str, dark: bool, text_color: Optional[str] = None) -> None:
@@ -183,9 +185,20 @@ class ToggleSwitch(QWidget):
         self._offset = float(val)  # type: ignore[arg-type]
         self.update()
 
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.EnabledChange:
+            en = self.isEnabled()
+            self.setCursor(Qt.CursorShape.PointingHandCursor if en else Qt.CursorShape.ArrowCursor)
+            if not en:
+                self._hovered = False
+                self._pressed = False
+            self.update()
+
     def enterEvent(self, event) -> None:
-        self._hovered = True
-        self.update()
+        if self.isEnabled():
+            self._hovered = True
+            self.update()
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:
@@ -195,45 +208,72 @@ class ToggleSwitch(QWidget):
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton and self.isEnabled():
-            self.setChecked(not self._checked, animate=True)
+            self._pressed = True
+            self.update()
             event.accept()
             return
         super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if self._pressed:
+            self._pressed = False
+            if event.button() == Qt.MouseButton.LeftButton and self.isEnabled() and self.rect().contains(event.position().toPoint()):
+                self.setChecked(not self._checked, animate=True)
+            else:
+                self.update()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
     def paintEvent(self, event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
-        tw, th = 36.0, 20.0
+        tw, th = 40.0, 20.0
         ty = (self.height() - th) / 2.0
-        track = QRectF(0.0, ty, tw, th)
-
-        off_col = QColor("#2D3240" if self._dark else ("#C4CAD6" if self._hovered else "#D1D6E0"))
-        on_col = self._accent
+        track = QRectF(0.75, ty + 0.75, tw - 1.5, th - 1.5)
         t = self._offset
-        r = int(off_col.red() + (on_col.red() - off_col.red()) * t)
-        g = int(off_col.green() + (on_col.green() - off_col.green()) * t)
-        b = int(off_col.blue() + (on_col.blue() - off_col.blue()) * t)
-        fill = QColor(r, g, b)
-        if not self.isEnabled():
-            fill.setAlpha(110)
+
+        # WinUI 3 track: outlined hollow capsule when OFF, solid Fluent Blue when ON
+        off_fill = QColor(255, 255, 255, 16 if self._hovered else 8) if self._dark else QColor(0, 0, 0, 14 if self._hovered else 6)
+        on_fill = QColor(self._accent)
+        if self._hovered and t > 0.5:
+            on_fill = on_fill.lighter(108) if not self._dark else on_fill.darker(106)
+
+        # Interpolate fill from off_fill to on_fill
+        r = int(off_fill.red() + (on_fill.red() - off_fill.red()) * t)
+        g = int(off_fill.green() + (on_fill.green() - off_fill.green()) * t)
+        b = int(off_fill.blue() + (on_fill.blue() - off_fill.blue()) * t)
+        a = int(off_fill.alpha() + (255 - off_fill.alpha()) * t)
+        fill = QColor(r, g, b, a if self.isEnabled() else int(a * 0.45))
+
+        off_border = QColor("#9D9D9D" if self._dark else "#7A7A7A")
+        br = int(off_border.red() + (on_fill.red() - off_border.red()) * t)
+        bg_c = int(off_border.green() + (on_fill.green() - off_border.green()) * t)
+        bb = int(off_border.blue() + (on_fill.blue() - off_border.blue()) * t)
+        border_col = QColor(br, bg_c, bb, 255 if self.isEnabled() else 100)
+
+        p.setPen(QPen(border_col, 1.25))
+        p.setBrush(fill)
+        p.drawRoundedRect(track, (th - 1.5) / 2.0, (th - 1.5) / 2.0)
+
+        # WinUI 3 thumb: expands subtly on hover & stretches horizontally on press
+        diam = 14.0 if (self._hovered or self._pressed) else 12.0
+        thumb_w = diam + (3.0 if self._pressed else 0.0)
+        pad_x = 4.0 if diam <= 12.0 else 3.0
+        travel = max(1.0, tw - thumb_w - pad_x * 2.0)
+        tx = pad_x + travel * t
+        cy = ty + (th - diam) / 2.0
+
+        off_thumb = QColor("#CECECE" if self._dark else "#5C5C5C")
+        on_thumb = QColor("#000000" if self._dark else "#FFFFFF")
+        tr = int(off_thumb.red() + (on_thumb.red() - off_thumb.red()) * t)
+        tg = int(off_thumb.green() + (on_thumb.green() - off_thumb.green()) * t)
+        tb = int(off_thumb.blue() + (on_thumb.blue() - off_thumb.blue()) * t)
 
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(fill)
-        p.drawRoundedRect(track, th / 2.0, th / 2.0)
-
-        # Crisp floating thumb with subtle shadow
-        diam = 16.0
-        margin = 2.0
-        cx = margin + (tw - diam - margin * 2.0) * t
-        cy = ty + margin
-
-        # Soft shadow beneath thumb
-        p.setBrush(QColor(15, 23, 42, 42))
-        p.drawEllipse(QRectF(cx, cy + 1.0, diam, diam))
-
-        p.setBrush(QColor("#FFFFFF"))
-        p.drawEllipse(QRectF(cx, cy, diam, diam))
+        p.setBrush(QColor(tr, tg, tb, 255 if self.isEnabled() else 120))
+        p.drawRoundedRect(QRectF(tx, cy, thumb_w, diam), diam / 2.0, diam / 2.0)
         p.end()
 
 
@@ -259,7 +299,7 @@ class SegmentedControl(QWidget):
         self._pill_pos = float(self._index)
         self._hover_idx = -1
         self._dark = False
-        self._accent = QColor("#4F46E5")
+        self._accent = QColor("#0067C0")
 
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMouseTracking(True)
@@ -271,7 +311,7 @@ class SegmentedControl(QWidget):
         self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._anim.valueChanged.connect(self._on_anim_val)
 
-    def set_theme(self, dark: bool, accent: str = "#4F46E5") -> None:
+    def set_theme(self, dark: bool, accent: str = "#0067C0") -> None:
         self._dark = dark
         self._accent = QColor(accent)
         self.update()
@@ -315,7 +355,10 @@ class SegmentedControl(QWidget):
         return max(0, min(n - 1, idx))
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
-        self._hover_idx = self._idx_at(event.position().x())
+        idx = self._idx_at(event.position().x())
+        self._hover_idx = idx
+        is_dis = (0 <= idx < len(self._keys)) and (self._keys[idx] in self._disabled)
+        self.setCursor(Qt.CursorShape.ArrowCursor if is_dis else Qt.CursorShape.PointingHandCursor)
         self.update()
         super().mouseMoveEvent(event)
 
@@ -344,41 +387,47 @@ class SegmentedControl(QWidget):
         h = float(self.height())
         seg_w = (w - pad * 2) / n
 
-        # Recessed soft pill trough
-        trough_bg = QColor("#181B24" if self._dark else "#EAECEF")
-        trough_border = QColor(255, 255, 255, 16) if self._dark else QColor(15, 23, 42, 14)
+        # WinUI 3 recessed segmented trough
+        trough_bg = QColor("#1D1E20" if self._dark else "#EAECEE")
+        trough_border = QColor(255, 255, 255, 16) if self._dark else QColor(0, 0, 0, 14)
         p.setPen(QPen(trough_border, 1.0))
         p.setBrush(trough_bg)
-        p.drawRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), 9.0, 9.0)
+        p.drawRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), 7.0, 7.0)
 
-        # Sliding elevated active capsule
+        # Sliding elevated active WinUI 3 tab card
         px = pad + self._pill_pos * seg_w
         pill = QRectF(px, pad, seg_w, h - pad * 2)
         if not self._dark:
-            # Soft contact shadow under white capsule
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(15, 23, 42, 18))
-            p.drawRoundedRect(pill.translated(0, 1.0), 6.5, 6.5)
+            p.setBrush(QColor(0, 0, 0, 16))
+            p.drawRoundedRect(pill.translated(0, 1.0), 5.0, 5.0)
 
-        pill_bg = QColor("#2B3040" if self._dark else "#FFFFFF")
-        pill_edge = QColor(255, 255, 255, 22) if self._dark else QColor(15, 23, 42, 14)
+        pill_bg = QColor("#323336" if self._dark else "#FFFFFF")
+        pill_edge = QColor(255, 255, 255, 26) if self._dark else QColor(0, 0, 0, 14)
         p.setPen(QPen(pill_edge, 1.0))
         p.setBrush(pill_bg)
-        p.drawRoundedRect(pill, 6.5, 6.5)
+        p.drawRoundedRect(pill, 5.0, 5.0)
+
+        # Signature subtle Fluent Blue bottom accent indicator pill inside active segment
+        bar_w = min(22.0, max(12.0, seg_w * 0.28))
+        bar_rect = QRectF(pill.center().x() - bar_w / 2.0, pill.bottom() - 2.6, bar_w, 2.2)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(self._accent)
+        p.drawRoundedRect(bar_rect, 1.1, 1.1)
 
         # Labels
         for i, label in enumerate(self._labels):
-            rect = QRectF(pad + i * seg_w, pad, seg_w, h - pad * 2)
+            rect = QRectF(pad + i * seg_w, pad - 0.5, seg_w, h - pad * 2 - 1.0)
             active = i == self._index
             disabled = self._keys[i] in self._disabled
             if disabled:
-                col = QColor("#4B5563" if self._dark else "#9CA3AF")
+                col = QColor("#5A5A5A" if self._dark else "#9A9A9A")
             elif active:
-                col = QColor("#F8FAFC" if self._dark else "#111318")
+                col = QColor("#FFFFFF" if self._dark else "#1A1A1A")
             elif i == self._hover_idx:
-                col = QColor("#E2E8F0" if self._dark else "#374151")
+                col = QColor("#E4E4E4" if self._dark else "#333333")
             else:
-                col = QColor("#8A93A5" if self._dark else "#64748B")
+                col = QColor("#A0A0A0" if self._dark else "#5C5C5C")
 
             f = QFont(self.font())
             f.setPixelSize(12)
@@ -390,25 +439,26 @@ class SegmentedControl(QWidget):
 
 
 class ModernSlider(QSlider):
-    """Precision circular-knob studio slider painted cleanly with QPainter (zero boxy Qt handle)."""
+    """Authentic Windows 11 WinUI 3 Slider with concentric Fluent Blue bullseye thumb."""
 
     def __init__(self, orientation: Qt.Orientation = Qt.Orientation.Horizontal, parent: Optional[QWidget] = None) -> None:
         super().__init__(orientation, parent)
         self._hovered = False
         self._pressed = False
         self._dark = False
-        self._accent = QColor("#4F46E5")
+        self._accent = QColor("#0067C0")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFixedHeight(22)
+        self.setFixedHeight(24)
 
-    def set_theme(self, dark: bool, accent: str = "#4F46E5") -> None:
+    def set_theme(self, dark: bool, accent: str = "#0067C0") -> None:
         self._dark = dark
         self._accent = QColor(accent)
         self.update()
 
     def enterEvent(self, event) -> None:
-        self._hovered = True
-        self.update()
+        if self.isEnabled():
+            self._hovered = True
+            self.update()
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:
@@ -417,7 +467,7 @@ class ModernSlider(QSlider):
         super().leaveEvent(event)
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
-        if event.button() == Qt.MouseButton.LeftButton:
+        if event.button() == Qt.MouseButton.LeftButton and self.isEnabled():
             self._pressed = True
             self._set_val_from_x(event.position().x())
             self.update()
@@ -426,7 +476,7 @@ class ModernSlider(QSlider):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
-        if self._pressed:
+        if self._pressed and self.isEnabled():
             self._set_val_from_x(event.position().x())
             event.accept()
             return
@@ -441,7 +491,7 @@ class ModernSlider(QSlider):
         super().mouseReleaseEvent(event)
 
     def _set_val_from_x(self, x: float) -> None:
-        pad = 9.0
+        pad = 10.0
         span = max(1.0, self.width() - pad * 2)
         ratio = max(0.0, min(1.0, (x - pad) / span))
         val = int(round(self.minimum() + ratio * (self.maximum() - self.minimum())))
@@ -451,7 +501,7 @@ class ModernSlider(QSlider):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
-        pad = 9.0
+        pad = 10.0
         cy = self.height() / 2.0
         track_h = 4.0
         span = max(1.0, self.width() - pad * 2)
@@ -459,32 +509,33 @@ class ModernSlider(QSlider):
         ratio = (self.value() - self.minimum()) / denom
         kx = pad + ratio * span
 
-        # Background track
-        bg_col = QColor("#282D3A" if self._dark else "#DFE3EC")
+        # Background track (WinUI 3 ControlStrongFill)
+        bg_col = QColor("#555555" if self._dark else "#C6C9CE")
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(bg_col)
         p.drawRoundedRect(QRectF(pad, cy - track_h / 2.0, span, track_h), 2.0, 2.0)
 
-        # Active track
+        # Active Fluent Blue track
         p.setBrush(self._accent)
         p.drawRoundedRect(QRectF(pad, cy - track_h / 2.0, max(2.0, kx - pad), track_h), 2.0, 2.0)
 
-        # Subtle hover/active glow halo
-        r = 7.5 if (self._hovered or self._pressed) else 6.8
-        if self._hovered or self._pressed:
-            halo = QColor(self._accent)
-            halo.setAlpha(45 if self._pressed else 28)
-            p.setBrush(halo)
-            p.drawEllipse(QPointF(kx, cy), r + 3.5, r + 3.5)
+        # Signature WinUI 3 concentric bullseye thumb
+        outer_r = 9.0
+        # Soft contact shadow under outer ring
+        p.setBrush(QColor(0, 0, 0, 36))
+        p.drawEllipse(QPointF(kx, cy + 1.0), outer_r, outer_r)
 
-        # Soft shadow under white circular knob
-        p.setBrush(QColor(15, 23, 42, 42))
-        p.drawEllipse(QPointF(kx, cy + 1.0), r, r)
+        outer_fill = QColor("#454545" if self._dark else "#FFFFFF")
+        outer_ring = QColor(255, 255, 255, 30) if self._dark else QColor(0, 0, 0, 36)
+        p.setPen(QPen(outer_ring, 1.0))
+        p.setBrush(outer_fill)
+        p.drawEllipse(QPointF(kx, cy), outer_r, outer_r)
 
-        # Pure white knob with refined ring
-        p.setPen(QPen(self._accent if (self._hovered or self._pressed) else QColor("#CBD2DF" if not self._dark else "#475569"), 1.5))
-        p.setBrush(QColor("#FFFFFF"))
-        p.drawEllipse(QPointF(kx, cy), r, r)
+        # Inner Fluent Blue dot expands on hover and shrinks slightly on press
+        inner_r = 3.8 if self._pressed else (5.8 if self._hovered else 4.8)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(self._accent)
+        p.drawEllipse(QPointF(kx, cy), inner_r, inner_r)
         p.end()
 
 
@@ -579,13 +630,13 @@ class FannedFormatArtwork(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
         cards = [
-            (-11.0, 42.0, 38.0, "PDF", "#EF4444", "#FEE2E2" if not self._dark else "#3B1B22"),
-            (11.0, 122.0, 38.0, "DOC", "#4F46E5", "#E0E7FF" if not self._dark else "#1F2242"),
-            (0.0, 82.0, 33.0, "JPG", "#D97706", "#FEF3C7" if not self._dark else "#382914"),
+            (-11.0, 42.0, 38.0, "PDF", "#C42B1C" if not self._dark else "#FF99A4", "#FDE7E9" if not self._dark else "#442726"),
+            (11.0, 122.0, 38.0, "DOC", "#0067C0" if not self._dark else "#60CDFF", "#E8F3FC" if not self._dark else "#183249"),
+            (0.0, 82.0, 33.0, "JPG", "#9D5D00" if not self._dark else "#FCE100", "#FFF4CE" if not self._dark else "#433519"),
         ]
-        card_bg = QColor("#222632" if self._dark else "#FFFFFF")
-        card_edge = QColor(255, 255, 255, 24) if self._dark else QColor(15, 23, 42, 20)
-        line_col = QColor(255, 255, 255, 24) if self._dark else QColor(15, 23, 42, 18)
+        card_bg = QColor("#2D2D30" if self._dark else "#FFFFFF")
+        card_edge = QColor(255, 255, 255, 26) if self._dark else QColor(0, 0, 0, 22)
+        line_col = QColor(255, 255, 255, 26) if self._dark else QColor(0, 0, 0, 18)
 
         for angle, cx, cy, tag, fg_hex, pill_hex in cards:
             p.save()
@@ -632,10 +683,10 @@ class AmbientDropZone(QFrame):
         super().__init__(parent)
         self._dark = False
         self._drag_active = False
-        self._accent = QColor("#4F46E5")
+        self._accent = QColor("#0067C0")
         self.setObjectName("AmbientDropZone")
 
-    def set_theme(self, dark: bool, accent: str = "#4F46E5") -> None:
+    def set_theme(self, dark: bool, accent: str = "#0067C0") -> None:
         self._dark = dark
         self._accent = QColor(accent)
         self.update()
@@ -650,69 +701,91 @@ class AmbientDropZone(QFrame):
 
         r = QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0)
 
-        # Base tonal fill
-        base = QColor("#151821" if self._dark else "#F9FAFC")
+        # WinUI 3 subtle surface fill
+        base = QColor("#252629" if self._dark else "#F6F8FB")
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(base)
-        p.drawRoundedRect(r, 14.0, 14.0)
+        p.drawRoundedRect(r, 10.0, 10.0)
 
-        # Ambient radial spotlight glow from center-top
+        # Ambient Fluent Blue radial spotlight glow
         grad = QRadialGradient(QPointF(r.center().x(), r.top() + r.height() * 0.36), max(r.width(), r.height()) * 0.55)
         glow = QColor(self._accent)
-        glow.setAlpha(42 if self._drag_active else (18 if self._dark else 16))
+        glow.setAlpha(44 if self._drag_active else (18 if self._dark else 16))
         grad.setColorAt(0.0, glow)
         grad.setColorAt(1.0, QColor(0, 0, 0, 0))
         p.setBrush(grad)
-        p.drawRoundedRect(r, 14.0, 14.0)
+        p.drawRoundedRect(r, 10.0, 10.0)
 
-        # Subtle dashed border (becomes crisp glowing accent border when dragging files)
+        # Crisp WinUI 3 dashed border (turns solid Fluent Blue on drag)
         if self._drag_active:
             pen = QPen(self._accent, 2.0, Qt.PenStyle.SolidLine)
         else:
-            edge_col = QColor(255, 255, 255, 24) if self._dark else QColor(15, 23, 42, 26)
+            edge_col = QColor(255, 255, 255, 26) if self._dark else QColor(0, 0, 0, 26)
             pen = QPen(edge_col, 1.25, Qt.PenStyle.DashLine)
             pen.setDashPattern([5, 5])
         p.setPen(pen)
         p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawRoundedRect(r, 14.0, 14.0)
+        p.drawRoundedRect(r, 10.0, 10.0)
         p.end()
 
 
 class ToastOverlay(QFrame):
-    """High-contrast Sonner/Linear-style floating pill toast pinned at bottom-right."""
+    """Windows 11 WinUI 3 InfoBar-styled floating toast pinned at bottom-right."""
 
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
         self.setObjectName("ToastWidget")
         self.setVisible(False)
+        self._dark = False
 
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(14, 9, 16, 9)
-        lay.setSpacing(9)
+        lay.setContentsMargins(12, 9, 14, 9)
+        lay.setSpacing(10)
 
-        self._dot = QLabel("●")
-        self._dot.setStyleSheet("font-size: 10px; color: #6366F1;")
+        self._badge = QLabel("i")
+        self._badge.setFixedSize(20, 20)
+        self._badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._badge.setStyleSheet("border-radius: 10px; font-size: 11px; font-weight: 700; background: #0067C0; color: #FFFFFF;")
 
         self._lbl = QLabel("")
         self._lbl.setWordWrap(True)
-        self._lbl.setStyleSheet("font-size: 12.5px; font-weight: 500; color: #F8FAFC;")
-        lay.addWidget(self._dot)
+        self._lbl.setStyleSheet("font-size: 12.5px; font-weight: 500; color: #1A1A1A;")
+        lay.addWidget(self._badge)
         lay.addWidget(self._lbl)
 
-        apply_soft_shadow(self, blur=24.0, offset_y=6.0, color=QColor(15, 23, 42, 70))
+        apply_soft_shadow(self, blur=24.0, offset_y=6.0, color=QColor(0, 0, 0, 50))
 
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self.hide)
 
+    def apply_theme(self, dark: bool) -> None:
+        self._dark = bool(dark)
+        fg = "#FFFFFF" if self._dark else "#1A1A1A"
+        self._lbl.setStyleSheet(f"font-size: 12.5px; font-weight: 500; color: {fg};")
+
     def show_message(self, text: str, kind: str = "info", duration_ms: int = 3200) -> None:
-        dot_map = {
-            "info": "#818CF8",
-            "success": "#34D399",
-            "warning": "#FBBF24",
-            "error": "#F87171",
-        }
-        self._dot.setStyleSheet(f"font-size: 10px; color: {dot_map.get(kind, '#818CF8')};")
+        if self._dark:
+            meta = {
+                "info": ("i", "#60CDFF", "#000000"),
+                "success": ("✓", "#6CCB5F", "#000000"),
+                "warning": ("!", "#FCE100", "#000000"),
+                "error": ("✕", "#FF99A4", "#000000"),
+            }
+        else:
+            meta = {
+                "info": ("i", "#0067C0", "#FFFFFF"),
+                "success": ("✓", "#0F7B0F", "#FFFFFF"),
+                "warning": ("!", "#9D5D00", "#FFFFFF"),
+                "error": ("✕", "#C42B1C", "#FFFFFF"),
+            }
+        glyph, bg, fg = meta.get(kind, meta["info"])
+        self._badge.setText(glyph)
+        self._badge.setStyleSheet(
+            f"border-radius: 10px; font-size: 11px; font-weight: 700; background-color: {bg}; color: {fg};"
+        )
+        txt_col = "#FFFFFF" if self._dark else "#1A1A1A"
+        self._lbl.setStyleSheet(f"font-size: 12.5px; font-weight: 500; color: {txt_col};")
         self._lbl.setText(text)
         self.adjustSize()
         parent = self.parentWidget()

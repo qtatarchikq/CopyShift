@@ -53,6 +53,8 @@ class SingleInstanceGuard:
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
         kernel32.CreateMutexW.restype = ctypes.c_void_p
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_bool
 
         handle = kernel32.CreateMutexW(None, False, self._mutex_name)
         last_err = ctypes.get_last_error()
@@ -61,7 +63,7 @@ class SingleInstanceGuard:
             return True
 
         if last_err == ERROR_ALREADY_EXISTS:
-            kernel32.CloseHandle(handle)
+            kernel32.CloseHandle(ctypes.c_void_p(handle))
             self._handle = None
             self._is_primary = False
             return False
@@ -105,7 +107,10 @@ class SingleInstanceGuard:
 
         if self._handle and os.name == "nt":
             try:
-                ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(self._handle))
+                k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                k32.CloseHandle.argtypes = [ctypes.c_void_p]
+                k32.CloseHandle.restype = ctypes.c_bool
+                k32.CloseHandle(ctypes.c_void_p(self._handle))
             except Exception:
                 pass
             self._handle = None

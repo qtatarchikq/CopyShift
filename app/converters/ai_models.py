@@ -398,7 +398,7 @@ def download_ai_model(
 
     _emit()
     target_dir.mkdir(parents=True, exist_ok=True)
-    part_path = dest.with_suffix(".onnx.part")
+    part_path = dest.with_name(f"{dest.name}.{os.getpid()}.{threading.get_ident()}.part")
 
     try:
         req = urllib.request.Request(url, headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"})
@@ -491,6 +491,9 @@ def get_onnx_session(
     model_path = get_model_path(mid)
     if not model_path.is_file():
         raise FileNotFoundError(f"ИИ-модель {mid} не найдена на диске.")
+
+    if cancel_event is not None and cancel_event.is_set():
+        raise InterruptedError("Загрузка ИИ-модели отменена пользователем.")
 
     with _SESSION_LOCK:
         if _ACTIVE_SESSION is not None and _ACTIVE_MODEL_ID == mid:

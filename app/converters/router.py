@@ -152,7 +152,11 @@ def _convert_any_to_temp_pdf(
     if ext in IMAGE_INPUTS:
         pymupdf = _get_pymupdf()
         raw_img = load_image(src_path, dpi=options.dpi)
-        img = apply_image_transforms(raw_img, options)
+        try:
+            img = apply_image_transforms(raw_img, options)
+        except Exception:
+            raw_img.close()
+            raise
         if img is not raw_img:
             raw_img.close()
         img_pdf_opts = (

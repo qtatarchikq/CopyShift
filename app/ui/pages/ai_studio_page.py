@@ -72,8 +72,8 @@ from app.ui.theme import ThemePalette
 from app.ui.widgets import ModernSlider, SegmentedControl, ToggleSwitch, clear_layout, pil_to_qpixmap, safe_stop_thread
 
 
-def _render_result_preview_pixmap(path: Path, max_side: int = 1600) -> Optional[QPixmap]:
-    """Load a result image or first page of a result PDF into a display QPixmap."""
+def _render_result_preview_pixmap(path: Path, max_side: int = 1600, page_index: int = 0) -> Optional[QPixmap]:
+    """Load a result image or specific page of a result PDF into a display QPixmap."""
     if not path.is_file():
         return None
     ext = path.suffix.lower().lstrip(".")
@@ -85,7 +85,8 @@ def _render_result_preview_pixmap(path: Path, max_side: int = 1600) -> Optional[
             try:
                 if len(doc) == 0:
                     return None
-                page = doc[0]
+                pno = max(0, min(int(page_index), len(doc) - 1))
+                page = doc[pno]
                 rect = page.rect
                 scale = min(max_side / max(1.0, rect.width), max_side / max(1.0, rect.height), 2.5)
                 pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
@@ -275,7 +276,9 @@ class BeforeAfterCanvas(QWidget):
             cx, cy = box.center().x(), box.center().y()
             badge = QRectF(cx - 26, cy - 58, 52, 52)
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(79, 70, 229, 32) if self._palette.is_dark else QColor(79, 70, 229, 20))
+            badge_fill = QColor(self._palette.accent)
+            badge_fill.setAlpha(36 if self._palette.is_dark else 22)
+            p.setBrush(badge_fill)
             p.drawRoundedRect(badge, 14, 14)
             ico = svg_pixmap("ai_tools", color=self._palette.accent, size=26, accent=self._palette.accent)
             p.drawPixmap(int(cx - 13), int(cy - 45), ico)
@@ -316,7 +319,7 @@ class BeforeAfterCanvas(QWidget):
             p.drawPixmap(rect, self._after_pm, QRectF(self._after_pm.rect()))
             p.restore()
 
-            # Crisp white divider line + draggable Indigo handle
+            # Crisp white divider line + draggable Fluent Blue handle
             p.setPen(QPen(QColor(255, 255, 255, 235), 2.0))
             p.drawLine(QPointF(split_x, rect.top()), QPointF(split_x, rect.bottom()))
 
@@ -327,7 +330,7 @@ class BeforeAfterCanvas(QWidget):
             p.drawEllipse(QPointF(split_x, handle_y), handle_r, handle_r)
             # Crisp vector left/right chevrons inside split handle
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor("#FFFFFF"))
+            p.setBrush(QColor(self._palette.text_on_accent))
             left_tri = QPolygonF([
                 QPointF(split_x - 8.5, handle_y),
                 QPointF(split_x - 3.5, handle_y - 4.2),
@@ -342,8 +345,10 @@ class BeforeAfterCanvas(QWidget):
             p.drawPolygon(right_tri)
 
             # Floating pill badges ("ДО" / "ПОСЛЕ")
-            self._draw_pill(p, rect.left() + 10, rect.top() + 10, "ДО", QColor(15, 23, 42, 180))
-            self._draw_pill(p, rect.right() - 72, rect.top() + 10, "ПОСЛЕ", QColor(79, 70, 229, 215))
+            after_bg = QColor(self._palette.accent)
+            after_bg.setAlpha(230)
+            self._draw_pill(p, rect.left() + 10, rect.top() + 10, "ДО", QColor(20, 24, 32, 190), QColor("#FFFFFF"))
+            self._draw_pill(p, rect.right() - 72, rect.top() + 10, "ПОСЛЕ", after_bg, QColor(self._palette.text_on_accent))
 
         # Subtle border around viewport image
         edge_col = QColor(255, 255, 255, 36) if self._palette.is_dark else QColor(15, 23, 42, 28)
@@ -353,12 +358,12 @@ class BeforeAfterCanvas(QWidget):
         p.end()
 
     @staticmethod
-    def _draw_pill(p: QPainter, x: float, y: float, text: str, bg: QColor) -> None:
+    def _draw_pill(p: QPainter, x: float, y: float, text: str, bg: QColor, fg: Optional[QColor] = None) -> None:
         r = QRectF(x, y, 62, 22)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(bg)
         p.drawRoundedRect(r, 6, 6)
-        p.setPen(QColor("#FFFFFF"))
+        p.setPen(fg if fg is not None else QColor("#FFFFFF"))
         p.setFont(QFont("Inter", 8, QFont.Weight.Bold))
         p.drawText(r, Qt.AlignmentFlag.AlignCenter, text)
 
@@ -445,7 +450,7 @@ class BeforeAfterCanvas(QWidget):
 
 
 class ScanQuadCanvas(QWidget):
-    """Interactive QPainter canvas with 4 draggable Indigo corner handles for document perspective correction."""
+    """Interactive QPainter canvas with 4 draggable Fluent Blue corner handles for document perspective correction."""
 
     corners_changed = Signal(list)
     files_dropped = Signal(list)
@@ -550,8 +555,10 @@ class ScanQuadCanvas(QWidget):
             inner_path.closeSubpath()
             p.fillPath(outer_path.subtracted(inner_path), QColor(15, 23, 42, 115))
 
-            # Subtle Indigo fill + crisp quad border
-            p.setBrush(QColor(79, 70, 229, 26))
+            # Subtle Fluent Blue fill + crisp quad border
+            quad_fill = QColor(self._palette.accent)
+            quad_fill.setAlpha(30 if self._palette.is_dark else 24)
+            p.setBrush(quad_fill)
             p.setPen(QPen(QColor(self._palette.accent), 2.2))
             p.drawPolygon(poly)
 
@@ -561,12 +568,14 @@ class ScanQuadCanvas(QWidget):
                 r = 12.0 if active else 9.5
                 if active:
                     p.setPen(Qt.PenStyle.NoPen)
-                    p.setBrush(QColor(79, 70, 229, 64))
+                    halo = QColor(self._palette.accent)
+                    halo.setAlpha(68)
+                    p.setBrush(halo)
                     p.drawEllipse(pt, r + 6.0, r + 6.0)
                 p.setPen(QPen(QColor("#FFFFFF"), 2.2))
                 p.setBrush(QColor(self._palette.accent))
                 p.drawEllipse(pt, r, r)
-                p.setPen(QColor("#FFFFFF"))
+                p.setPen(QColor(self._palette.text_on_accent))
                 p.setFont(QFont("Inter", 7.5, QFont.Weight.Bold))
                 p.drawText(QRectF(pt.x() - r, pt.y() - r, r * 2, r * 2), Qt.AlignmentFlag.AlignCenter, str(idx + 1))
 
@@ -649,7 +658,7 @@ class AiStudioPage(QWidget):
         self._active_idx: int = -1
         self._active_dims: Tuple[int, int] = (0, 0)
         self._corners_map: Dict[str, List[PointNorm]] = {}
-        self._result_preview_map: Dict[Tuple[str, str], Path] = {}
+        self._result_preview_map: Dict[Tuple[str, str], Tuple[Path, int]] = {}
         self._thumb_cache: Dict[Tuple[str, int], QPixmap] = {}
         self._preview_cache: Optional[Tuple[str, int, Tuple[int, int], QPixmap]] = None
         self._last_result: Optional[AiBatchResult] = None
@@ -935,6 +944,7 @@ class AiStudioPage(QWidget):
         self._cmb_bg_model = QComboBox()
         self._cmb_bg_model.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self._cmb_bg_model.setMinimumContentsLength(10)
+        self._cmb_bg_model.currentIndexChanged.connect(self._on_bg_model_changed)
         b.addWidget(self._cmb_bg_model)
 
         self._bg_model_hint = QLabel("BiRefNet Pro 1024px предустановлена и работает 100% офлайн.")
@@ -978,6 +988,7 @@ class AiStudioPage(QWidget):
         self._btn_custom_bg = QPushButton("+")
         self._btn_custom_bg.setObjectName("SecondaryBtn")
         self._btn_custom_bg.setFixedWidth(32)
+        self._btn_custom_bg.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_custom_bg.setStyleSheet("padding: 4px 0px; font-weight: 700; font-size: 14px;")
         self._btn_custom_bg.setToolTip("Выбрать произвольный цвет фона")
         self._btn_custom_bg.clicked.connect(self._pick_bg_color)
@@ -1166,6 +1177,7 @@ class AiStudioPage(QWidget):
         b.addWidget(self._sld_up_q)
 
         self._seg_up_fmt = SegmentedControl([("jpg", "JPG"), ("png", "PNG"), ("webp", "WebP")], initial="jpg")
+        self._seg_up_fmt.changed.connect(self._on_upscale_fmt_changed)
         b.addWidget(self._seg_up_fmt)
 
         b.addStretch(1)
@@ -1323,6 +1335,7 @@ class AiStudioPage(QWidget):
         # Sync BG & Scan dropdowns
         self._populate_combo(self._cmb_bg_model, "bg", DEFAULT_BG_MODEL)
         self._populate_combo(self._cmb_scan_model, "scan", DEFAULT_SCAN_MODEL)
+        self._on_bg_model_changed()
 
         # Rebuild Models Manager cards
         self._mgr_summary_lbl.setText(
@@ -1453,6 +1466,9 @@ class AiStudioPage(QWidget):
             self.add_paths([Path(f) for f in files])
 
     def add_paths(self, paths: Sequence[Path], switch_mode: Optional[str] = None) -> None:
+        if self._busy:
+            self.toast_requested.emit("Дождитесь окончания текущей ИИ-обработки", "warning")
+            return
         if switch_mode:
             self._switch_mode(switch_mode)
         expanded, _skipped = expand_local_paths(paths)
@@ -1511,7 +1527,14 @@ class AiStudioPage(QWidget):
         if self._busy or not (0 <= idx < len(self._files)):
             return
         removed = self._files.pop(idx)
-        self._corners_map.pop(str(removed.resolve()), None)
+        rkey = str(removed.resolve())
+        self._corners_map.pop(rkey, None)
+        for mk in [k for k in list(self._result_preview_map.keys()) if k[0] == rkey]:
+            self._result_preview_map.pop(mk, None)
+        for tk in [k for k in list(self._thumb_cache.keys()) if k[0] == rkey]:
+            self._thumb_cache.pop(tk, None)
+        if self._preview_cache and self._preview_cache[0] == rkey:
+            self._preview_cache = None
         if not self._files:
             self.clear_files()
             return
@@ -1575,11 +1598,13 @@ class AiStudioPage(QWidget):
 
         self._ba_canvas.set_before(pm)
         self._btn_zoom.setText("Лупа 200%")
-        res_path = self._result_preview_map.get((key, self._mode))
-        if res_path and res_path.is_file():
-            after_pm = _render_result_preview_pixmap(res_path)
-            if after_pm is not None:
-                self._ba_canvas.set_after(after_pm)
+        res_entry = self._result_preview_map.get((key, self._mode))
+        if res_entry is not None:
+            res_path, res_page = res_entry
+            if res_path.is_file():
+                after_pm = _render_result_preview_pixmap(res_path, page_index=res_page)
+                if after_pm is not None:
+                    self._ba_canvas.set_after(after_pm)
 
         quad = self._corners_map.get(key)
         self._quad_canvas.set_image(pm, corners=quad)
@@ -1645,6 +1670,14 @@ class AiStudioPage(QWidget):
     # =========================================================================
     # Inspector Interactions
     # =========================================================================
+    def _on_bg_model_changed(self) -> None:
+        mid = str(self._cmb_bg_model.currentData() or DEFAULT_BG_MODEL)
+        try:
+            meta = get_model_meta(mid)
+            self._bg_model_hint.setText(str(meta.get("description") or ""))
+        except Exception:
+            pass
+
     def _on_bg_options_changed(self) -> None:
         is_solid = self._seg_bg_mode.value() == "solid"
         self._bg_color_box.setVisible(is_solid)
@@ -1682,9 +1715,18 @@ class AiStudioPage(QWidget):
         self._scan_mode = mode
         for k, btn in self._scan_mode_btns.items():
             btn.setChecked(k == mode)
+        has_clean = mode != "warp_only"
+        self._lbl_scan_str.setEnabled(has_clean)
+        self._sld_scan_str.setEnabled(has_clean)
 
     def _on_scan_fmt_changed(self, fmt: str) -> None:
         self._chk_scan_merge.setVisible(fmt == "pdf")
+        self._update_cta_text()
+
+    def _on_upscale_fmt_changed(self, fmt: str) -> None:
+        show_q = fmt != "png"
+        self._lbl_up_q.setVisible(show_q)
+        self._sld_up_q.setVisible(show_q)
 
     def _on_quad_edited(self, quad: List[PointNorm]) -> None:
         p = self._active_file()
@@ -1850,9 +1892,11 @@ class AiStudioPage(QWidget):
         def _done(res: Tuple[Path, List[PointNorm], float]) -> None:
             src_p, quad, conf = res
             self._corners_map[str(src_p.resolve())] = quad
-            self._quad_canvas.set_corners(quad)
-            self._scan_show_result = False
-            self._refresh_scan_canvas_visibility()
+            cur_active = self._active_file()
+            if cur_active is not None and cur_active.resolve() == src_p.resolve():
+                self._quad_canvas.set_corners(quad)
+                self._scan_show_result = False
+                self._refresh_scan_canvas_visibility()
             if conf >= 0.35:
                 self.toast_requested.emit(f"Углы документа найдены (уверенность {int(conf * 100)}%). Можно поправить мышью.", "success")
             else:
@@ -1925,26 +1969,33 @@ class AiStudioPage(QWidget):
             if mode == "scan" and isinstance(res.extra.get("corners"), dict):
                 self._corners_map.update(res.extra["corners"])
 
-            # Map outputs back to preview cache for active Before/After comparison
+            # Map outputs back to preview cache for active Before/After comparison (including multi-page merged scan PDFs!)
             if len(res.outputs) == len(paths):
                 for src_p, art in zip(paths, res.outputs):
                     ap = resolve_artifact_path(res.output_dir, art.rel_path)
                     if ap:
-                        self._result_preview_map[(str(src_p.resolve()), mode)] = ap
+                        self._result_preview_map[(str(src_p.resolve()), mode)] = (ap, 0)
+            elif len(res.outputs) == 1 and res.primary.ext == "pdf":
+                ap = resolve_artifact_path(res.output_dir, res.primary.rel_path)
+                if ap:
+                    for page_idx, src_p in enumerate(paths):
+                        self._result_preview_map[(str(src_p.resolve()), mode)] = (ap, page_idx)
             elif active_path is not None:
                 ap = resolve_artifact_path(res.output_dir, res.primary.rel_path)
                 if ap:
-                    self._result_preview_map[(str(active_path.resolve()), mode)] = ap
+                    self._result_preview_map[(str(active_path.resolve()), mode)] = (ap, 0)
 
-            if active_path is not None:
-                preview_file = self._result_preview_map.get((str(active_path.resolve()), mode))
-                if preview_file:
-                    after_pm = _render_result_preview_pixmap(preview_file)
+            cur_active = self._active_file() or active_path
+            if cur_active is not None:
+                preview_entry = self._result_preview_map.get((str(cur_active.resolve()), mode))
+                if preview_entry is not None:
+                    preview_file, preview_page = preview_entry
+                    after_pm = _render_result_preview_pixmap(preview_file, page_index=preview_page)
                     if after_pm is not None:
                         self._ba_canvas.set_after(after_pm)
                 if mode == "scan":
                     self._scan_show_result = True
-                    quad = self._corners_map.get(str(active_path.resolve()))
+                    quad = self._corners_map.get(str(cur_active.resolve()))
                     if quad:
                         self._quad_canvas.set_corners(quad)
                     self._refresh_scan_canvas_visibility()

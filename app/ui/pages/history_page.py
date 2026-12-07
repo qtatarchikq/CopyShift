@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.config import get_output_dir
+from app.config import IMAGE_INPUTS, PDF_INPUTS, get_output_dir
 from app.history import clear_history, delete_history_entry, list_history
 from app.models import HistoryEntry
 from app.services import (
@@ -30,6 +30,8 @@ from app.services import (
 from app.ui.dialogs import NativePreviewDialog
 from app.ui.theme import ThemePalette
 from app.ui.widgets import SegmentedControl, clear_layout
+
+_PREVIEWABLE_SUFFIXES = IMAGE_INPUTS | PDF_INPUTS
 
 
 class HistoryPage(QWidget):
@@ -57,8 +59,9 @@ class HistoryPage(QWidget):
         col.setSpacing(2)
         t = QLabel("История заказов")
         t.setObjectName("PageTitle")
-        sub = QLabel("Последние 25 выполненных конвертаций и листов фото на документы. Очистка списка не удаляет готовые файлы с диска.")
+        sub = QLabel("Последние 25 выполненных конвертаций, фото на документы и задач ИИ-студии. Очистка списка не удаляет готовые файлы с диска.")
         sub.setObjectName("PageSubtitle")
+        sub.setWordWrap(True)
         col.addWidget(t)
         col.addWidget(sub)
         hdr.addLayout(col, 1)
@@ -82,6 +85,7 @@ class HistoryPage(QWidget):
         flt.setSpacing(10)
         self._search = QLineEdit()
         self._search.setPlaceholderText("Поиск по названию файла или сценарию…")
+        self._search.setClearButtonEnabled(True)
         self._search.textChanged.connect(self._render_entries)
 
         self._seg_source = SegmentedControl(
@@ -157,7 +161,9 @@ class HistoryPage(QWidget):
 
         top_line = QHBoxLayout()
         top_line.setSpacing(8)
-        title = QLabel(entry.title)
+        short_title = entry.title if len(entry.title) <= 46 else f"{entry.title[:43]}…"
+        title = QLabel(short_title)
+        title.setToolTip(entry.title)
         title.setStyleSheet("font-weight: 700; font-size: 13.5px;")
         top_line.addWidget(title)
 
@@ -196,29 +202,37 @@ class HistoryPage(QWidget):
 
         btn_open = QPushButton("Открыть")
         btn_open.setObjectName("SecondaryBtn")
+        btn_open.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_open.setEnabled(primary_path is not None)
         if primary_path:
             btn_open.clicked.connect(lambda _c, p=primary_path: open_path_in_os(p))
 
+        can_preview = primary_path is not None and primary_path.suffix.lower().lstrip(".") in _PREVIEWABLE_SUFFIXES
         btn_prev = QPushButton("Просмотр")
         btn_prev.setObjectName("SecondaryBtn")
-        btn_prev.setEnabled(primary_path is not None)
-        if primary_path:
+        btn_prev.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_prev.setEnabled(can_preview)
+        if can_preview and primary_path is not None:
             btn_prev.clicked.connect(lambda _c, p=primary_path: NativePreviewDialog(p, parent=self).exec())
+        else:
+            btn_prev.setToolTip("Встроенный просмотр доступен для PDF и изображений")
 
         btn_save = QPushButton("Сохранить…")
         btn_save.setObjectName("SecondaryBtn")
+        btn_save.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_save.setEnabled(primary_path is not None)
         if primary_path:
             btn_save.clicked.connect(lambda _c, p=primary_path: self._save_as(p))
 
         btn_dir = QPushButton("Папка")
         btn_dir.setObjectName("GhostBtn")
+        btn_dir.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_dir.setEnabled(entry.folder_exists)
         btn_dir.clicked.connect(lambda _c, p=primary_path, d=entry.output_dir: reveal_in_explorer(p or d))
 
         btn_del = QPushButton("✕")
         btn_del.setObjectName("GhostBtn")
+        btn_del.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_del.setFixedSize(28, 28)
         btn_del.setToolTip("Убрать запись из истории")
         btn_del.clicked.connect(lambda _c, jid=entry.job_id: self._delete_one(jid))

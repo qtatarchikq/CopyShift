@@ -1,6 +1,7 @@
 """Background Watch Folder («Папка-автомат») service for CopyShift."""
 from __future__ import annotations
 
+import os
 import shutil
 import threading
 import uuid
@@ -202,25 +203,44 @@ class WatchFolderService:
             except Exception:
                 pass
 
-    def _scan_files(self, root: Path, recursive: bool) -> List[Path]:
+    def _scan_files(self, root: Path, recursive: bool) -> Tuple[List[Path], bool]:
         found: List[Path] = []
+        truncated = False
         try:
-            iterator = root.rglob("*") if recursive else root.iterdir()
-            for item in iterator:
-                if len(found) >= 1000:
-                    break
-                try:
-                    if item.is_file() and _is_watchable_file(item):
-                        found.append(item.resolve())
-                except OSError:
-                    continue
+            if recursive:
+                for dirpath, dirnames, filenames in os.walk(root, onerror=lambda _e: None):
+                    dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+                    base = Path(dirpath)
+                    for fname in filenames:
+                        if len(found) >= 1000:
+                            truncated = True
+                            break
+                        item = base / fname
+                        try:
+                            if item.is_file() and _is_watchable_file(item):
+                                found.append(item.resolve())
+                        except OSError:
+                            continue
+                    if truncated:
+                        break
+            else:
+                for item in root.iterdir():
+                    if len(found) >= 1000:
+                        truncated = True
+                        break
+                    try:
+                        if item.is_file() and _is_watchable_file(item):
+                            found.append(item.resolve())
+                    except OSError:
+                        continue
         except OSError:
             pass
-        return found
+        return found, truncated
 
     def _snapshot_existing(self, root: Path, recursive: bool) -> Dict[Path, Tuple[int, int]]:
         snap: Dict[Path, Tuple[int, int]] = {}
-        for p in self._scan_files(root, recursive):
+        files, _ = self._scan_files(root, recursive)
+        for p in files:
             try:
                 st = p.stat()
                 snap[p] = (st.st_size, st.st_mtime_ns)
@@ -363,7 +383,7 @@ class WatchFolderService:
                 self._emit(None)
                 break
 
-            files = self._scan_files(watch_dir, recursive)
+            files, truncated = self._scan_files(watch_dir, recursive)
             current_set = set(files)
             ready_to_process: List[Tuple[Path, Tuple[int, int]]] = []
 
@@ -393,11 +413,12 @@ class WatchFolderService:
                 self._seen[p] = sig
                 ready_to_process.append((p, sig))
 
-            # Clean stale entries from _pending and _seen if files disappeared (prevents unbounded RAM growth)
-            for stale in [k for k in list(self._pending.keys()) if k not in current_set]:
-                self._pending.pop(stale, None)
-            for stale in [k for k in list(self._seen.keys()) if k not in current_set]:
-                self._seen.pop(stale, None)
+            # Clean stale entries from _pending and _seen if files disappeared (only when scan wasn't capped)
+            if not truncated:
+                for stale in [k for k in list(self._pending.keys()) if k not in current_set]:
+                    self._pending.pop(stale, None)
+                for stale in [k for k in list(self._seen.keys()) if k not in current_set]:
+                    self._seen.pop(stale, None)
 
             for src_path, _ in ready_to_process:
                 if self._stop_event.is_set():
