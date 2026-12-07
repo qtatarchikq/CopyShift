@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import gc
 import io
+import re
 from pathlib import Path
 from typing import List, Optional, Tuple
 
@@ -15,6 +16,7 @@ from app.converters.images import (
 from app.models import ConversionOptions
 
 _MUPDF_CONFIGURED = False
+_XML_ILLEGAL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
 
 
 def _get_pymupdf():
@@ -451,7 +453,7 @@ def pdf_to_docx(
                         if line_idx > 0:
                             para.add_run("\n")
                         for span in line.get("spans", []):
-                            txt = span.get("text", "")
+                            txt = _XML_ILLEGAL_RE.sub("", span.get("text", ""))
                             if not txt:
                                 continue
                             has_content = True

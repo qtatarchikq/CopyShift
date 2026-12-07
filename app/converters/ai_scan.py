@@ -232,7 +232,10 @@ def warp_document_perspective(
             (float(out_w - 1), float(out_h - 1)),
             (0.0, float(out_h - 1)),
         ]
-        coeffs = _solve_perspective_coeffs(dst_pts, src_pts)
+        try:
+            coeffs = _solve_perspective_coeffs(dst_pts, src_pts)
+        except Exception:
+            return rgb.copy()
         return rgb.transform(
             (out_w, out_h),
             Image.Transform.PERSPECTIVE,
@@ -301,18 +304,25 @@ def clean_scan_image(
 
         # Divide by smooth background illumination -> uniform bright white paper + intact ink colors!
         div = np.clip((src_arr / np.maximum(bg_arr, 18.0)) * 255.0, 0.0, 255.0)
+        del bg_arr
 
         if mode == "soft_shadow":
             mix = 0.58 * s
             blended = src_arr * (1.0 - mix) + div * mix
+            del src_arr, div
             out_u8 = np.clip(blended + 0.5, 0, 255).astype(np.uint8)
+            del blended
             out_img = Image.fromarray(out_u8, mode="RGB")
+            del out_u8
         elif mode == "bw_scanner":
             # Luminance from shadow-corrected RGB -> crisp scanner white/black level stretch
             lum = 0.299 * div[:, :, 0] + 0.587 * div[:, :, 1] + 0.114 * div[:, :, 2]
+            del div
             if s < 0.99:
                 orig_lum = 0.299 * src_arr[:, :, 0] + 0.587 * src_arr[:, :, 1] + 0.114 * src_arr[:, :, 2]
                 lum = orig_lum * (1.0 - s) + lum * s
+                del orig_lum
+            del src_arr
 
             # White-point & black-point stretch (suppresses remaining gray speckles cleanly)
             lo = float(np.percentile(lum, 2.0))
@@ -320,13 +330,16 @@ def clean_scan_image(
             if hi - lo < 22.0:
                 hi = min(255.0, lo + 40.0)
             stretched = (lum - lo) / max(1.0, hi - lo)
+            del lum
             # Push light paper >= 0.85 straight to pure 255 white (saves laser toner!)
             stretched = np.where(stretched >= 0.85, 1.0, stretched / 0.85)
             stretched = np.clip(stretched, 0.0, 1.0)
             # Gentle S-curve darkening ink for razor-sharp letters
             stretched = np.power(stretched, 1.15)
             bw_u8 = (stretched * 255.0 + 0.5).astype(np.uint8)
+            del stretched
             gray_img = Image.fromarray(bw_u8, mode="L")
+            del bw_u8
             try:
                 out_img = gray_img.convert("RGB")
             finally:
@@ -334,17 +347,23 @@ def clean_scan_image(
         else:
             # "color_clean": clean white paper while keeping blue stamps, red seals, and colored signatures vivid!
             blended = src_arr * (1.0 - s) + div * s
+            del src_arr, div
             # Gentle white-point lift: only near-neutral bright paper pixels snap to crisp white
             lum = 0.299 * blended[:, :, 0] + 0.587 * blended[:, :, 1] + 0.114 * blended[:, :, 2]
             chroma = np.max(blended, axis=2) - np.min(blended, axis=2)
             paper_mask = (lum > 218.0) & (chroma < 26.0)
             # Smoothly lift neutral paper to pure 255 without washing out colored stamps
             lift = np.clip((lum - 210.0) / 36.0, 0.0, 1.0) * (1.0 - np.clip(chroma / 32.0, 0.0, 1.0)) * s
+            del lum, chroma
             lifted = blended + (255.0 - blended) * lift[:, :, None]
+            del blended, lift
             lifted[paper_mask] = np.clip(lifted[paper_mask] * 1.03 + 4.0, 0.0, 255.0)
+            del paper_mask
             # Slight ink contrast boost on dark text
             out_u8 = np.clip(lifted + 0.5, 0, 255).astype(np.uint8)
+            del lifted
             out_img = Image.fromarray(out_u8, mode="RGB")
+            del out_u8
             enh = ImageEnhance.Contrast(out_img).enhance(1.0 + 0.10 * s)
             out_img.close()
             out_img = enh

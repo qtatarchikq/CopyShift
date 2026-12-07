@@ -480,8 +480,21 @@ class CopyShiftCore:
         finally:
             raw.close()
 
+        evicted_paths: List[Path] = []
         with self._lock:
             self._id_photo_nobg_cache[cache_key] = out_rgba_path
+            while len(self._id_photo_nobg_cache) > 12:
+                oldest_key = next(iter(self._id_photo_nobg_cache))
+                if oldest_key == cache_key:
+                    break
+                evicted = self._id_photo_nobg_cache.pop(oldest_key, None)
+                if evicted is not None:
+                    evicted_paths.append(evicted)
+        for p in evicted_paths:
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                pass
         return out_rgba_path
 
     def get_cached_ai_cutout(self, src_path: Path, model_id: str) -> Optional[Path]:
@@ -590,7 +603,7 @@ class CopyShiftCore:
     def _build_ai_zip(job_out_dir: Path, job_id: str, output_paths: Sequence[Path]) -> Tuple[Optional[Path], Optional[str]]:
         if len(output_paths) < 2:
             return None, None
-        zip_name = f"CopyShift_{job_id[:12]}.zip"
+        zip_name = f"CopyShift_{job_id[:8]}.zip"
         zip_path = job_out_dir / zip_name
         with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
             for p in output_paths:
@@ -690,36 +703,40 @@ class CopyShiftCore:
         out_paths: List[Path] = []
         total = len(paths)
 
-        for idx, src in enumerate(paths):
-            if cancel_event is not None and cancel_event.is_set():
-                raise InterruptedError("Обработка отменена пользователем.")
-            if on_progress:
-                on_progress(
-                    {
-                        "file_index": idx + 1,
-                        "total_files": total,
-                        "filename": src.name,
-                        "progress_pct": int((idx / max(1, total)) * 100),
-                        "detail": f"Вырезаем фон ({idx + 1}/{total}): {src.name}",
-                    }
+        try:
+            for idx, src in enumerate(paths):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise InterruptedError("Обработка отменена пользователем.")
+                if on_progress:
+                    on_progress(
+                        {
+                            "file_index": idx + 1,
+                            "total_files": total,
+                            "filename": src.name,
+                            "progress_pct": int((idx / max(1, total)) * 100),
+                            "detail": f"Вырезаем фон ({idx + 1}/{total}): {src.name}",
+                        }
+                    )
+                stem = self._unique_stem(src.name, used_stems)
+                saved, _sz = remove_background_to_file(
+                    src_path=src,
+                    out_dir=job_out_dir,
+                    stem=stem,
+                    model_id=options.model_id,
+                    bg_mode=options.bg_mode,
+                    bg_color=options.bg_color,
+                    output_format=options.output_format,
+                    auto_trim=options.auto_trim,
+                    padding_pct=options.padding_pct,
+                    edge_softness=options.edge_softness,
+                    quality=options.quality,
+                    on_progress=on_progress,
+                    cancel_event=cancel_event,
                 )
-            stem = self._unique_stem(src.name, used_stems)
-            saved, _sz = remove_background_to_file(
-                src_path=src,
-                out_dir=job_out_dir,
-                stem=stem,
-                model_id=options.model_id,
-                bg_mode=options.bg_mode,
-                bg_color=options.bg_color,
-                output_format=options.output_format,
-                auto_trim=options.auto_trim,
-                padding_pct=options.padding_pct,
-                edge_softness=options.edge_softness,
-                quality=options.quality,
-                on_progress=on_progress,
-                cancel_event=cancel_event,
-            )
-            out_paths.append(saved)
+                out_paths.append(saved)
+        except Exception:
+            shutil.rmtree(job_out_dir, ignore_errors=True)
+            raise
 
         if on_progress:
             on_progress({"file_index": total, "total_files": total, "filename": "", "progress_pct": 100, "detail": "Готово"})
@@ -822,6 +839,9 @@ class CopyShiftCore:
                     quality=options.quality,
                 )
                 out_paths.append(merged_pdf)
+        except Exception:
+            shutil.rmtree(job_out_dir, ignore_errors=True)
+            raise
         finally:
             for im in cleaned_images:
                 try:
@@ -877,55 +897,59 @@ class CopyShiftCore:
         infos: List[Dict[str, Any]] = []
         total = len(paths)
 
-        for idx, src in enumerate(paths):
-            if cancel_event is not None and cancel_event.is_set():
-                raise InterruptedError("Апскейл отменён пользователем.")
+        try:
+            for idx, src in enumerate(paths):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise InterruptedError("Апскейл отменён пользователем.")
 
-            def _tile_prog(st: Dict[str, Any], _i: int = idx, _name: str = src.name) -> None:
-                if not on_progress:
-                    return
-                if st.get("downloading"):
-                    on_progress(st)
-                    return
-                tile_pct = float(st.get("progress_pct", 0))
-                overall = int(round(((_i + tile_pct / 100.0) / max(1, total)) * 100))
-                done_t = st.get("done_tiles", 0)
-                tot_t = st.get("total_tiles", 1)
-                on_progress(
-                    {
-                        "file_index": _i + 1,
-                        "total_files": total,
-                        "filename": _name,
-                        "progress_pct": min(99, overall),
-                        "detail": f"Апскейл ({_i + 1}/{total}): {_name} · тайл {done_t}/{tot_t}",
-                    }
-                )
+                def _tile_prog(st: Dict[str, Any], _i: int = idx, _name: str = src.name) -> None:
+                    if not on_progress:
+                        return
+                    if st.get("downloading"):
+                        on_progress(st)
+                        return
+                    tile_pct = float(st.get("progress_pct", 0))
+                    overall = int(round(((_i + tile_pct / 100.0) / max(1, total)) * 100))
+                    done_t = st.get("done_tiles", 0)
+                    tot_t = st.get("total_tiles", 1)
+                    on_progress(
+                        {
+                            "file_index": _i + 1,
+                            "total_files": total,
+                            "filename": _name,
+                            "progress_pct": min(99, overall),
+                            "detail": f"Апскейл ({_i + 1}/{total}): {_name} · тайл {done_t}/{tot_t}",
+                        }
+                    )
 
-            if on_progress:
-                on_progress(
-                    {
-                        "file_index": idx + 1,
-                        "total_files": total,
-                        "filename": src.name,
-                        "progress_pct": int((idx / max(1, total)) * 100),
-                        "detail": f"Апскейл ({idx + 1}/{total}): {src.name}…",
-                    }
+                if on_progress:
+                    on_progress(
+                        {
+                            "file_index": idx + 1,
+                            "total_files": total,
+                            "filename": src.name,
+                            "progress_pct": int((idx / max(1, total)) * 100),
+                            "detail": f"Апскейл ({idx + 1}/{total}): {src.name}…",
+                        }
+                    )
+                stem = self._unique_stem(src.name, used_stems)
+                saved, info = upscale_file_ai(
+                    src_path=src,
+                    out_dir=job_out_dir,
+                    stem=stem,
+                    model_id=options.model_id,
+                    output_format=options.output_format,
+                    quality=options.quality,
+                    sharpen_pct=options.sharpen_pct,
+                    tile_size=options.tile_size,
+                    on_progress=_tile_prog,
+                    cancel_event=cancel_event,
                 )
-            stem = self._unique_stem(src.name, used_stems)
-            saved, info = upscale_file_ai(
-                src_path=src,
-                out_dir=job_out_dir,
-                stem=stem,
-                model_id=options.model_id,
-                output_format=options.output_format,
-                quality=options.quality,
-                sharpen_pct=options.sharpen_pct,
-                tile_size=options.tile_size,
-                on_progress=_tile_prog,
-                cancel_event=cancel_event,
-            )
-            out_paths.append(saved)
-            infos.append(info)
+                out_paths.append(saved)
+                infos.append(info)
+        except Exception:
+            shutil.rmtree(job_out_dir, ignore_errors=True)
+            raise
 
         if on_progress:
             on_progress({"file_index": total, "total_files": total, "filename": "", "progress_pct": 100, "detail": "Готово"})
@@ -953,7 +977,9 @@ class CopyShiftCore:
         )
 
     def shutdown(self) -> None:
+        self.watch_service.set_callback(None)
         self.watch_service.stop(persist=False)
+        self.update_service.shutdown()
         release_ai_session()
         release_pdf_memory()
         self.clear_queue()

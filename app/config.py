@@ -53,9 +53,12 @@ def _read_settings_unlocked() -> Dict[str, Any]:
 
 def _write_settings_unlocked(data: Dict[str, Any]) -> None:
     _SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = _SETTINGS_FILE.with_suffix(".json.tmp")
-    tmp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp_path, _SETTINGS_FILE)
+    tmp_path = _SETTINGS_FILE.with_name(f"{_SETTINGS_FILE.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp_path, _SETTINGS_FILE)
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
 
 def load_settings() -> Dict[str, Any]:
@@ -124,6 +127,11 @@ def set_output_dir(new_path: str | Path) -> Path:
     global _CURRENT_OUTPUT_DIR, OUTPUT_DIR
     resolved = Path(new_path).expanduser().resolve()
     resolved.mkdir(parents=True, exist_ok=True)
+    probe = resolved / f".copyshift_write_probe_{os.getpid()}.tmp"
+    try:
+        probe.write_text("ok", encoding="utf-8")
+    finally:
+        probe.unlink(missing_ok=True)
     _CURRENT_OUTPUT_DIR = resolved
     OUTPUT_DIR = resolved
     update_settings({"output_dir": str(resolved)})

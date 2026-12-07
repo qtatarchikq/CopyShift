@@ -29,7 +29,7 @@ from app.services import (
 )
 from app.ui.dialogs import NativePreviewDialog
 from app.ui.theme import ThemePalette
-from app.ui.widgets import SegmentedControl
+from app.ui.widgets import SegmentedControl, clear_layout
 
 
 class HistoryPage(QWidget):
@@ -112,10 +112,7 @@ class HistoryPage(QWidget):
         self._render_entries()
 
     def _render_entries(self) -> None:
-        while self._list_lay.count():
-            it = self._list_lay.takeAt(0)
-            if it.widget():
-                it.widget().deleteLater()
+        clear_layout(self._list_lay)
 
         query = self._search.text().strip().lower()
         src_filter = self._seg_source.value()

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import tempfile
 import threading
 import time
@@ -292,6 +293,12 @@ def run_batch_job(
                     job.status = "error"
 
         release_pdf_memory()
+        if job.status == "error" and not job.merged_output:
+            try:
+                if job_out_dir.is_dir() and not any(job_out_dir.iterdir()):
+                    job_out_dir.rmdir()
+            except OSError:
+                pass
         with job_lock:
             job.total_duration_ms = int((time.perf_counter() - started) * 1000)
             final_status = "error" if job.status == "error" else "done"
@@ -356,6 +363,12 @@ def run_batch_job(
             job.zip_url = f"/api/jobs/{quote(job.job_id, safe='')}/download/{_encode_url_path(zip_path.name)}"
 
     release_pdf_memory()
+    if job.completed_files == 0 and not all_output_paths:
+        try:
+            if job_out_dir.is_dir() and not any(job_out_dir.iterdir()):
+                job_out_dir.rmdir()
+        except OSError:
+            pass
     with job_lock:
         job.total_duration_ms = int((time.perf_counter() - started) * 1000)
         final_status = "done" if job.completed_files > 0 else "error"

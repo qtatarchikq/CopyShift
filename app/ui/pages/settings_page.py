@@ -28,7 +28,7 @@ from app.meta import APP_AUTHOR, APP_COPYRIGHT, APP_DESCRIPTION, APP_NAME, APP_V
 from app.models import UpdateStatus
 from app.services import CopyShiftCore, format_bytes, open_path_in_os
 from app.ui.theme import ThemePalette
-from app.ui.widgets import SegmentedControl, ToggleSwitch
+from app.ui.widgets import SegmentedControl, ToggleSwitch, clear_layout
 
 
 class SettingsPage(QWidget):
@@ -260,10 +260,7 @@ class SettingsPage(QWidget):
         open_path_in_os(target)
 
     def refresh_engines(self) -> None:
-        while self._eng_grid.count():
-            it = self._eng_grid.takeAt(0)
-            if it.widget():
-                it.widget().deleteLater()
+        clear_layout(self._eng_grid)
 
         caps = detect_capabilities()
         ai = get_ai_models_status()

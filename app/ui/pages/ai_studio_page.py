@@ -69,7 +69,7 @@ from app.services import (
 from app.ui.dialogs import NativePreviewDialog
 from app.ui.icons import svg_pixmap
 from app.ui.theme import ThemePalette
-from app.ui.widgets import ModernSlider, SegmentedControl, ToggleSwitch, pil_to_qpixmap
+from app.ui.widgets import ModernSlider, SegmentedControl, ToggleSwitch, clear_layout, pil_to_qpixmap, safe_stop_thread
 
 
 def _render_result_preview_pixmap(path: Path, max_side: int = 1600) -> Optional[QPixmap]:
@@ -110,6 +110,15 @@ def _render_result_preview_pixmap(path: Path, max_side: int = 1600) -> Optional[
 
 def _make_thumb_pixmap(path: Path, size: int = 44) -> QPixmap:
     try:
+        ext = path.suffix.lower().lstrip(".")
+        if ext in ("jpg", "jpeg"):
+            # Fast subsampled JPEG decode via draft() avoids decoding full 12MP images just for a 36px chip
+            with Image.open(path) as im:
+                im.draft("RGB", (size * 2, size * 2))
+                im.load()
+                im.thumbnail((size * 2, size * 2), Image.Resampling.BILINEAR)
+                pm = pil_to_qpixmap(im)
+            return pm.scaled(size, size, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
         im = load_image(path, dpi=150)
         try:
             im.thumbnail((size * 2, size * 2), Image.Resampling.BILINEAR)
@@ -641,6 +650,8 @@ class AiStudioPage(QWidget):
         self._active_dims: Tuple[int, int] = (0, 0)
         self._corners_map: Dict[str, List[PointNorm]] = {}
         self._result_preview_map: Dict[Tuple[str, str], Path] = {}
+        self._thumb_cache: Dict[Tuple[str, int], QPixmap] = {}
+        self._preview_cache: Optional[Tuple[str, int, Tuple[int, int], QPixmap]] = None
         self._last_result: Optional[AiBatchResult] = None
         self._scan_show_result: bool = False
 
@@ -964,13 +975,13 @@ class AiStudioPage(QWidget):
             sw_lay.addWidget(sb, 1)
         self._bg_swatches["#FFFFFF"].setChecked(True)
 
-        btn_col = QPushButton("+")
-        btn_col.setObjectName("SecondaryBtn")
-        btn_col.setFixedWidth(32)
-        btn_col.setStyleSheet("padding: 4px 0px; font-weight: 700; font-size: 14px;")
-        btn_col.setToolTip("Выбрать произвольный цвет фона")
-        btn_col.clicked.connect(self._pick_bg_color)
-        sw_lay.addWidget(btn_col)
+        self._btn_custom_bg = QPushButton("+")
+        self._btn_custom_bg.setObjectName("SecondaryBtn")
+        self._btn_custom_bg.setFixedWidth(32)
+        self._btn_custom_bg.setStyleSheet("padding: 4px 0px; font-weight: 700; font-size: 14px;")
+        self._btn_custom_bg.setToolTip("Выбрать произвольный цвет фона")
+        self._btn_custom_bg.clicked.connect(self._pick_bg_color)
+        sw_lay.addWidget(self._btn_custom_bg)
         self._bg_color_box.setVisible(False)
         b.addWidget(self._bg_color_box)
 
@@ -1320,13 +1331,7 @@ class AiStudioPage(QWidget):
             f"Папка: {BUNDLED_MODELS_DIR if st['bundled_count'] > 0 else AI_MODELS_DIR}"
         )
 
-        while self._mgr_container.count():
-            it = self._mgr_container.takeAt(0)
-            w = it.widget()
-            if w is not None:
-                w.hide()
-                w.setParent(None)
-                w.deleteLater()
+        clear_layout(self._mgr_container)
         self._model_cards_widgets.clear()
 
         by_cat: Dict[str, List[Dict[str, Any]]] = {"bg": [], "scan": [], "upscale": []}
@@ -1487,8 +1492,11 @@ class AiStudioPage(QWidget):
         self._active_dims = (0, 0)
         self._corners_map.clear()
         self._result_preview_map.clear()
+        self._thumb_cache.clear()
+        self._preview_cache = None
         self._last_result = None
         self._scan_show_result = False
+        self._btn_zoom.setText("Лупа 200%")
         self._res_box.setVisible(False)
         self._batch_bar.setVisible(False)
         self._dim_pill.setVisible(False)
@@ -1531,22 +1539,34 @@ class AiStudioPage(QWidget):
         if p is None:
             self._ba_canvas.set_before(None)
             self._quad_canvas.set_image(None)
+            self._btn_zoom.setText("Лупа 200%")
             return
 
+        key = str(p.resolve())
         try:
-            im = load_image(p, dpi=300)
+            mtime_ns = p.stat().st_mtime_ns
+        except OSError:
+            mtime_ns = 0
+
+        if self._preview_cache and self._preview_cache[0] == key and self._preview_cache[1] == mtime_ns:
+            self._active_dims = self._preview_cache[2]
+            pm = self._preview_cache[3]
+        else:
             try:
-                self._active_dims = im.size
-                prev = im.copy()
-                if max(prev.size) > 1500:
-                    prev.thumbnail((1500, 1500), Image.Resampling.LANCZOS)
-                pm = pil_to_qpixmap(prev)
-                prev.close()
-            finally:
-                im.close()
-        except Exception as exc:
-            self.toast_requested.emit(f"Не удалось открыть {p.name}: {exc}", "error")
-            return
+                im = load_image(p, dpi=300)
+                try:
+                    self._active_dims = im.size
+                    prev = im.copy()
+                    if max(prev.size) > 1500:
+                        prev.thumbnail((1500, 1500), Image.Resampling.LANCZOS)
+                    pm = pil_to_qpixmap(prev)
+                    prev.close()
+                finally:
+                    im.close()
+                self._preview_cache = (key, mtime_ns, self._active_dims, pm)
+            except Exception as exc:
+                self.toast_requested.emit(f"Не удалось открыть {p.name}: {exc}", "error")
+                return
 
         w, h = self._active_dims
         self._file_lbl.setText(p.name)
@@ -1554,25 +1574,31 @@ class AiStudioPage(QWidget):
         self._dim_pill.setVisible(True)
 
         self._ba_canvas.set_before(pm)
-        res_path = self._result_preview_map.get((str(p.resolve()), self._mode))
+        self._btn_zoom.setText("Лупа 200%")
+        res_path = self._result_preview_map.get((key, self._mode))
         if res_path and res_path.is_file():
             after_pm = _render_result_preview_pixmap(res_path)
             if after_pm is not None:
                 self._ba_canvas.set_after(after_pm)
 
-        quad = self._corners_map.get(str(p.resolve()))
+        quad = self._corners_map.get(key)
         self._quad_canvas.set_image(pm, corners=quad)
         self._quad_canvas.set_show_quad(self._chk_scan_persp.isChecked())
         self._refresh_scan_canvas_visibility()
 
+    def _get_cached_thumb(self, path: Path, size: int = 36) -> QPixmap:
+        try:
+            ck = (str(path.resolve()), path.stat().st_mtime_ns)
+        except OSError:
+            ck = (str(path), 0)
+        pm = self._thumb_cache.get(ck)
+        if pm is None:
+            pm = _make_thumb_pixmap(path, size)
+            self._thumb_cache[ck] = pm
+        return pm
+
     def _rebuild_batch_strip(self) -> None:
-        while self._thumb_lay.count():
-            it = self._thumb_lay.takeAt(0)
-            w = it.widget()
-            if w is not None:
-                w.hide()
-                w.setParent(None)
-                w.deleteLater()
+        clear_layout(self._thumb_lay)
 
         n = len(self._files)
         self._batch_bar.setVisible(n > 0)
@@ -1591,7 +1617,7 @@ class AiStudioPage(QWidget):
 
             th = QLabel()
             th.setFixedSize(36, 36)
-            th.setPixmap(_make_thumb_pixmap(p, 36))
+            th.setPixmap(self._get_cached_thumb(p, 36))
             th.setCursor(Qt.CursorShape.PointingHandCursor)
             th.mousePressEvent = lambda _e, i=idx: self._select_file_index(i)  # type: ignore[method-assign]
 
@@ -1635,6 +1661,7 @@ class AiStudioPage(QWidget):
         self._bg_color = hex_c
         for k, btn in self._bg_swatches.items():
             btn.setChecked(k == hex_c)
+        self._btn_custom_bg.setStyleSheet("padding: 4px 0px; font-weight: 700; font-size: 14px;")
 
     def _pick_bg_color(self) -> None:
         col = QColorDialog.getColor(QColor(self._bg_color), self, "Выберите цвет фона")
@@ -1642,6 +1669,9 @@ class AiStudioPage(QWidget):
             self._bg_color = col.name().upper()
             for btn in self._bg_swatches.values():
                 btn.setChecked(False)
+            self._btn_custom_bg.setStyleSheet(
+                f"padding: 4px 0px; font-weight: 700; font-size: 14px; border: 2px solid {self._bg_color};"
+            )
 
     def _on_scan_persp_toggled(self, checked: bool) -> None:
         self._quad_canvas.set_show_quad(checked)
@@ -1742,10 +1772,25 @@ class AiStudioPage(QWidget):
         for sig in (worker.finished, worker.failed, worker.cancelled):
             sig.connect(thread.quit)
             sig.connect(worker.deleteLater)
+        thread.finished.connect(lambda t=thread: self._on_worker_thread_done(t))
         thread.finished.connect(thread.deleteLater)
         self._worker_thread = thread
         self._worker_obj = worker
         thread.start()
+
+    def _on_worker_thread_done(self, thread: QThread) -> None:
+        if self._worker_thread is thread:
+            self._worker_thread = None
+            self._worker_obj = None
+
+    def shutdown(self) -> None:
+        if self._cancel_event is not None:
+            self._cancel_event.set()
+        safe_stop_thread(self._worker_thread, timeout_ms=4000)
+        self._worker_thread = None
+        self._worker_obj = None
+        self._thumb_cache.clear()
+        self._preview_cache = None
 
     def _finish_busy_state(self) -> None:
         self._busy = False

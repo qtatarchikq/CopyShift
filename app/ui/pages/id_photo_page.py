@@ -64,7 +64,7 @@ from app.services import (
 )
 from app.ui.dialogs import NativePreviewDialog
 from app.ui.theme import ThemePalette
-from app.ui.widgets import ModernSlider, SegmentedControl, ToggleSwitch, apply_soft_shadow, pil_to_qpixmap
+from app.ui.widgets import ModernSlider, SegmentedControl, ToggleSwitch, apply_soft_shadow, pil_to_qpixmap, safe_stop_thread
 
 
 class _AiCutoutWorker(QObject):
@@ -1096,6 +1096,7 @@ class IdPhotoPage(QWidget):
         worker.failed.connect(thread.quit)
         worker.finished.connect(worker.deleteLater)
         worker.failed.connect(worker.deleteLater)
+        thread.finished.connect(lambda t=thread: self._clear_thread_ref("_ai_thread", "_ai_worker", t))
         thread.finished.connect(thread.deleteLater)
         self._ai_thread = thread
         self._ai_worker = worker
@@ -1182,10 +1183,23 @@ class IdPhotoPage(QWidget):
         worker.failed.connect(thread.quit)
         worker.finished.connect(worker.deleteLater)
         worker.failed.connect(worker.deleteLater)
+        thread.finished.connect(lambda t=thread: self._clear_thread_ref("_gen_thread", "_gen_worker", t))
         thread.finished.connect(thread.deleteLater)
         self._gen_thread = thread
         self._gen_worker = worker
         thread.start()
+
+    def _clear_thread_ref(self, attr_t: str, attr_w: str, thread: QThread) -> None:
+        if getattr(self, attr_t, None) is thread:
+            setattr(self, attr_t, None)
+            setattr(self, attr_w, None)
+
+    def shutdown(self) -> None:
+        safe_stop_thread(self._ai_thread, timeout_ms=3000)
+        safe_stop_thread(self._gen_thread, timeout_ms=3000)
+        self._ai_thread = None
+        self._gen_thread = None
+        self._canvas.set_source_image(None)
 
     def _on_generate_done(self, res: IdPhotoBundleResult) -> None:
         self._gen_busy = False

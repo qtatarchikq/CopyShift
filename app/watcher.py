@@ -393,9 +393,11 @@ class WatchFolderService:
                 self._seen[p] = sig
                 ready_to_process.append((p, sig))
 
-            # Clean stale entries from _pending if files disappeared
+            # Clean stale entries from _pending and _seen if files disappeared (prevents unbounded RAM growth)
             for stale in [k for k in list(self._pending.keys()) if k not in current_set]:
                 self._pending.pop(stale, None)
+            for stale in [k for k in list(self._seen.keys()) if k not in current_set]:
+                self._seen.pop(stale, None)
 
             for src_path, _ in ready_to_process:
                 if self._stop_event.is_set():

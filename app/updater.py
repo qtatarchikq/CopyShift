@@ -258,6 +258,7 @@ class GitHubUpdaterService:
         self._on_request_exit: Optional[Callable[[], None]] = None
 
         self._lock = threading.Lock()
+        self._shutdown_event = threading.Event()
         self._download_url: str = ""
         self._checksum_url: str = ""
         self._install_mode: str = "setup"  # "setup" | "portable"
@@ -312,10 +313,18 @@ class GitHubUpdaterService:
             return
 
         def _worker() -> None:
-            time.sleep(delay_sec)
+            if self._shutdown_event.wait(delay_sec):
+                return
             self.check_for_updates(silent=True)
 
         threading.Thread(target=_worker, name="copyshift-update-check", daemon=True).start()
+
+    def shutdown(self) -> None:
+        """Cancel pending startup check delay and detach UI callbacks cleanly on app exit."""
+        self._shutdown_event.set()
+        self._on_status_change = None
+        self._on_request_exit = None
+        self._on_prepare_exit = None
 
     def check_for_updates(self, silent: bool = False) -> UpdateStatus:
         emit_checking: Optional[UpdateStatus] = None

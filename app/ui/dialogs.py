@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 
 from app.config import get_output_dir
 from app.converters.images import load_image
-from app.converters.pdf_tools import _get_pymupdf
+from app.converters.pdf_tools import _get_pymupdf, release_pdf_memory
 from app.services import copy_artifact_to_dest, format_bytes, open_path_in_os, reveal_in_explorer
 from app.ui.widgets import pil_to_qpixmap
 
@@ -234,13 +234,22 @@ class NativePreviewDialog(QDialog):
             except OSError:
                 pass
 
-    def closeEvent(self, event) -> None:
+    def _release_resources(self) -> None:
         if self._pdf_doc is not None:
             try:
                 self._pdf_doc.close()
             except Exception:
                 pass
             self._pdf_doc = None
+            release_pdf_memory()
+        self._base_pixmap = None
+
+    def done(self, r: int) -> None:
+        self._release_resources()
+        super().done(r)
+
+    def closeEvent(self, event) -> None:
+        self._release_resources()
         super().closeEvent(event)
 
 

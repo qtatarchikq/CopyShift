@@ -83,9 +83,12 @@ class SingleInstanceGuard:
         }
         try:
             self._state_file.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self._state_file.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-            os.replace(tmp, self._state_file)
+            tmp = self._state_file.with_name(f"{self._state_file.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+            try:
+                tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+                os.replace(tmp, self._state_file)
+            finally:
+                tmp.unlink(missing_ok=True)
         except OSError:
             pass
 
@@ -151,6 +154,7 @@ class _LocalIPCServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
 class _LocalIPCHandler(socketserver.StreamRequestHandler):
     def handle(self) -> None:
         try:
+            self.request.settimeout(3.0)
             raw = self.rfile.readline(262144)
             if not raw:
                 return

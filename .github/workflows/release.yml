@@ -61,6 +61,8 @@ jobs:
           $env:PYTHONPATH = "."
           $env:QT_QPA_PLATFORM = "offscreen"
           $env:COPYSHIFT_DISABLE_AUTO_UPDATE = "1"
+          python -W "default::DeprecationWarning:app" tests/test_audit_regressions.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -W "default::DeprecationWarning:app" tests/test_ai_studio.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -W "default::DeprecationWarning:app" tests/test_conversions.py

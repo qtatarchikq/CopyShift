@@ -532,13 +532,13 @@ def delete_ai_model(model_id: str) -> bool:
     Delete a user-downloaded ONNX model from %APPDATA%\\CopyShift\\models.
     Preinstalled bundled models in <app>\\models are protected and stay available.
     """
+    global _ACTIVE_SESSION, _ACTIVE_MODEL_ID
     mid = resolve_model_id(model_id)
     with _SESSION_LOCK:
-        if _ACTIVE_MODEL_ID == mid:
-            # Release session handle so Windows unlocks the file
-            pass
-    if _ACTIVE_MODEL_ID == mid:
-        release_ai_session()
+        if _ACTIVE_MODEL_ID == mid and _ACTIVE_SESSION is not None:
+            _ACTIVE_SESSION = None
+            _ACTIVE_MODEL_ID = None
+            gc.collect()
 
     user_path = get_user_model_path(mid)
     if user_path.is_file():

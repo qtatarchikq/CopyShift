@@ -374,5 +374,11 @@ class CopyShiftMainWindow(QMainWindow):
         app = QApplication.instance()
         if app is not None:
             app.removeEventFilter(self)
+        for page in (self.convert_page, self.id_photo_page, self.ai_studio_page):
+            try:
+                page.shutdown()
+            except Exception:
+                pass
         self._core.shutdown()
+        clear_icon_cache()
         super().closeEvent(event)

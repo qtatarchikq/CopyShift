@@ -150,11 +150,15 @@ def remove_background_to_rgba(
         inp = _preprocess_bg_tensor(rgb, meta)
         input_name = session.get_inputs()[0].name
         outputs = session.run(None, {input_name: inp})
+        del inp
         pred_raw = outputs[-1] if (meta.get("activation") == "sigmoid" and len(outputs) > 1) else outputs[0]
         mask = _postprocess_bg_mask(pred_raw, meta)
+        del outputs, pred_raw
 
         mask_u8 = (mask * 255.0 + 0.5).astype(np.uint8)
+        del mask
         mask_small = Image.fromarray(mask_u8, mode="L")
+        del mask_u8
         try:
             mask_full = mask_small.resize((orig_w, orig_h), Image.Resampling.LANCZOS)
         finally:

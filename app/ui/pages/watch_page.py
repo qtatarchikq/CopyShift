@@ -22,7 +22,7 @@ from app.config import get_all_presets
 from app.models import HistoryEntry, WatchFolderStatus
 from app.services import CopyShiftCore, format_bytes, open_path_in_os, resolve_artifact_path, reveal_in_explorer
 from app.ui.theme import ThemePalette
-from app.ui.widgets import ToggleSwitch
+from app.ui.widgets import ToggleSwitch, clear_layout
 from app.watcher import validate_watch_directory
 
 
@@ -290,10 +290,7 @@ class WatchPage(QWidget):
             self._rebuild_feed()
 
     def _rebuild_feed(self) -> None:
-        while self._feed_lay.count():
-            item = self._feed_lay.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
+        clear_layout(self._feed_lay)
 
         if not self._feed_entries:
             self._feed_empty = QLabel("Пока нет файлов, обработанных автопапкой за эту смену.")

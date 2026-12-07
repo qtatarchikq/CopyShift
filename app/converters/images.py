@@ -77,8 +77,13 @@ def probe_image(src_path: Path) -> Tuple[Optional[int], Optional[int]]:
         try:
             import pymupdf
 
-            doc = pymupdf.open(str(src_path))
+            raw_svg = src_path.read_bytes()
+            if b"<!entity" in raw_svg[:4096].lower():
+                return None, None
+            doc = pymupdf.open(stream=raw_svg, filetype="svg")
             try:
+                if len(doc) == 0:
+                    return None, None
                 rect = doc[0].rect
                 return int(round(rect.width)), int(round(rect.height))
             finally:

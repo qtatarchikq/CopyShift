@@ -29,9 +29,12 @@ def _read_raw_unlocked() -> List[Dict[str, Any]]:
 
 def _write_raw_unlocked(items: List[Dict[str, Any]]) -> None:
     _HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = _HISTORY_FILE.with_suffix(".json.tmp")
-    tmp_path.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp_path, _HISTORY_FILE)
+    tmp_path = _HISTORY_FILE.with_name(f"{_HISTORY_FILE.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp_path.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp_path, _HISTORY_FILE)
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
 
 def _check_entry_files(entry: HistoryEntry) -> HistoryEntry:
@@ -50,8 +53,9 @@ def _check_entry_files(entry: HistoryEntry) -> HistoryEntry:
             except (ValueError, OSError):
                 primary_exists = False
         elif entry.zip_url:
-            zip_name = f"CopyShift_{entry.job_id[:8]}.zip"
-            primary_exists = (out_dir / zip_name).is_file()
+            zip_8 = out_dir / f"CopyShift_{entry.job_id[:8]}.zip"
+            zip_12 = out_dir / f"CopyShift_{entry.job_id[:12]}.zip"
+            primary_exists = zip_8.is_file() or zip_12.is_file() or any(out_dir.glob("*.zip"))
 
     return entry.model_copy(
         update={

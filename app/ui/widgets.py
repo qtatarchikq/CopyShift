@@ -9,6 +9,7 @@ from PySide6.QtCore import (
     QPointF,
     QRectF,
     Qt,
+    QThread,
     QTimer,
     QVariantAnimation,
     Signal,
@@ -29,12 +30,48 @@ from PySide6.QtWidgets import (
     QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QPushButton,
     QSizePolicy,
     QSlider,
     QVBoxLayout,
     QWidget,
 )
+from shiboken6 import isValid as qt_is_valid
+
+
+def clear_layout(layout: QLayout) -> None:
+    """Immediately detach, hide, and schedule deletion of all widgets/sublayouts (zero Qt ghosting)."""
+    while layout.count():
+        item = layout.takeAt(0)
+        if item is None:
+            continue
+        w = item.widget()
+        if w is not None:
+            w.hide()
+            w.setParent(None)
+            w.deleteLater()
+        else:
+            sub = item.layout()
+            if sub is not None:
+                clear_layout(sub)
+
+
+def is_thread_running(thread: Optional[QThread]) -> bool:
+    """Safe check that never raises RuntimeError on an already-deleted C++ QThread."""
+    return thread is not None and qt_is_valid(thread) and thread.isRunning()
+
+
+def safe_stop_thread(thread: Optional[QThread], timeout_ms: int = 3000) -> None:
+    """Gracefully quit and wait for a QThread on widget shutdown to prevent Qt abort crashes."""
+    if thread is None or not qt_is_valid(thread):
+        return
+    try:
+        if thread.isRunning():
+            thread.quit()
+            thread.wait(timeout_ms)
+    except RuntimeError:
+        pass
 
 
 def pil_to_qimage(img: Image.Image) -> QImage:
@@ -136,6 +173,7 @@ class ToggleSwitch(QWidget):
             self._anim.setEndValue(target)
             self._anim.start()
         else:
+            self._anim.stop()
             self._offset = target
             self.update()
         if changed:
@@ -252,6 +290,7 @@ class SegmentedControl(QWidget):
             self._anim.setEndValue(float(idx))
             self._anim.start()
         else:
+            self._anim.stop()
             self._pill_pos = float(idx)
             self.update()
         if emit:
@@ -676,7 +715,9 @@ class ToastOverlay(QFrame):
         self._dot.setStyleSheet(f"font-size: 10px; color: {dot_map.get(kind, '#818CF8')};")
         self._lbl.setText(text)
         self.adjustSize()
-        self.setMaximumWidth(min(460, max(260, self.parentWidget().width() - 48)))
+        parent = self.parentWidget()
+        if parent is not None:
+            self.setMaximumWidth(min(460, max(260, parent.width() - 48)))
         self.adjustSize()
         self.reposition()
         self.raise_()

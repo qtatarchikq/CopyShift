@@ -117,55 +117,80 @@ def upscale_image_ai(
         ys = _compute_tile_starts(in_h, eff_tile, eff_overlap)
         total_tiles = len(xs) * len(ys)
 
-        out_acc = np.zeros((out_h, out_w, 3), dtype=np.float32)
-        weight_acc = np.zeros((out_h, out_w, 1), dtype=np.float32)
+        if total_tiles == 1:
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("Апскейл отменён пользователем.")
+            inp = np.ascontiguousarray(arr.transpose((2, 0, 1))[None, :, :, :], dtype=np.float32)
+            del arr
+            pred = session.run(None, {input_name: inp})[0]
+            del inp
+            pred_hwc = np.clip(pred[0].transpose((1, 2, 0)), 0.0, 1.0)
+            del pred
+            out_u8 = np.clip(pred_hwc * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
+            del pred_hwc
+            if on_progress:
+                try:
+                    on_progress({"stage": "upscale", "done_tiles": 1, "total_tiles": 1, "progress_pct": 99})
+                except Exception:
+                    pass
+            result_img = Image.fromarray(out_u8, mode="RGB")
+            del out_u8
+        else:
+            out_acc = np.zeros((out_h, out_w, 3), dtype=np.float32)
+            weight_acc = np.zeros((out_h, out_w, 1), dtype=np.float32)
 
-        done_tiles = 0
-        for iy, y0 in enumerate(ys):
-            y1 = min(in_h, y0 + eff_tile)
-            for ix, x0 in enumerate(xs):
-                if cancel_event is not None and cancel_event.is_set():
-                    raise InterruptedError("Апскейл отменён пользователем.")
+            done_tiles = 0
+            for iy, y0 in enumerate(ys):
+                y1 = min(in_h, y0 + eff_tile)
+                for ix, x0 in enumerate(xs):
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise InterruptedError("Апскейл отменён пользователем.")
 
-                x1 = min(in_w, x0 + eff_tile)
-                tile = arr[y0:y1, x0:x1, :]
-                th, tw = tile.shape[:2]
+                    x1 = min(in_w, x0 + eff_tile)
+                    tile = arr[y0:y1, x0:x1, :]
 
-                inp = np.ascontiguousarray(tile.transpose((2, 0, 1))[None, :, :, :], dtype=np.float32)
-                pred = session.run(None, {input_name: inp})[0]
-                pred_hwc = np.clip(pred[0].transpose((1, 2, 0)), 0.0, 1.0)
+                    inp = np.ascontiguousarray(tile.transpose((2, 0, 1))[None, :, :, :], dtype=np.float32)
+                    pred = session.run(None, {input_name: inp})[0]
+                    del inp
+                    pred_hwc = np.clip(pred[0].transpose((1, 2, 0)), 0.0, 1.0)
+                    del pred
 
-                oh, ow = pred_hwc.shape[:2]
-                ox0, oy0 = x0 * scale, y0 * scale
-                ox1, oy1 = ox0 + ow, oy0 + oh
+                    oh, ow = pred_hwc.shape[:2]
+                    ox0, oy0 = x0 * scale, y0 * scale
+                    ox1, oy1 = ox0 + ow, oy0 + oh
 
-                fade_l = eff_overlap * scale if ix > 0 else 0
-                fade_t = eff_overlap * scale if iy > 0 else 0
-                fade_r = eff_overlap * scale if ix < len(xs) - 1 else 0
-                fade_b = eff_overlap * scale if iy < len(ys) - 1 else 0
-                wmask = _build_feather_mask(oh, ow, fade_l, fade_t, fade_r, fade_b)[:, :, None]
+                    fade_l = eff_overlap * scale if ix > 0 else 0
+                    fade_t = eff_overlap * scale if iy > 0 else 0
+                    fade_r = eff_overlap * scale if ix < len(xs) - 1 else 0
+                    fade_b = eff_overlap * scale if iy < len(ys) - 1 else 0
+                    wmask = _build_feather_mask(oh, ow, fade_l, fade_t, fade_r, fade_b)[:, :, None]
 
-                out_acc[oy0:oy1, ox0:ox1, :] += pred_hwc * wmask
-                weight_acc[oy0:oy1, ox0:ox1, :] += wmask
+                    out_acc[oy0:oy1, ox0:ox1, :] += pred_hwc * wmask
+                    weight_acc[oy0:oy1, ox0:ox1, :] += wmask
+                    del pred_hwc, wmask
 
-                done_tiles += 1
-                if on_progress:
-                    try:
-                        pct = int(round((done_tiles / max(1, total_tiles)) * 100))
-                        on_progress(
-                            {
-                                "stage": "upscale",
-                                "done_tiles": done_tiles,
-                                "total_tiles": total_tiles,
-                                "progress_pct": min(99, pct),
-                            }
-                        )
-                    except Exception:
-                        pass
+                    done_tiles += 1
+                    if on_progress:
+                        try:
+                            pct = int(round((done_tiles / max(1, total_tiles)) * 100))
+                            on_progress(
+                                {
+                                    "stage": "upscale",
+                                    "done_tiles": done_tiles,
+                                    "total_tiles": total_tiles,
+                                    "progress_pct": min(99, pct),
+                                }
+                            )
+                        except Exception:
+                            pass
 
-        merged = out_acc / np.maximum(weight_acc, 1e-6)
-        out_u8 = np.clip(merged * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
-        result_img = Image.fromarray(out_u8, mode="RGB")
+            del arr
+            merged = out_acc / np.maximum(weight_acc, 1e-6)
+            del out_acc, weight_acc
+            out_u8 = np.clip(merged * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
+            del merged
+            result_img = Image.fromarray(out_u8, mode="RGB")
+            del out_u8
 
         sp = max(0, min(150, int(sharpen_pct)))
         if sp > 0:

@@ -55,6 +55,9 @@ from app.ui.widgets import (
     ModernSlider,
     ToggleSwitch,
     apply_soft_shadow,
+    clear_layout,
+    is_thread_running,
+    safe_stop_thread,
 )
 
 PRIMARY_FORMATS: List[Tuple[str, str, str]] = [
@@ -808,14 +811,8 @@ class ConvertPage(QWidget):
 
     # ==== Presets ====
     def _rebuild_presets(self) -> None:
-        while self._presets_grid.count():
-            item = self._presets_grid.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
-        while self._custom_strip_lay.count():
-            item = self._custom_strip_lay.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
+        clear_layout(self._presets_grid)
+        clear_layout(self._custom_strip_lay)
         self._preset_buttons.clear()
 
         for idx, preset in enumerate(COPY_CENTER_PRESETS):
@@ -866,6 +863,7 @@ class ConvertPage(QWidget):
         self._set_combo_value(self._cmb_page_size, str(s.get("page_size", "a4_auto")))
         self._spn_margin.setValue(int(s.get("page_margin_mm", 6)))
         self._set_combo_value(self._cmb_compress, str(s.get("pdf_compress", "none")))
+        self._edit_pages.setText(str(s.get("page_range", "")))
         self._chk_cut_lines.setChecked(bool(s.get("cut_lines", False)))
         self._chk_repeat.setChecked(bool(s.get("repeat_single_on_sheet", True)))
         self._chk_split_pdf.setChecked(bool(s.get("split_pdf_pages", False)))
@@ -1066,7 +1064,7 @@ class ConvertPage(QWidget):
     def add_paths(self, paths: List[Path]) -> None:
         if not paths:
             return
-        if self._ingest_thread and self._ingest_thread.isRunning():
+        if is_thread_running(self._ingest_thread):
             # Synchronously queue if previous ingest is still running
             added, skipped = self._core.ingest_paths(paths)
             self._on_ingest_done(added, skipped)
@@ -1079,10 +1077,16 @@ class ConvertPage(QWidget):
         worker.finished.connect(self._on_ingest_done)
         worker.finished.connect(thread.quit)
         worker.finished.connect(worker.deleteLater)
+        thread.finished.connect(lambda t=thread: self._on_ingest_thread_done(t))
         thread.finished.connect(thread.deleteLater)
         self._ingest_thread = thread
         self._ingest_worker = worker
         thread.start()
+
+    def _on_ingest_thread_done(self, thread: QThread) -> None:
+        if self._ingest_thread is thread:
+            self._ingest_thread = None
+            self._ingest_worker = None
 
     def _on_ingest_done(self, added: List[QueuedFile], skipped: int) -> None:
         self.refresh_queue_ui()
@@ -1179,10 +1183,22 @@ class ConvertPage(QWidget):
         worker.failed.connect(thread.quit)
         worker.finished.connect(worker.deleteLater)
         worker.failed.connect(worker.deleteLater)
+        thread.finished.connect(lambda t=thread: self._on_worker_thread_done(t))
         thread.finished.connect(thread.deleteLater)
         self._worker_thread = thread
         self._convert_worker = worker
         thread.start()
+
+    def _on_worker_thread_done(self, thread: QThread) -> None:
+        if self._worker_thread is thread:
+            self._worker_thread = None
+            self._convert_worker = None
+
+    def shutdown(self) -> None:
+        safe_stop_thread(self._ingest_thread, timeout_ms=2000)
+        safe_stop_thread(self._worker_thread, timeout_ms=3000)
+        self._ingest_thread = None
+        self._worker_thread = None
 
     def _on_job_progress(self, snap: JobStatus) -> None:
         done = snap.completed_files + snap.failed_files
@@ -1201,7 +1217,7 @@ class ConvertPage(QWidget):
 
         sec = job.total_duration_ms / 1000.0
         primary = self._get_last_primary_path()
-        if job.completed_files > 0 and primary:
+        if job.completed_files > 0 and primary and primary.is_file():
             self._res_title.setText(f"Готово: {primary.name}")
             self._res_badge.setText(f"{sec:.1f} с · {format_bytes(primary.stat().st_size)}")
             self._res_badge.setObjectName("PillSuccess")

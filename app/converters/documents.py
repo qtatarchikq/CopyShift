@@ -5,6 +5,7 @@ import gc
 import html as html_lib
 import io
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -19,6 +20,11 @@ from app.models import ConversionOptions
 
 _OFFICE_COM_LOCK = threading.Lock()
 _NO_WINDOW_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+_XML_ILLEGAL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+
+
+def _clean_xml_str(text: str) -> str:
+    return _XML_ILLEGAL_RE.sub("", text)
 
 PRINT_CSS = """
 @page { size: A4; margin: 14mm; }
@@ -121,6 +127,9 @@ def _html_to_pdf_chromium(html_content: str, out_pdf: Path, timeout_sec: int = 4
             "--no-first-run",
             "--no-default-browser-check",
             "--disable-extensions",
+            "--disable-background-networking",
+            "--disable-sync",
+            "--mute-audio",
             f"--user-data-dir={profile_dir}",
             "--no-pdf-header-footer",
             f"--print-to-pdf={out_pdf.resolve()}",
@@ -142,6 +151,7 @@ def _html_to_pdf_chromium(html_content: str, out_pdf: Path, timeout_sec: int = 4
 
 def _html_to_pdf_pymupdf(html_content: str, out_pdf: Path) -> bool:
     """Zero-dependency pure PyMuPDF Story renderer fallback."""
+    writer = None
     try:
         pymupdf = _get_pymupdf()
         story = pymupdf.Story(html=html_content)
@@ -149,15 +159,24 @@ def _html_to_pdf_pymupdf(html_content: str, out_pdf: Path) -> bool:
         mediabox = pymupdf.paper_rect("a4")
         where = mediabox + (36, 36, -36, -36)
         more = True
-        while more:
+        pages = 0
+        while more and pages < 300:
             dev = writer.begin_page(mediabox)
             more, _ = story.place(where)
             story.draw(dev)
             writer.end_page()
+            pages += 1
         writer.close()
+        writer = None
         return out_pdf.is_file() and out_pdf.stat().st_size > 100
     except Exception:
         return False
+    finally:
+        if writer is not None:
+            try:
+                writer.close()
+            except Exception:
+                pass
 
 
 def _render_html_to_pdf(html_content: str, out_pdf: Path) -> str:
@@ -478,7 +497,7 @@ def _text_or_md_to_html(src_path: Path, ext: str) -> str:
 def _text_to_docx(src_path: Path, ext: str, out_path: Path) -> None:
     import docx
 
-    text = _read_text_smart(src_path)
+    text = _clean_xml_str(_read_text_smart(src_path))
     d = docx.Document()
     d.styles["Normal"].font.name = "Calibri"
     if ext == "md":
@@ -637,7 +656,9 @@ def convert_document_file(
 
                 wb = openpyxl.load_workbook(str(src_path), read_only=True, data_only=True)
                 try:
-                    sheet = wb.active
+                    sheet = wb.active or (wb.worksheets[0] if wb.worksheets else None)
+                    if sheet is None:
+                        raise ValueError("В Excel-файле нет ни одного листа.")
                     with out_path.open("w", encoding="utf-8-sig", newline="") as f:
                         writer = csv.writer(f, delimiter=";")
                         for row in sheet.iter_rows(values_only=True):
