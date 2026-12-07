@@ -150,14 +150,23 @@ class _LocalIPCServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
         self,
         token: str,
         on_ingest: Callable[[List[Path], bool], None],
+        max_concurrent: int = 8,
     ) -> None:
         self._ipc_token = token
         self._on_ingest = on_ingest
+        self._conn_sem = threading.BoundedSemaphore(max(1, int(max_concurrent)))
         super().__init__(("127.0.0.1", 0), _LocalIPCHandler)
 
 
 class _LocalIPCHandler(socketserver.StreamRequestHandler):
     def handle(self) -> None:
+        srv: _LocalIPCServer = self.server  # type: ignore[assignment]
+        if not srv._conn_sem.acquire(blocking=False):
+            try:
+                self._reply({"ok": False, "error": "busy"})
+            except Exception:
+                pass
+            return
         try:
             self.request.settimeout(3.0)
             raw = self.rfile.readline(262144)
@@ -167,7 +176,6 @@ class _LocalIPCHandler(socketserver.StreamRequestHandler):
             if not isinstance(payload, dict):
                 self._reply({"ok": False, "error": "invalid"})
                 return
-            srv: _LocalIPCServer = self.server  # type: ignore[assignment]
             token = str(payload.get("token") or "")
             if not token or not hmac.compare_digest(token, srv._ipc_token):
                 self._reply({"ok": False, "error": "forbidden"})
@@ -190,6 +198,8 @@ class _LocalIPCHandler(socketserver.StreamRequestHandler):
                 self._reply({"ok": False, "error": "bad_request"})
             except Exception:
                 pass
+        finally:
+            srv._conn_sem.release()
 
     def _reply(self, obj: Dict[str, Any]) -> None:
         self.wfile.write((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"))

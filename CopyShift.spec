@@ -9,7 +9,16 @@ Optimized PyInstaller spec for CopyShift v2.0 (Pure Native PySide6 / Qt 6):
   1) dist/CopyShift_Fast/CopyShift.exe  (instant startup — zero temp unpacking!)
   2) dist/CopyShift.exe                 (slim standalone single-file exe)
 """
+from pathlib import Path
+import sys
 from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
+
+# Fail-fast guard: ensure version_info.txt, CopyShift.manifest, and CopyShift.iss match APP_VERSION
+sys.path.insert(0, str(Path(".").resolve()))
+from scripts.bump_version import check_sync as _check_version_sync
+_ver_errs = _check_version_sync()
+if _ver_errs:
+    raise SystemExit("Version metadata out of sync: " + "; ".join(_ver_errs))
 
 datas = [
     ("assets", "assets"),
@@ -43,6 +52,7 @@ hiddenimports = [
     "PySide6.QtGui",
     "PySide6.QtWidgets",
     "PySide6.QtSvg",
+    "PySide6.QtPrintSupport",
 ]
 
 excludes = [
@@ -75,6 +85,8 @@ excludes = [
     "PyQt5",
     "PyQt6",
     "PySide2",
+    "pythonwin",
+    "win32ui",
     "gi",
     "gtk",
     "qtpy",
@@ -101,7 +113,6 @@ excludes = [
     "PySide6.QtPdfWidgets",
     "PySide6.QtCharts",
     "PySide6.QtDataVisualization",
-    "PySide6.QtPrintSupport",
     "PySide6.QtTest",
     "PySide6.QtDBus",
     "PySide6.QtBluetooth",
@@ -152,7 +163,6 @@ _DROP_SUBSTRINGS = (
     "qt6virtualkeyboard",
     "qt6designer",
     "qt6help",
-    "qt6printsupport",
     "qt6dbus",
     "qt6shadertools",
     "opengl32sw.dll",
@@ -189,6 +199,8 @@ _DROP_SUBSTRINGS = (
     "plugins\\imageformats\\qwbmp.dll",
     "plugins/imageformats/qwebp.dll",
     "plugins\\imageformats\\qwebp.dll",
+    "pythonwin/win32ui.pyd",
+    "pythonwin\\win32ui.pyd",
 )
 
 

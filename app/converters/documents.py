@@ -1,24 +1,34 @@
 from __future__ import annotations
 
+import contextlib
 import csv
+import ctypes
 import gc
 import html as html_lib
 import io
 import os
+import queue
 import re
 import shutil
 import subprocess
 import tempfile
 import threading
+import time
+from concurrent.futures import Future, TimeoutError as FutureTimeoutError
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
+
+import psutil
 
 from app.config import EXCEL_INPUTS, POWERPOINT_INPUTS, TEXT_INPUTS, WORD_INPUTS
 from app.converters.capabilities import detect_capabilities
 from app.converters.pdf_tools import _get_pymupdf, pdf_to_images, pdf_to_pdf
+from app.logging_setup import get_logger
 from app.models import ConversionOptions
 
+_LOG = get_logger("documents")
 _OFFICE_COM_LOCK = threading.Lock()
+_OFFICE_COM_TIMEOUT_SEC = 60.0
 _NO_WINDOW_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 _XML_ILLEGAL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
 
@@ -114,7 +124,7 @@ def _html_to_pdf_chromium(html_content: str, out_pdf: Path, timeout_sec: int = 4
     if not caps.chromium:
         return False
 
-    with tempfile.TemporaryDirectory(prefix="copyshift_chrome_") as tmpdir:
+    with tempfile.TemporaryDirectory(prefix="copyshift_chrome_", ignore_cleanup_errors=True) as tmpdir:
         tmp_path = Path(tmpdir)
         html_file = tmp_path / "doc.html"
         profile_dir = tmp_path / "profile"
@@ -192,7 +202,7 @@ def _libreoffice_convert(src_path: Path, out_path: Path, target_ext: str, timeou
     if not caps.libreoffice:
         return False
 
-    with tempfile.TemporaryDirectory(prefix="copyshift_lo_") as tmpdir:
+    with tempfile.TemporaryDirectory(prefix="copyshift_lo_", ignore_cleanup_errors=True) as tmpdir:
         tmp_root = Path(tmpdir)
         profile_uri = (tmp_root / "lo_profile").resolve().as_uri()
         lo_out_dir = tmp_root / "out"
@@ -227,183 +237,414 @@ def _libreoffice_convert(src_path: Path, out_path: Path, target_ext: str, timeou
     return False
 
 
-def _ms_word_convert(src_path: Path, out_path: Path, target_ext: str) -> bool:
+_OFFICE_EXE_BY_KIND = {
+    "word": "winword.exe",
+    "excel": "excel.exe",
+    "powerpoint": "powerpnt.exe",
+}
+
+
+def _snapshot_pids_by_name(exe_lower: str) -> Set[int]:
+    found: Set[int] = set()
+    try:
+        for proc in psutil.process_iter(attrs=("pid", "name")):
+            try:
+                name = (proc.info.get("name") or "").lower()
+                if name == exe_lower:
+                    found.add(int(proc.info["pid"]))
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                continue
+    except Exception:
+        pass
+    return found
+
+
+def _pid_from_hwnd(hwnd: Any) -> Optional[int]:
+    if os.name != "nt" or not hwnd:
+        return None
+    try:
+        pid = ctypes.c_ulong(0)
+        ctypes.windll.user32.GetWindowThreadProcessId(ctypes.c_void_p(int(hwnd)), ctypes.byref(pid))
+        return int(pid.value) if pid.value > 0 else None
+    except Exception:
+        return None
+
+
+def _terminate_pid_safely(pid: Optional[int]) -> bool:
+    """Force-kill ONLY a specific hidden Office PID spawned by CopyShift (never touching user apps)."""
+    if not pid or pid <= 0 or pid == os.getpid():
+        return False
+    try:
+        proc = psutil.Process(int(pid))
+        if not proc.is_running():
+            return False
+        proc.kill()
+        try:
+            proc.wait(timeout=3.0)
+        except Exception:
+            pass
+        return True
+    except (psutil.NoSuchProcess, psutil.AccessDenied):
+        return False
+    except Exception:
+        return False
+
+
+class _OfficeComSessionHost:
+    """
+    Dedicated STA COM thread that reuses hidden Word/Excel/PowerPoint instances across a batch
+    (3-5x faster) and enforces watchdog timeouts with safe per-PID cleanup on hung Office files.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._batch_depth = 0
+        self._thread: Optional[threading.Thread] = None
+        self._queue: Optional[queue.Queue[Any]] = None
+        self._active_pids: Dict[str, Optional[int]] = {}
+
+    def _ensure_thread_unlocked(self) -> queue.Queue[Any]:
+        if self._thread is not None and self._thread.is_alive() and self._queue is not None:
+            return self._queue
+        q: queue.Queue[Any] = queue.Queue()
+        t = threading.Thread(target=self._sta_loop, args=(q,), name="copyshift-office-com", daemon=True)
+        self._queue = q
+        self._thread = t
+        t.start()
+        return q
+
+    def acquire_batch(self) -> None:
+        with self._lock:
+            self._batch_depth += 1
+
+    def release_batch(self) -> None:
+        stop_q: Optional[queue.Queue[Any]] = None
+        stop_t: Optional[threading.Thread] = None
+        with self._lock:
+            self._batch_depth = max(0, self._batch_depth - 1)
+            if self._batch_depth == 0 and self._thread is not None:
+                stop_q = self._queue
+                stop_t = self._thread
+                self._queue = None
+                self._thread = None
+        if stop_q is not None:
+            done_evt = threading.Event()
+            stop_q.put(("__STOP__", done_evt))
+            done_evt.wait(timeout=6.0)
+        if stop_t is not None and stop_t.is_alive():
+            stop_t.join(timeout=2.0)
+
+    def run_task(
+        self,
+        kind: str,
+        src_path: Path,
+        out_path: Path,
+        target_ext: str,
+        *,
+        fit_width: bool = True,
+        timeout_sec: float = _OFFICE_COM_TIMEOUT_SEC,
+    ) -> bool:
+        with _OFFICE_COM_LOCK:
+            with self._lock:
+                in_batch = self._batch_depth > 0
+                q = self._ensure_thread_unlocked()
+
+            fut: Future[bool] = Future()
+            q.put((kind, src_path, out_path, target_ext, fit_width, fut))
+            try:
+                ok = fut.result(timeout=max(1.0, float(timeout_sec)))
+            except FutureTimeoutError:
+                with self._lock:
+                    hung_pid = self._active_pids.get(kind)
+                    self._active_pids[kind] = None
+                    old_q = self._queue
+                    # Abandon hung thread so next request starts a fresh STA host
+                    self._queue = None
+                    self._thread = None
+                _LOG.warning(
+                    "Office COM (%s) timed out after %.0fs on '%s'; terminating spawned PID=%s",
+                    kind,
+                    timeout_sec,
+                    src_path.name,
+                    hung_pid,
+                )
+                if old_q is not None:
+                    # Queue stop so once killing hung_pid unblocks COM, any sibling cached apps close too
+                    old_q.put(("__STOP__", threading.Event()))
+                _terminate_pid_safely(hung_pid)
+                return False
+            except Exception as exc:
+                _LOG.warning("Office COM (%s) failed on '%s': %s", kind, src_path.name, exc)
+                ok = False
+
+            if not in_batch:
+                self._teardown_idle()
+            return bool(ok)
+
+    def _teardown_idle(self) -> None:
+        stop_q: Optional[queue.Queue[Any]] = None
+        stop_t: Optional[threading.Thread] = None
+        with self._lock:
+            if self._batch_depth > 0 or self._thread is None:
+                return
+            stop_q = self._queue
+            stop_t = self._thread
+            self._queue = None
+            self._thread = None
+        if stop_q is not None:
+            done_evt = threading.Event()
+            stop_q.put(("__STOP__", done_evt))
+            done_evt.wait(timeout=5.0)
+        if stop_t is not None and stop_t.is_alive():
+            stop_t.join(timeout=1.5)
+
+    def _sta_loop(self, q: queue.Queue[Any]) -> None:
+        import pythoncom
+        import win32com.client
+
+        pythoncom.CoInitialize()
+        apps: Dict[str, Any] = {}
+        pids: Dict[str, Optional[int]] = {}
+
+        def _get_or_spawn(kind: str) -> Any:
+            existing = apps.get(kind)
+            if existing is not None:
+                # Quick liveness probe before reusing cached COM server
+                try:
+                    _ = existing.Version
+                    return existing
+                except Exception:
+                    _close_one(kind)
+
+            exe_name = _OFFICE_EXE_BY_KIND[kind]
+            before = _snapshot_pids_by_name(exe_name)
+            prog_id = {
+                "word": "Word.Application",
+                "excel": "Excel.Application",
+                "powerpoint": "PowerPoint.Application",
+            }[kind]
+            app_obj = win32com.client.DispatchEx(prog_id)
+            if kind == "word":
+                app_obj.Visible = False
+                app_obj.DisplayAlerts = 0
+            elif kind == "excel":
+                app_obj.Visible = False
+                app_obj.DisplayAlerts = False
+                app_obj.AskToUpdateLinks = False
+            elif kind == "powerpoint":
+                try:
+                    app_obj.DisplayAlerts = 1  # ppAlertsNone
+                except Exception:
+                    pass
+            try:
+                app_obj.AutomationSecurity = 3  # msoAutomationSecurityForceDisable
+            except Exception:
+                pass
+
+            pid: Optional[int] = None
+            try:
+                hwnd = getattr(app_obj, "Hwnd", None) or getattr(app_obj, "HWND", None)
+                pid = _pid_from_hwnd(hwnd)
+            except Exception:
+                pid = None
+            if pid is None:
+                after = _snapshot_pids_by_name(exe_name)
+                diff = after - before
+                if len(diff) == 1:
+                    pid = next(iter(diff))
+
+            apps[kind] = app_obj
+            pids[kind] = pid
+            with self._lock:
+                self._active_pids[kind] = pid
+            return app_obj
+
+        def _close_one(kind: str) -> None:
+            app_obj = apps.pop(kind, None)
+            pid = pids.pop(kind, None)
+            with self._lock:
+                if self._active_pids.get(kind) == pid:
+                    self._active_pids[kind] = None
+            if app_obj is not None:
+                try:
+                    if kind == "word":
+                        app_obj.Quit(False)
+                    else:
+                        app_obj.Quit()
+                except Exception:
+                    pass
+                app_obj = None
+                gc.collect()
+            # Ensure our own spawned hidden Office process does not linger as a zombie
+            if pid and psutil.pid_exists(pid):
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline and psutil.pid_exists(pid):
+                    time.sleep(0.08)
+                if psutil.pid_exists(pid):
+                    _terminate_pid_safely(pid)
+
+        try:
+            while True:
+                item = q.get()
+                if item[0] == "__STOP__":
+                    evt: threading.Event = item[1]
+                    for k in list(apps.keys()):
+                        _close_one(k)
+                    evt.set()
+                    break
+
+                kind, src_path, out_path, target_ext, fit_width, fut = item
+                ok = False
+                try:
+                    app_obj = _get_or_spawn(kind)
+                    if kind == "word":
+                        ok = _exec_word_doc(app_obj, src_path, out_path, target_ext)
+                    elif kind == "excel":
+                        ok = _exec_excel_wb(app_obj, src_path, out_path, target_ext, fit_width)
+                    elif kind == "powerpoint":
+                        ok = _exec_ppt_pres(app_obj, src_path, out_path)
+                except Exception as exc:
+                    _LOG.warning("Office COM (%s) export error on '%s': %s", kind, src_path.name, exc)
+                    # Reset potentially broken COM instance so subsequent files get a clean one
+                    _close_one(kind)
+                    ok = False
+
+                if not fut.done():
+                    fut.set_result(ok)
+        finally:
+            for k in list(apps.keys()):
+                _close_one(k)
+            gc.collect()
+            pythoncom.CoUninitialize()
+
+
+_OFFICE_COM_HOST = _OfficeComSessionHost()
+
+
+@contextlib.contextmanager
+def office_com_batch_session() -> Iterator[None]:
+    """Reuse hidden Microsoft Office COM instances across an entire batch, then quit cleanly."""
+    _OFFICE_COM_HOST.acquire_batch()
+    try:
+        yield
+    finally:
+        _OFFICE_COM_HOST.release_batch()
+
+
+def _exec_word_doc(word_app: Any, src_path: Path, out_path: Path, target_ext: str) -> bool:
+    doc = None
+    try:
+        doc = word_app.Documents.Open(
+            str(src_path.resolve()),
+            ConfirmConversions=False,
+            ReadOnly=True,
+            AddToRecentFiles=False,
+            PasswordDocument="",
+            Visible=False,
+        )
+        if target_ext == "pdf":
+            # 17 = wdFormatPDF
+            doc.ExportAsFixedFormat(
+                OutputFileName=str(out_path.resolve()),
+                ExportFormat=17,
+                OpenAfterExport=False,
+                OptimizeFor=0,  # Print quality
+            )
+        elif target_ext == "docx":
+            doc.SaveAs2(str(out_path.resolve()), FileFormat=16)
+        elif target_ext == "txt":
+            doc.SaveAs2(str(out_path.resolve()), FileFormat=7)
+        elif target_ext == "html":
+            doc.SaveAs2(str(out_path.resolve()), FileFormat=10)
+        else:
+            return False
+        return out_path.is_file() and out_path.stat().st_size > 0
+    finally:
+        if doc is not None:
+            try:
+                doc.Close(False)
+            except Exception:
+                pass
+
+
+def _exec_excel_wb(excel_app: Any, src_path: Path, out_path: Path, target_ext: str, fit_width: bool) -> bool:
+    wb = None
+    try:
+        wb = excel_app.Workbooks.Open(
+            str(src_path.resolve()),
+            UpdateLinks=0,
+            ReadOnly=True,
+            Password="",
+        )
+        if target_ext == "pdf":
+            if fit_width:
+                for sheet in wb.Worksheets:
+                    try:
+                        sheet.PageSetup.Zoom = False
+                        sheet.PageSetup.FitToPagesWide = 1
+                        sheet.PageSetup.FitToPagesTall = False
+                    except Exception:
+                        pass
+            wb.ExportAsFixedFormat(0, str(out_path.resolve()))
+        elif target_ext == "xlsx":
+            wb.SaveAs(str(out_path.resolve()), FileFormat=51)
+        elif target_ext == "csv":
+            wb.SaveAs(str(out_path.resolve()), FileFormat=62)
+        else:
+            return False
+        return out_path.is_file() and out_path.stat().st_size > 0
+    finally:
+        if wb is not None:
+            try:
+                wb.Close(False)
+            except Exception:
+                pass
+
+
+def _exec_ppt_pres(ppt_app: Any, src_path: Path, out_path: Path) -> bool:
+    pres = None
+    try:
+        pres = ppt_app.Presentations.Open(
+            str(src_path.resolve()),
+            ReadOnly=True,
+            Untitled=False,
+            WithWindow=False,
+        )
+        pres.SaveAs(str(out_path.resolve()), 32)  # 32 = ppSaveAsPDF
+        return out_path.is_file() and out_path.stat().st_size > 0
+    finally:
+        if pres is not None:
+            try:
+                pres.Close()
+            except Exception:
+                pass
+
+
+def _ms_word_convert(src_path: Path, out_path: Path, target_ext: str, timeout_sec: float = _OFFICE_COM_TIMEOUT_SEC) -> bool:
     caps = detect_capabilities()
     if not (caps.ms_word and caps.pywin32):
         return False
-
-    import pythoncom
-    import win32com.client
-
-    with _OFFICE_COM_LOCK:
-        pythoncom.CoInitialize()
-        word_app = None
-        doc = None
-        try:
-            word_app = win32com.client.DispatchEx("Word.Application")
-            word_app.Visible = False
-            word_app.DisplayAlerts = 0
-            try:
-                word_app.AutomationSecurity = 3  # msoAutomationSecurityForceDisable
-            except Exception:
-                pass
-            doc = word_app.Documents.Open(
-                str(src_path.resolve()),
-                ConfirmConversions=False,
-                ReadOnly=True,
-                AddToRecentFiles=False,
-                PasswordDocument="",
-                Visible=False,
-            )
-            if target_ext == "pdf":
-                # 17 = wdFormatPDF
-                doc.ExportAsFixedFormat(
-                    OutputFileName=str(out_path.resolve()),
-                    ExportFormat=17,
-                    OpenAfterExport=False,
-                    OptimizeFor=0,  # Print quality
-                )
-            elif target_ext == "docx":
-                # 16 = wdFormatXMLDocument
-                doc.SaveAs2(str(out_path.resolve()), FileFormat=16)
-            elif target_ext == "txt":
-                # 7 = wdFormatUnicodeText
-                doc.SaveAs2(str(out_path.resolve()), FileFormat=7)
-            elif target_ext == "html":
-                # 10 = wdFormatFilteredHTML
-                doc.SaveAs2(str(out_path.resolve()), FileFormat=10)
-            else:
-                return False
-            return out_path.is_file() and out_path.stat().st_size > 0
-        except Exception:
-            return False
-        finally:
-            try:
-                if doc is not None:
-                    doc.Close(False)
-            except Exception:
-                pass
-            try:
-                if word_app is not None:
-                    word_app.Quit(False)
-            except Exception:
-                pass
-            doc = None
-            word_app = None
-            gc.collect()
-            pythoncom.CoUninitialize()
+    return _OFFICE_COM_HOST.run_task("word", src_path, out_path, target_ext, timeout_sec=timeout_sec)
 
 
-def _ms_excel_convert(src_path: Path, out_path: Path, target_ext: str, fit_width: bool = True) -> bool:
+def _ms_excel_convert(
+    src_path: Path,
+    out_path: Path,
+    target_ext: str,
+    fit_width: bool = True,
+    timeout_sec: float = _OFFICE_COM_TIMEOUT_SEC,
+) -> bool:
     caps = detect_capabilities()
     if not (caps.ms_excel and caps.pywin32):
         return False
-
-    import pythoncom
-    import win32com.client
-
-    with _OFFICE_COM_LOCK:
-        pythoncom.CoInitialize()
-        excel_app = None
-        wb = None
-        try:
-            excel_app = win32com.client.DispatchEx("Excel.Application")
-            excel_app.Visible = False
-            excel_app.DisplayAlerts = False
-            excel_app.AskToUpdateLinks = False
-            try:
-                excel_app.AutomationSecurity = 3  # msoAutomationSecurityForceDisable
-            except Exception:
-                pass
-            wb = excel_app.Workbooks.Open(
-                str(src_path.resolve()),
-                UpdateLinks=0,
-                ReadOnly=True,
-                Password="",
-            )
-            if target_ext == "pdf":
-                if fit_width:
-                    for sheet in wb.Worksheets:
-                        try:
-                            sheet.PageSetup.Zoom = False
-                            sheet.PageSetup.FitToPagesWide = 1
-                            sheet.PageSetup.FitToPagesTall = False
-                        except Exception:
-                            pass
-                # 0 = xlTypePDF
-                wb.ExportAsFixedFormat(0, str(out_path.resolve()))
-            elif target_ext == "xlsx":
-                # 51 = xlOpenXMLWorkbook
-                wb.SaveAs(str(out_path.resolve()), FileFormat=51)
-            elif target_ext == "csv":
-                # 62 = xlCSVUTF8
-                wb.SaveAs(str(out_path.resolve()), FileFormat=62)
-            else:
-                return False
-            return out_path.is_file() and out_path.stat().st_size > 0
-        except Exception:
-            return False
-        finally:
-            try:
-                if wb is not None:
-                    wb.Close(False)
-            except Exception:
-                pass
-            try:
-                if excel_app is not None:
-                    excel_app.Quit()
-            except Exception:
-                pass
-            wb = None
-            excel_app = None
-            gc.collect()
-            pythoncom.CoUninitialize()
+    return _OFFICE_COM_HOST.run_task("excel", src_path, out_path, target_ext, fit_width=fit_width, timeout_sec=timeout_sec)
 
 
-def _ms_powerpoint_convert(src_path: Path, out_path: Path) -> bool:
+def _ms_powerpoint_convert(src_path: Path, out_path: Path, timeout_sec: float = _OFFICE_COM_TIMEOUT_SEC) -> bool:
     caps = detect_capabilities()
     if not (caps.ms_powerpoint and caps.pywin32):
         return False
-
-    import pythoncom
-    import win32com.client
-
-    with _OFFICE_COM_LOCK:
-        pythoncom.CoInitialize()
-        ppt_app = None
-        pres = None
-        try:
-            ppt_app = win32com.client.DispatchEx("PowerPoint.Application")
-            try:
-                ppt_app.AutomationSecurity = 3  # msoAutomationSecurityForceDisable
-            except Exception:
-                pass
-            pres = ppt_app.Presentations.Open(
-                str(src_path.resolve()),
-                ReadOnly=True,
-                Untitled=False,
-                WithWindow=False,
-            )
-            # 32 = ppSaveAsPDF
-            pres.SaveAs(str(out_path.resolve()), 32)
-            return out_path.is_file() and out_path.stat().st_size > 0
-        except Exception:
-            return False
-        finally:
-            try:
-                if pres is not None:
-                    pres.Close()
-            except Exception:
-                pass
-            try:
-                if ppt_app is not None:
-                    ppt_app.Quit()
-            except Exception:
-                pass
-            pres = None
-            ppt_app = None
-            gc.collect()
-            pythoncom.CoUninitialize()
+    return _OFFICE_COM_HOST.run_task("powerpoint", src_path, out_path, "pdf", timeout_sec=timeout_sec)
 
 
 def _docx_to_html_body(src_path: Path) -> str:
@@ -614,9 +855,10 @@ def convert_document_file(
             or options.rotation != 0
             or bool(options.page_range.strip())
             or options.split_pdf_pages
+            or options.strip_metadata
         )
         if need_pdf_post:
-            with tempfile.TemporaryDirectory(prefix="copyshift_docpdf_") as tmpdir:
+            with tempfile.TemporaryDirectory(prefix="copyshift_docpdf_", ignore_cleanup_errors=True) as tmpdir:
                 raw_pdf = Path(tmpdir) / f"{stem}_raw.pdf"
                 engine = document_to_pdf(src_path, raw_pdf, options)
                 outs, post_eng = pdf_to_pdf(raw_pdf, out_dir, stem, options)
@@ -626,7 +868,7 @@ def convert_document_file(
         return [out_pdf], engine
 
     if fmt in ("jpg", "png", "webp", "tiff"):
-        with tempfile.TemporaryDirectory(prefix="copyshift_docimg_") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="copyshift_docimg_", ignore_cleanup_errors=True) as tmpdir:
             raw_pdf = Path(tmpdir) / f"{stem}.pdf"
             engine = document_to_pdf(src_path, raw_pdf, options)
             outs, img_eng = pdf_to_images(raw_pdf, out_dir, stem, fmt, options)
@@ -723,7 +965,7 @@ def convert_document_file(
             elif src_ext == "xlsx":
                 body = _xlsx_to_html_body(src_path)
             else:
-                with tempfile.TemporaryDirectory(prefix="copyshift_xls_html_") as tmpdir:
+                with tempfile.TemporaryDirectory(prefix="copyshift_xls_html_", ignore_cleanup_errors=True) as tmpdir:
                     tmp_xlsx = Path(tmpdir) / f"{stem}.xlsx"
                     if _ms_excel_convert(src_path, tmp_xlsx, "xlsx") or _libreoffice_convert(src_path, tmp_xlsx, "xlsx"):
                         body = _xlsx_to_html_body(tmp_xlsx)

@@ -97,8 +97,8 @@ def _make_shadowed_scan() -> Image.Image:
 def test_model_registry_and_preinstalled() -> None:
     assert is_onnx_available() is True
     st = get_ai_models_status()
-    assert st["total_count"] == 7, f"Expected 7 catalog models, got {st['total_count']}"
-    assert st["installed_count"] == 7, f"Expected all 7 models preinstalled, got {st['installed_count']}"
+    assert st["total_count"] == 9, f"Expected 9 catalog models, got {st['total_count']}"
+    assert st["installed_count"] == 9, f"Expected all 9 models preinstalled, got {st['installed_count']}"
     assert st["total_installed_bytes"] > 300_000_000
 
     for mid, meta in AI_MODELS.items():
@@ -114,7 +114,7 @@ def test_model_registry_and_preinstalled() -> None:
     # Legacy alias compatibility
     assert resolve_model_id("u2net_human_seg") == "birefnet_lite"
     assert resolve_model_id("isnet_general") == "birefnet_lite"
-    print("  [PASS] Model registry, 7/7 preinstalled weights, and URL allowlist")
+    print("  [PASS] Model registry, 9/9 preinstalled weights, and URL allowlist")
 
 
 def test_bg_removal_live_onnx() -> None:
@@ -318,7 +318,7 @@ def test_native_ai_studio_ui() -> None:
         for sub in ("bg", "scan", "upscale", "models"):
             ai_page._switch_mode(sub)
             app.processEvents()
-        assert "7/7" in ai_page._engine_pill.text()
+        assert "9/9" in ai_page._engine_pill.text()
 
         # Verify Light & Dark Pro theme toggle without errors
         win.toggle_theme()

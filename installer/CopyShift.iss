@@ -1,6 +1,9 @@
 ﻿#define MyAppName "CopyShift"
 #ifndef MyAppVersion
-  #define MyAppVersion "2.2.0"
+  #define MyAppVersion "2.3.5"
+#endif
+#ifndef IncludeModels
+  #define IncludeModels "1"
 #endif
 #define MyAppPublisher "qtatarchikq"
 #define MyAppExeName "CopyShift.exe"
@@ -20,7 +23,11 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\dist
+#if Str(IncludeModels) != "0"
 OutputBaseFilename=CopyShift_Setup_{#MyAppVersion}
+#else
+OutputBaseFilename=CopyShift_Update_{#MyAppVersion}
+#endif
 SetupIconFile=..\assets\copyshift.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName={#MyAppName} — Рабочая станция копицентра
@@ -50,7 +57,9 @@ Type: filesandordirs; Name: "{app}\_internal"
 
 [Files]
 Source: "..\dist\CopyShift_Fast\*"; DestDir: "{app}"; Excludes: "models\*"; Flags: ignoreversion recursesubdirs createallsubdirs
+#if Str(IncludeModels) != "0"
 Source: "..\models\*.onnx"; DestDir: "{app}\models"; Flags: ignoreversion
+#endif
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; AppUserModelID: "{#MyAppUserModelId}"; Comment: "Конвертер фото, PDF и документов для копицентра"

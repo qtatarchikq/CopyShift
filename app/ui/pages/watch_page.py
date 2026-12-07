@@ -40,6 +40,7 @@ class WatchPage(QWidget):
         self._feed_entries: List[HistoryEntry] = []
 
         self._build_ui()
+        self.apply_theme(palette)
         self.refresh_presets()
         self.sync_status(self._core.watch_service.get_status())
 
@@ -299,6 +300,19 @@ class WatchPage(QWidget):
             self._feed_entries = self._feed_entries[:25]
             self._rebuild_feed()
 
+    def seed_feed_entries(self, entries: List[HistoryEntry]) -> None:
+        """Populate live shift feed with watch events recorded before WatchPage was lazily constructed."""
+        if not entries:
+            return
+        seen = {e.job_id for e in self._feed_entries}
+        merged = list(self._feed_entries)
+        for e in entries:
+            if e.job_id not in seen:
+                merged.append(e)
+                seen.add(e.job_id)
+        self._feed_entries = merged[:25]
+        self._rebuild_feed()
+
     def _rebuild_feed(self) -> None:
         clear_layout(self._feed_lay)
 
@@ -320,12 +334,18 @@ class WatchPage(QWidget):
 
             col = QVBoxLayout()
             col.setSpacing(2)
-            t = QLabel(entry.title)
+            disp_title = entry.title if len(entry.title) <= 46 else f"{entry.title[:43]}…"
+            t = QLabel(disp_title)
+            t.setMinimumWidth(0)
+            t.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             t.setStyleSheet("font-weight: 700; font-size: 13px;")
+            t.setToolTip(entry.title)
             meta = QLabel(
                 f"{entry.timestamp.replace('T', ' ')}  ·  {entry.preset_label or 'Авто'}  ·  {format_bytes(entry.total_output_bytes)}"
             )
             meta.setObjectName("MutedLabel")
+            meta.setMinimumWidth(0)
+            meta.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             col.addWidget(t)
             col.addWidget(meta)
             row.addLayout(col, 1)

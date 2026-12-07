@@ -197,6 +197,8 @@ def build_stylesheet(p: ThemePalette, font_family: str = "Segoe UI Variable Text
         tooltip_bg = "#2C2C2E"
         tooltip_fg = "#FFFFFF"
         tooltip_border = "rgba(255, 255, 255, 0.12)"
+        success_hover_bg = "#59B84D"
+        success_hover_fg = "#000000"
     else:
         ctrl_bevel = f"border: 1px solid {p.border_strong}; border-bottom: 1px solid {p.control_edge_hi};"
         input_bevel = f"border: 1px solid {p.border_strong}; border-bottom: 1.5px solid rgba(0, 0, 0, 0.36);"
@@ -206,6 +208,8 @@ def build_stylesheet(p: ThemePalette, font_family: str = "Segoe UI Variable Text
         tooltip_bg = "#FFFFFF"
         tooltip_fg = "#1A1A1A"
         tooltip_border = "rgba(0, 0, 0, 0.12)"
+        success_hover_bg = "#0D6B0D"
+        success_hover_fg = "#FFFFFF"
 
     return f"""
 /* ==== Base Typography (Windows 11 Fluent 2) ==== */
@@ -654,8 +658,8 @@ QPushButton#SuccessBtn {{
 }}
 
 QPushButton#SuccessBtn:hover {{
-    background-color: #0D6B0D;
-    color: #FFFFFF;
+    background-color: {success_hover_bg};
+    color: {success_hover_fg};
 }}
 
 QPushButton#SuccessBtn:disabled {{

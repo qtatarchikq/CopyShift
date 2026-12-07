@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -28,37 +29,28 @@ from app.config import (
 )
 from app.converters.ai_bg import (
     DEFAULT_BG_MODEL,
-    composite_on_background,
-    download_bg_model,
-    get_ai_bg_status,
-    is_onnx_available,
     release_ai_session,
     remove_background_to_file,
     remove_background_to_rgba,
 )
+from app.converters.ai_models import cleanup_obsolete_models
 from app.converters.ai_scan import (
     PointNorm,
-    detect_document_corners,
     process_scan_image,
     save_scan_image_file,
-    save_scans_merged_pdf,
 )
 from app.converters.ai_upscale import upscale_file_ai
-from app.converters.capabilities import detect_capabilities, is_avif_save_available
+from app.converters.capabilities import is_avif_save_available
 from app.converters.id_photo import (
-    ID_PHOTO_PRESETS,
     IdSheetLayout,
     generate_id_photo_bundle,
     get_id_photo_preset,
 )
 from app.converters.images import create_image_thumbnail, load_image, probe_image
 from app.converters.pdf_tools import create_pdf_thumbnail, probe_pdf, release_pdf_memory
-from app.converters.router import humanize_error, run_batch_job, sanitize_filename
+from app.converters.router import run_batch_job, sanitize_filename
 from app.history import (
-    clear_history,
-    delete_history_entry,
     get_history_output_dir,
-    list_history,
     record_job_history,
 )
 from app.models import (
@@ -73,7 +65,7 @@ from app.models import (
     JobStatus,
     OutputArtifact,
 )
-from app.updater import GitHubUpdaterService
+from app.updater import GitHubUpdaterService, cleanup_old_updates
 from app.watcher import WatchFolderService
 
 THUMBS_DIR = WORK_DIR / "thumbs"
@@ -135,9 +127,88 @@ class AiBatchResult:
     extra: Dict[str, Any] = field(default_factory=dict)
 
 
+_COPYSHIFT_JOB_DIR_RE = re.compile(
+    r"^(?:(?:idphoto|aibg|aiscan|aiup|auto)_)?20\d{6}_\d{6}_[0-9a-f]{4,12}$",
+    re.IGNORECASE,
+)
+
+
+def _dir_size_and_latest_mtime(folder: Path) -> Tuple[int, float]:
+    """Return (total_bytes, newest_mtime) across a job directory and its files (never following symlinks)."""
+    total_bytes = 0
+    try:
+        latest_mtime = folder.stat().st_mtime
+    except OSError:
+        latest_mtime = time.time()
+
+    try:
+        for root, _dirs, files in os.walk(folder, followlinks=False):
+            root_path = Path(root)
+            for fname in files:
+                fpath = root_path / fname
+                try:
+                    if fpath.is_symlink():
+                        continue
+                    st = fpath.stat()
+                    total_bytes += int(st.st_size)
+                    if st.st_mtime > latest_mtime:
+                        latest_mtime = st.st_mtime
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    return total_bytes, latest_mtime
+
+
+def cleanup_orphaned_temp_dirs(tmp_root: Optional[Path] = None) -> Tuple[int, int]:
+    """
+    Delete orphaned CopyShift_tmp_<pid> folders in %TEMP% left behind by crashed/killed processes.
+    Never touches the current process or any running PID.
+    Returns (removed_dir_count, freed_bytes).
+    """
+    root = tmp_root if tmp_root is not None else Path(tempfile.gettempdir())
+    if not root.is_dir():
+        return 0, 0
+
+    cur_pid = os.getpid()
+    removed = 0
+    freed = 0
+
+    try:
+        candidates = list(root.glob("CopyShift_tmp_*"))
+    except OSError:
+        return 0, 0
+
+    for folder in candidates:
+        try:
+            if not folder.is_dir() or folder.is_symlink():
+                continue
+        except OSError:
+            continue
+        suffix = folder.name.rsplit("_", 1)[-1]
+        if not suffix.isdigit():
+            continue
+        pid = int(suffix)
+        if pid == cur_pid:
+            continue
+        try:
+            if psutil.pid_exists(pid):
+                continue
+        except Exception:
+            continue
+
+        sz, _ = _dir_size_and_latest_mtime(folder)
+        shutil.rmtree(folder, ignore_errors=True)
+        if not folder.exists():
+            removed += 1
+            freed += sz
+
+    return removed, freed
+
+
 def sweep_stale_temp() -> None:
     """Remove leftover temp files from crashed previous CopyShift instances."""
-    for d in (THUMBS_DIR, NOBG_DIR):
+    for d in (THUMBS_DIR, NOBG_DIR, WORK_DIR / "watch_staging"):
         if d.is_dir():
             for child in d.iterdir():
                 try:
@@ -145,16 +216,105 @@ def sweep_stale_temp() -> None:
                         child.unlink()
                 except OSError:
                     pass
-    tmp_root = Path(tempfile.gettempdir())
-    cur_pid = os.getpid()
-    for folder in tmp_root.glob("CopyShift_tmp_*"):
-        if not folder.is_dir():
+    cleanup_orphaned_temp_dirs()
+
+
+def run_startup_housekeeping() -> Dict[str, int]:
+    """
+    Safe, silent automatic cleanup run on CopyShift startup.
+    Never touches customer output orders; cleans only old update installers, obsolete AI weights,
+    and orphaned dead-PID temp directories.
+    """
+    upd_cnt, upd_bytes = 0, 0
+    mod_cnt, mod_bytes = 0, 0
+    tmp_cnt, tmp_bytes = 0, 0
+    try:
+        upd_cnt, upd_bytes = cleanup_old_updates()
+    except Exception:
+        pass
+    try:
+        mod_cnt, mod_bytes = cleanup_obsolete_models()
+    except Exception:
+        pass
+    try:
+        tmp_cnt, tmp_bytes = cleanup_orphaned_temp_dirs()
+    except Exception:
+        pass
+    return {
+        "updates_removed": upd_cnt,
+        "updates_freed_bytes": upd_bytes,
+        "models_removed": mod_cnt,
+        "models_freed_bytes": mod_bytes,
+        "temp_dirs_removed": tmp_cnt,
+        "temp_freed_bytes": tmp_bytes,
+        "total_freed_bytes": upd_bytes + mod_bytes + tmp_bytes,
+    }
+
+
+def scan_old_output_jobs(
+    output_dir: Optional[Path] = None,
+    *,
+    older_than_days: int = 7,
+) -> Tuple[List[Path], int]:
+    """
+    Scan CopyShift's output directory for completed job folders strictly older than `older_than_days`.
+    Only matches CopyShift-generated job folder names (`YYYYMMDD_HHMMSS_*`, `idphoto_*`, `aibg_*`,
+    `aiscan_*`, `aiup_*`, `auto_*`) — arbitrary user folders are NEVER matched or deleted.
+    Returns (list_of_old_job_dirs, total_bytes).
+    """
+    root = output_dir if output_dir is not None else get_output_dir()
+    if not root.is_dir():
+        return [], 0
+
+    cutoff = time.time() - max(0, int(older_than_days)) * 86400.0
+    old_dirs: List[Path] = []
+    total_bytes = 0
+
+    try:
+        entries = list(root.iterdir())
+    except OSError:
+        return [], 0
+
+    for entry in entries:
+        try:
+            if not entry.is_dir() or entry.is_symlink():
+                continue
+        except OSError:
             continue
-        suffix = folder.name.rsplit("_", 1)[-1]
-        if suffix.isdigit():
-            pid = int(suffix)
-            if pid != cur_pid and not psutil.pid_exists(pid):
-                shutil.rmtree(folder, ignore_errors=True)
+        if not _COPYSHIFT_JOB_DIR_RE.match(entry.name):
+            continue
+        sz, latest_mtime = _dir_size_and_latest_mtime(entry)
+        if latest_mtime < cutoff:
+            old_dirs.append(entry)
+            total_bytes += sz
+
+    old_dirs.sort(key=lambda p: p.name)
+    return old_dirs, total_bytes
+
+
+def cleanup_old_output_jobs(
+    output_dir: Optional[Path] = None,
+    *,
+    older_than_days: int = 7,
+) -> Tuple[int, int]:
+    """
+    Manually triggered cleanup of old CopyShift job folders (> `older_than_days` days old).
+    Skips locked folders safely and never touches non-CopyShift user folders.
+    Returns (deleted_folder_count, freed_bytes).
+    """
+    old_dirs, _ = scan_old_output_jobs(output_dir=output_dir, older_than_days=older_than_days)
+    deleted = 0
+    freed = 0
+    for folder in old_dirs:
+        sz, _ = _dir_size_and_latest_mtime(folder)
+        try:
+            shutil.rmtree(folder)
+            deleted += 1
+            freed += sz
+        except OSError:
+            # Skip folder if a file inside is currently open/locked by another program
+            continue
+    return deleted, freed
 
 
 def get_dynamic_output_matrix() -> Dict[str, List[str]]:
@@ -315,7 +475,12 @@ def copy_artifact_to_dest(src: Path, dest: Path) -> Path:
     ext = src.suffix.lower()
     final_dest = dest
     if ext and final_dest.suffix.lower() != ext:
-        final_dest = final_dest.with_suffix(ext)
+        dest_ext_clean = final_dest.suffix.lower().lstrip(".")
+        known_exts = ALL_INPUTS | {"zip", "jpeg", "tif", "htm"}
+        if dest_ext_clean in known_exts:
+            final_dest = final_dest.with_suffix(ext)
+        else:
+            final_dest = final_dest.with_name(f"{final_dest.name}{ext}")
     if src.resolve() != final_dest.resolve():
         shutil.copy2(src, final_dest)
     return final_dest
@@ -419,6 +584,7 @@ class CopyShiftCore:
         options: ConversionOptions,
         preset_label: str = "",
         on_update: Optional[Callable[[JobStatus], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> Tuple[JobStatus, Optional[HistoryEntry]]:
         """Run a batch conversion synchronously (call from QThread worker in UI)."""
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -458,6 +624,7 @@ class CopyShiftCore:
             overrides=overrides,
             on_update=on_update,
             on_before_finish=_before_finish,
+            cancel_event=cancel_event,
         )
         return result_job, recorded_holder[0]
 
@@ -554,11 +721,13 @@ class CopyShiftCore:
         duration_ms = int((time.perf_counter() - t0) * 1000)
 
         preset = get_id_photo_preset(req.preset_id)
-        sheet_label = "10×15 см" if req.sheet_size == "10x15" else "A4"
+        from app.converters.id_photo import get_sheet_spec
+        sheet_label = get_sheet_spec(req.sheet_size)["short_label"]
         preset_label = f"Фото {preset['name']} ({req.count} шт · {sheet_label})"
+        cal_note = f" · калибр. {layout.scale_x * 100:.1f}%×{layout.scale_y * 100:.1f}%" if layout.is_calibrated else ""
         sheet_summary = (
-            f"{layout.cols}×{layout.rows} на листе {int(layout.sheet_w_mm)}×{int(layout.sheet_h_mm)} мм"
-            f" ({req.dpi} DPI)"
+            f"{layout.cols}×{layout.rows} на листе {layout.sheet_w_mm:g}×{layout.sheet_h_mm:g} мм"
+            f" ({req.dpi} DPI{cal_note})"
         )
         primary = artifacts[0]
         zip_path: Optional[Path] = None
@@ -659,8 +828,7 @@ class CopyShiftCore:
 
         zip_path, zip_url = self._build_ai_zip(job_out_dir, job_id, out_paths)
         primary = artifacts[0]
-        total_orig = sum(p.stat().st_size for p in src_paths if p.is_file())
-        total_out = sum(a.size_bytes for a in artifacts)
+        is_merged = len(src_paths) > 1 and len(artifacts) == 1
 
         job = JobStatus(
             job_id=job_id,
@@ -668,7 +836,7 @@ class CopyShiftCore:
             total_files=len(src_paths),
             completed_files=len(src_paths),
             failed_files=0,
-            merged_mode=(len(src_paths) > 1 and len(artifacts) == 1),
+            merged_mode=is_merged,
             output_dir=str(job_out_dir),
             zip_url=zip_url,
             total_duration_ms=duration_ms,
@@ -679,7 +847,7 @@ class CopyShiftCore:
                     status="done",
                     target_format=primary.ext,
                     original_size=src.stat().st_size if src.is_file() else 0,
-                    output_size=artifacts[idx].size_bytes if idx < len(artifacts) else total_out,
+                    output_size=artifacts[idx].size_bytes if idx < len(artifacts) else 0,
                     duration_ms=duration_ms,
                     engine=engine_label,
                     outputs=[artifacts[idx]] if idx < len(artifacts) else [],
@@ -796,10 +964,25 @@ class CopyShiftCore:
 
         used_stems: set[str] = set()
         out_paths: List[Path] = []
-        cleaned_images = []
         detected_corners: Dict[str, List[PointNorm]] = {}
         total = len(paths)
         merge_into_pdf = options.output_format == "pdf" and options.merge_pdf and total > 1
+
+        merged_pdf_doc = None
+        merged_pdf_opts = None
+        if merge_into_pdf:
+            from app.converters.images import append_image_page_to_pdf
+            from app.converters.pdf_tools import _get_pymupdf
+
+            merged_pdf_doc = _get_pymupdf().open()
+            merged_pdf_opts = ConversionOptions(
+                target_format="pdf",
+                dpi=300,
+                quality=options.quality,
+                page_size="a4_auto",
+                fit_mode="contain",
+                page_margin_mm=5,
+            )
 
         try:
             for idx, src in enumerate(paths):
@@ -835,10 +1018,11 @@ class CopyShiftCore:
                     raw.close()
 
                 detected_corners[key] = used_quad
-                if merge_into_pdf:
-                    cleaned_images.append(cleaned)
-                else:
-                    try:
+                try:
+                    if merge_into_pdf and merged_pdf_doc is not None and merged_pdf_opts is not None:
+                        # Stream each cleaned page straight into the PDF and release PIL memory immediately
+                        append_image_page_to_pdf(merged_pdf_doc, cleaned, merged_pdf_opts)
+                    else:
                         stem = self._unique_stem(src.name, used_stems)
                         saved = save_scan_image_file(
                             cleaned,
@@ -848,26 +1032,30 @@ class CopyShiftCore:
                             quality=options.quality,
                         )
                         out_paths.append(saved)
-                    finally:
-                        cleaned.close()
+                finally:
+                    cleaned.close()
 
-            if merge_into_pdf:
+            if merge_into_pdf and merged_pdf_doc is not None:
                 first_stem = self._unique_stem(paths[0].name, used_stems)
-                merged_pdf = save_scans_merged_pdf(
-                    cleaned_images,
-                    out_path=job_out_dir / f"{first_stem}_scans_A4.pdf",
-                    quality=options.quality,
-                )
-                out_paths.append(merged_pdf)
+                merged_path = job_out_dir / f"{first_stem}_scans_A4.pdf"
+                merged_pdf_doc.save(str(merged_path), garbage=4, deflate=True)
+                out_paths.append(merged_path)
         except Exception:
+            if merged_pdf_doc is not None:
+                try:
+                    merged_pdf_doc.close()
+                except Exception:
+                    pass
+                merged_pdf_doc = None
             shutil.rmtree(job_out_dir, ignore_errors=True)
             raise
         finally:
-            for im in cleaned_images:
+            if merged_pdf_doc is not None:
                 try:
-                    im.close()
+                    merged_pdf_doc.close()
                 except Exception:
                     pass
+                release_pdf_memory()
 
         if on_progress:
             on_progress({"file_index": total, "total_files": total, "filename": "", "progress_pct": 100, "detail": "Готово"})

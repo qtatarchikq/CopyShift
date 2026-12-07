@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -17,18 +18,33 @@ _HISTORY_LOCK = threading.Lock()
 
 
 def _read_raw_unlocked() -> List[Dict[str, Any]]:
-    try:
-        if _HISTORY_FILE.is_file():
-            raw = json.loads(_HISTORY_FILE.read_text(encoding="utf-8"))
-            if isinstance(raw, list):
-                return [item for item in raw if isinstance(item, dict)]
-    except Exception:
-        pass
+    bak_file = _HISTORY_FILE.with_name(f"{_HISTORY_FILE.name}.bak")
+    for idx, candidate in enumerate((_HISTORY_FILE, bak_file)):
+        try:
+            if candidate.is_file():
+                raw = json.loads(candidate.read_text(encoding="utf-8"))
+                if isinstance(raw, list):
+                    cleaned = [item for item in raw if isinstance(item, dict)]
+                    if idx == 1:
+                        try:
+                            shutil.copy2(bak_file, _HISTORY_FILE)
+                        except OSError:
+                            pass
+                    return cleaned
+        except Exception:
+            continue
     return []
 
 
 def _write_raw_unlocked(items: List[Dict[str, Any]]) -> None:
     _HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
+    if _HISTORY_FILE.is_file():
+        try:
+            if _HISTORY_FILE.stat().st_size > 0:
+                bak_file = _HISTORY_FILE.with_name(f"{_HISTORY_FILE.name}.bak")
+                shutil.copy2(_HISTORY_FILE, bak_file)
+        except OSError:
+            pass
     tmp_path = _HISTORY_FILE.with_name(f"{_HISTORY_FILE.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
         tmp_path.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")

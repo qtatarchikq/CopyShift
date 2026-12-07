@@ -36,7 +36,7 @@ UPCOMING_MODULES: Dict[str, UpcomingModuleSpec] = {
     "pdf_tools": UpcomingModuleSpec(
         module_id="pdf_tools",
         title="PDF-инструменты",
-        badge="Запланировано · v2.3",
+        badge="Запланировано · v2.4",
         subtitle="Визуальный редактор страниц PDF прямо внутри CopyShift: перетаскивание страниц, удаление лишних листов, склейка, сжатие и штампы.",
         icon_name="pdf_tools",
         features=[
@@ -51,7 +51,7 @@ UPCOMING_MODULES: Dict[str, UpcomingModuleSpec] = {
     "print_layouts": UpcomingModuleSpec(
         module_id="print_layouts",
         title="Макеты печати и полиграфия",
-        badge="Запланировано · v2.4",
+        badge="Запланировано · v2.5",
         subtitle="Быстрая миллиметровая вёрстка типовых заказов копицентра с точными линиями реза и вылетами под гильотину или резак.",
         icon_name="print_layout",
         features=[

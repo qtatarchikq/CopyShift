@@ -11,8 +11,10 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -46,6 +48,7 @@ class HistoryPage(QWidget):
         self._entries: List[HistoryEntry] = []
 
         self._build_ui()
+        self.apply_theme(palette)
         self.refresh()
 
     def _build_ui(self) -> None:
@@ -163,6 +166,7 @@ class HistoryPage(QWidget):
         top_line.setSpacing(8)
         short_title = entry.title if len(entry.title) <= 46 else f"{entry.title[:43]}…"
         title = QLabel(short_title)
+        title.setMinimumWidth(0)
         title.setToolTip(entry.title)
         title.setStyleSheet("font-weight: 700; font-size: 13.5px;")
         top_line.addWidget(title)
@@ -189,6 +193,8 @@ class HistoryPage(QWidget):
             f"{ts}  ·  Выходных файлов: {entry.output_count} ({format_bytes(entry.total_output_bytes)})  ·  {sec:.1f} с"
         )
         meta.setObjectName("MutedLabel")
+        meta.setMinimumWidth(0)
+        meta.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
         info.addLayout(top_line)
         info.addWidget(meta)
@@ -259,6 +265,19 @@ class HistoryPage(QWidget):
             self.refresh()
 
     def _clear_all(self) -> None:
+        count = len(self._entries)
+        if count == 0:
+            self.toast_requested.emit("Журнал истории уже пуст", "info")
+            return
+        reply = QMessageBox.question(
+            self,
+            "Очистить историю заказов",
+            f"Удалить все записи из журнала истории ({count} шт.)?\n\nГотовые файлы в папке вывода на диске останутся нетронутыми.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
         removed = clear_history()
         self.refresh()
         if removed:

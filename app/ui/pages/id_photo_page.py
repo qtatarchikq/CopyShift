@@ -1,29 +1,17 @@
-"""Full-window native ID Photo Studio tab («Фото на документы» + ONNX AI background) for CopyShift v2.0."""
+"""Full-window native ID Photo Studio tab («Фото на документы» 1:1 + Smart GOST Auto-Fit + Calibration + Print 1:1)."""
 from __future__ import annotations
 
-import math
+import threading
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
-from PIL import Image, ImageEnhance
-from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QThread, Signal
-from PySide6.QtGui import (
-    QColor,
-    QDragEnterEvent,
-    QDropEvent,
-    QFont,
-    QKeyEvent,
-    QMouseEvent,
-    QPainter,
-    QPainterPath,
-    QPen,
-    QPixmap,
-    QRadialGradient,
-    QWheelEvent,
-)
+from PIL import Image
+from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtGui import QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QColorDialog,
     QComboBox,
+    QDialog,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -37,16 +25,21 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.config import IMAGE_INPUTS, get_output_dir
+from app.config import IMAGE_INPUTS, get_id_print_config, get_output_dir, save_id_print_config
 from app.converters.ai_bg import (
-    AI_BG_MODELS,
     DEFAULT_BG_MODEL,
-    composite_on_background,
     get_ai_bg_status,
     is_onnx_available,
 )
+from app.converters.ai_face_gost import (
+    FaceBiometrics,
+    GostAutoFitResult,
+    evaluate_gost_compliance,
+    solve_gost_framing,
+)
 from app.converters.id_photo import (
     ID_PHOTO_PRESETS,
+    ID_SHEET_SIZES,
     IdSheetLayout,
     compute_id_sheet_layout,
     get_id_photo_preset,
@@ -57,489 +50,32 @@ from app.services import (
     CopyShiftCore,
     IdPhotoBundleResult,
     copy_artifact_to_dest,
-    format_bytes,
     open_path_in_os,
     resolve_artifact_path,
-    reveal_in_explorer,
 )
-from app.ui.dialogs import NativePreviewDialog
+from app.ui.dialogs import NativePreviewDialog, PrinterCalibrationDialog
+from app.ui.pages.id_photo_canvas import (
+    IdPhotoCanvasWidget,
+    SheetDiagramWidget,
+    _AiCutoutWorker,
+    _GostAutoFitWorker,
+    _IdGenerateWorker,
+    _IdPrintRenderWorker,
+)
+from app.ui.print_service import print_id_photo_sheet
 from app.ui.theme import ThemePalette
-from app.ui.widgets import ModernSlider, SegmentedControl, ToggleSwitch, apply_soft_shadow, pil_to_qpixmap, safe_stop_thread
-
-
-class _AiCutoutWorker(QObject):
-    progress = Signal(dict)
-    finished = Signal(Path, Path, str)
-    failed = Signal(str)
-
-    def __init__(self, core: CopyShiftCore, src_path: Path, model_id: str) -> None:
-        super().__init__()
-        self._core = core
-        self._src_path = src_path
-        self._model_id = model_id
-
-    def run(self) -> None:
-        try:
-            rgba_path = self._core.get_or_create_ai_cutout(
-                self._src_path,
-                model_id=self._model_id,
-                on_progress=lambda st: self.progress.emit(st),
-            )
-            self.finished.emit(self._src_path, rgba_path, self._model_id)
-        except Exception as exc:
-            self.failed.emit(str(exc))
-
-
-class _IdGenerateWorker(QObject):
-    finished = Signal(object)
-    failed = Signal(str)
-
-    def __init__(
-        self,
-        core: CopyShiftCore,
-        src_path: Path,
-        req: IdPhotoGenerateRequest,
-        nobg_cache_path: Optional[Path],
-    ) -> None:
-        super().__init__()
-        self._core = core
-        self._src_path = src_path
-        self._req = req
-        self._nobg_cache_path = nobg_cache_path
-
-    def run(self) -> None:
-        try:
-            res = self._core.generate_id_photo(
-                src_path=self._src_path,
-                req=self._req,
-                nobg_cache_path=self._nobg_cache_path,
-            )
-            self.finished.emit(res)
-        except Exception as exc:
-            self.failed.emit(str(exc))
-
-
-class IdPhotoCanvasWidget(QWidget):
-    """60fps QPainter portrait framing studio matching app/converters/id_photo.py affine math 1:1."""
-
-    transform_changed = Signal()
-    file_dropped = Signal(Path)
-
-    def __init__(self, palette: ThemePalette, parent: Optional[QWidget] = None) -> None:
-        super().__init__(parent)
-        self._palette = palette
-        self.setMinimumSize(360, 420)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setAcceptDrops(True)
-        self.setCursor(Qt.CursorShape.OpenHandCursor)
-
-        self._orig_pil: Optional[Image.Image] = None
-        self._rgba_pil: Optional[Image.Image] = None
-        self._display_pm: Optional[QPixmap] = None
-        self._full_w = 0
-        self._full_h = 0
-        self._src_w = 0
-        self._src_h = 0
-
-        self.preset: Dict[str, Any] = get_id_photo_preset("35x45")
-        self.rotation_90: int = 0
-        self.fine_angle: float = 0.0
-        self.zoom: float = 1.0
-        self.pan_x: float = 0.0
-        self.pan_y: float = 0.0
-        self.brightness: float = 1.0
-        self.contrast: float = 1.0
-        self.color_mode: str = "original"
-        self.corner_cut: str = "none"
-        self.bg_replace: bool = False
-        self.bg_color: str = "#FFFFFF"
-        self.show_guides: bool = True
-
-        self._dragging = False
-        self._last_pos = QPointF()
-
-    def apply_theme(self, palette: ThemePalette) -> None:
-        self._palette = palette
-        self.update()
-
-    def set_source_image(self, img: Optional[Image.Image]) -> None:
-        if self._orig_pil is not None:
-            self._orig_pil.close()
-            self._orig_pil = None
-        if self._rgba_pil is not None:
-            self._rgba_pil.close()
-            self._rgba_pil = None
-        if img is not None:
-            self._full_w, self._full_h = img.size
-            if max(img.size) > 1400:
-                img.thumbnail((1400, 1400), Image.Resampling.LANCZOS)
-            self._orig_pil = img
-        else:
-            self._full_w = 0
-            self._full_h = 0
-        self.bg_replace = False
-        self.reset_framing()
-        self._rebuild_display_pixmap()
-
-    def set_ai_rgba(self, rgba_img: Optional[Image.Image]) -> None:
-        if self._rgba_pil is not None:
-            self._rgba_pil.close()
-            self._rgba_pil = None
-        if rgba_img is not None:
-            if max(rgba_img.size) > 1400:
-                rgba_img.thumbnail((1400, 1400), Image.Resampling.LANCZOS)
-            self._rgba_pil = rgba_img
-        self._rebuild_display_pixmap()
-
-    def reset_framing(self) -> None:
-        self.rotation_90 = 0
-        self.fine_angle = 0.0
-        self.zoom = 1.0
-        self.pan_x = 0.0
-        self.pan_y = 0.0
-        self.brightness = 1.0
-        self.contrast = 1.0
-        self.transform_changed.emit()
-        self.update()
-
-    def _rebuild_display_pixmap(self) -> None:
-        if self._orig_pil is None:
-            self._display_pm = None
-            self._src_w = 0
-            self._src_h = 0
-            self.update()
-            return
-
-        if self.bg_replace and self._rgba_pil is not None:
-            base = composite_on_background(self._rgba_pil, self.bg_color)
-        else:
-            base = self._orig_pil.copy()
-
-        try:
-            if self.rotation_90 in (90, 180, 270):
-                rot = base.rotate(-self.rotation_90, expand=True)
-                base.close()
-                base = rot
-            if abs(self.brightness - 1.0) >= 0.01:
-                b = ImageEnhance.Brightness(base).enhance(self.brightness)
-                base.close()
-                base = b
-            if abs(self.contrast - 1.0) >= 0.01:
-                c = ImageEnhance.Contrast(base).enhance(self.contrast)
-                base.close()
-                base = c
-            if self.color_mode == "grayscale":
-                gray_l = base.convert("L")
-                try:
-                    g = gray_l.convert("RGB")
-                finally:
-                    gray_l.close()
-                base.close()
-                base = g
-            self._src_w, self._src_h = base.size
-            self._display_pm = pil_to_qpixmap(base)
-        finally:
-            base.close()
-        self.update()
-
-    def refresh_preview(self) -> None:
-        self._rebuild_display_pixmap()
-
-    def effective_dpi(self) -> int:
-        if self._orig_pil is None or self._full_w <= 0 or self._full_h <= 0:
-            return 0
-        ow, oh = self._full_w, self._full_h
-        if self.rotation_90 in (90, 270):
-            ow, oh = oh, ow
-        w_in = float(self.preset["width_mm"]) / 25.4
-        h_in = float(self.preset["height_mm"]) / 25.4
-        # Base cover scale maps full photo across frame; higher zoom crops tighter -> fewer source px
-        base_scale = max(w_in / max(1, ow), h_in / max(1, oh))
-        eff_in_per_px = base_scale * max(0.5, self.zoom)
-        if eff_in_per_px <= 0:
-            return 0
-        return int(round(1.0 / eff_in_per_px))
-
-    def _compute_frame_rect(self) -> QRectF:
-        pad = 28.0
-        avail_w = max(80.0, self.width() - pad * 2)
-        avail_h = max(80.0, self.height() - pad * 2)
-        aspect = float(self.preset["width_mm"]) / float(self.preset["height_mm"])
-        if avail_w / avail_h > aspect:
-            fh = avail_h
-            fw = fh * aspect
-        else:
-            fw = avail_w
-            fh = fw / aspect
-        return QRectF((self.width() - fw) / 2.0, (self.height() - fh) / 2.0, fw, fh)
-
-    def paintEvent(self, event) -> None:
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-
-        # Studio canvas background
-        bg_rect = QRectF(0, 0, self.width(), self.height())
-        p.fillRect(bg_rect, QColor(self._palette.canvas_bg))
-
-        frame = self._compute_frame_rect()
-
-        if self._display_pm is None or self._src_w <= 0 or self._src_h <= 0:
-            # Clean empty drop prompt inside frame
-            dash_col = QColor(255, 255, 255, 36) if self._palette.is_dark else QColor(15, 23, 42, 40)
-            p.setPen(QPen(dash_col, 1.5, Qt.PenStyle.DashLine))
-            p.setBrush(QColor(self._palette.card_bg))
-            p.drawRoundedRect(frame, 12, 12)
-            p.setPen(QColor(self._palette.text_secondary))
-            font = QFont("Segoe UI", 11, QFont.Weight.DemiBold)
-            p.setFont(font)
-            p.drawText(
-                frame.adjusted(18, 0, -18, 0),
-                Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
-                "Перетащите портрет сюда\nили нажмите «Выбрать фото…» сверху",
-            )
-            p.end()
-            return
-
-        # Fill paper background behind photo
-        bg_col = QColor(self.bg_color) if self.bg_replace else QColor("#FFFFFF")
-        p.fillRect(frame, bg_col)
-
-        # Exact WYSIWYG affine placement matching render_cropped_id_photo()
-        base_scale = max(frame.width() / self._src_w, frame.height() / self._src_h)
-        eff_scale = max(0.05, base_scale * self.zoom)
-        cx = frame.left() + frame.width() * (0.5 + self.pan_x)
-        cy = frame.top() + frame.height() * (0.5 + self.pan_y)
-
-        p.save()
-        p.translate(cx, cy)
-        p.rotate(self.fine_angle)
-        p.scale(eff_scale, eff_scale)
-        p.drawPixmap(QPointF(-self._src_w / 2.0, -self._src_h / 2.0), self._display_pm)
-        p.restore()
-
-        # Soft white corner fade preview inside frame
-        if self.corner_cut in ("right", "left"):
-            p.save()
-            p.setClipRect(frame)
-            r = frame.width() * 0.34
-            corner_pt = QPointF(frame.right() if self.corner_cut == "right" else frame.left(), frame.bottom())
-            grad = QRadialGradient(corner_pt, r)
-            grad.setColorAt(0.0, QColor(255, 255, 255, 255))
-            grad.setColorAt(0.68, QColor(255, 255, 255, 245))
-            grad.setColorAt(1.0, QColor(255, 255, 255, 0))
-            p.setBrush(grad)
-            p.setPen(Qt.PenStyle.NoPen)
-            p.drawEllipse(corner_pt, r, r)
-            p.restore()
-
-        # Dark mask outside crop frame
-        mask_path = QPainterPath()
-        mask_path.addRect(bg_rect)
-        hole = QPainterPath()
-        hole.addRect(frame)
-        p.fillPath(mask_path.subtracted(hole), QColor(15, 23, 42, 140))
-
-        # Crisp frame border
-        p.setPen(QPen(QColor("#FFFFFF"), 2))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawRect(frame)
-
-        # GOST guides overlay
-        if self.show_guides:
-            self._paint_gost_guides(p, frame)
-
-        p.end()
-
-    def _paint_gost_guides(self, p: QPainter, frame: QRectF) -> None:
-        eye_y = frame.top() + frame.height() * float(self.preset["eye_y"])
-        top_y = frame.top() + frame.height() * float(self.preset["top_y"])
-        chin_y = frame.top() + frame.height() * float(self.preset["chin_y"])
-        mid_x = frame.center().x()
-
-        # Vertical center symmetry axis
-        p.setPen(QPen(QColor(255, 255, 255, 130), 1, Qt.PenStyle.DashLine))
-        p.drawLine(QPointF(mid_x, frame.top()), QPointF(mid_x, frame.bottom()))
-
-        # Head oval guide
-        oval_h = chin_y - top_y
-        oval_w = min(frame.width() * 0.64, oval_h * 0.72)
-        oval_rect = QRectF(mid_x - oval_w / 2.0, top_y, oval_w, oval_h)
-        p.setPen(QPen(QColor(56, 189, 248, 210), 1.4, Qt.PenStyle.DashLine))
-        p.drawEllipse(oval_rect)
-
-        # Crown & chin lines
-        p.setPen(QPen(QColor(251, 191, 36, 215), 1.2, Qt.PenStyle.DotLine))
-        p.drawLine(QPointF(frame.left(), top_y), QPointF(frame.right(), top_y))
-        p.drawLine(QPointF(frame.left(), chin_y), QPointF(frame.right(), chin_y))
-
-        # Green eye-line (most important for operator alignment!)
-        p.setPen(QPen(QColor(34, 197, 94, 240), 1.8, Qt.PenStyle.DashLine))
-        p.drawLine(QPointF(frame.left(), eye_y), QPointF(frame.right(), eye_y))
-
-        # Crisp floating pill label for eye-line
-        lbl_rect = QRectF(frame.left() + 6, eye_y - 18, 56, 16)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(22, 163, 74, 220))
-        p.drawRoundedRect(lbl_rect, 4, 4)
-        p.setPen(QColor("#FFFFFF"))
-        p.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
-        p.drawText(lbl_rect, Qt.AlignmentFlag.AlignCenter, "ГЛАЗА")
-
-    # Interactive pan / wheel zoom / keyboard nudge / Drag&Drop
-    def mousePressEvent(self, event: QMouseEvent) -> None:
-        if event.button() == Qt.MouseButton.LeftButton and self._display_pm is not None:
-            self._dragging = True
-            self._last_pos = event.position()
-            self.setCursor(Qt.CursorShape.ClosedHandCursor)
-            self.setFocus()
-            event.accept()
-
-    def mouseMoveEvent(self, event: QMouseEvent) -> None:
-        if self._dragging:
-            delta = event.position() - self._last_pos
-            self._last_pos = event.position()
-            frame = self._compute_frame_rect()
-            self.pan_x = max(-1.8, min(1.8, self.pan_x + delta.x() / max(1.0, frame.width())))
-            self.pan_y = max(-1.8, min(1.8, self.pan_y + delta.y() / max(1.0, frame.height())))
-            self.transform_changed.emit()
-            self.update()
-            event.accept()
-
-    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        if self._dragging:
-            self._dragging = False
-            self.setCursor(Qt.CursorShape.OpenHandCursor)
-            event.accept()
-
-    def wheelEvent(self, event: QWheelEvent) -> None:
-        if self._display_pm is None:
-            return
-        delta = event.angleDelta().y()
-        factor = 1.07 if delta > 0 else 1 / 1.07
-        self.zoom = max(0.5, min(5.0, self.zoom * factor))
-        self.transform_changed.emit()
-        self.update()
-        event.accept()
-
-    def keyPressEvent(self, event: QKeyEvent) -> None:
-        if self._display_pm is None:
-            super().keyPressEvent(event)
-            return
-        step = 0.008 if (event.modifiers() & Qt.KeyboardModifier.ShiftModifier) else 0.015
-        if event.key() == Qt.Key.Key_Left:
-            self.pan_x = max(-1.8, self.pan_x - step)
-        elif event.key() == Qt.Key.Key_Right:
-            self.pan_x = min(1.8, self.pan_x + step)
-        elif event.key() == Qt.Key.Key_Up:
-            self.pan_y = max(-1.8, self.pan_y - step)
-        elif event.key() == Qt.Key.Key_Down:
-            self.pan_y = min(1.8, self.pan_y + step)
-        else:
-            super().keyPressEvent(event)
-            return
-        self.transform_changed.emit()
-        self.update()
-
-    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
-        if event.mimeData().hasUrls():
-            event.acceptProposedAction()
-
-    def dropEvent(self, event: QDropEvent) -> None:
-        for u in event.mimeData().urls():
-            if u.isLocalFile():
-                p = Path(u.toLocalFile())
-                if p.is_file() and p.suffix.lower().lstrip(".") in IMAGE_INPUTS:
-                    self.file_dropped.emit(p)
-                    event.acceptProposedAction()
-                    return
-
-
-class SheetDiagramWidget(QWidget):
-    """Live millimeter-proportional schematic of the output print sheet (10×15 or A4)."""
-
-    def __init__(self, palette: ThemePalette, parent: Optional[QWidget] = None) -> None:
-        super().__init__(parent)
-        self._palette = palette
-        self._layout: Optional[IdSheetLayout] = None
-        self._error: str = ""
-        self.setFixedHeight(92)
-
-    def apply_theme(self, palette: ThemePalette) -> None:
-        self._palette = palette
-        self.update()
-
-    def set_layout_info(self, layout: Optional[IdSheetLayout], error: str = "") -> None:
-        self._layout = layout
-        self._error = error
-        self.update()
-
-    def paintEvent(self, event) -> None:
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-
-        # Clean borderless tonal diagram box with delicate native hairline
-        outer = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
-        hair_col = QColor(255, 255, 255, 20) if self._palette.is_dark else QColor(15, 23, 42, 20)
-        p.setPen(QPen(hair_col, 1.0))
-        p.setBrush(QColor(self._palette.tile_bg))
-        p.drawRoundedRect(outer, 10, 10)
-
-        if self._layout is None:
-            p.setPen(QColor(self._palette.danger))
-            p.setFont(QFont("Inter", 9))
-            p.drawText(outer.adjusted(10, 6, -10, -6), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, self._error)
-            p.end()
-            return
-
-        ly = self._layout
-        # Left side: proportional miniature sheet
-        box = QRectF(10, 10, 88, self.height() - 20)
-        scale = min(box.width() / ly.sheet_w_mm, box.height() / ly.sheet_h_mm)
-        sw = ly.sheet_w_mm * scale
-        sh = ly.sheet_h_mm * scale
-        sx = box.left() + (box.width() - sw) / 2.0
-        sy = box.top() + (box.height() - sh) / 2.0
-
-        sheet_edge = QColor(255, 255, 255, 40) if self._palette.is_dark else QColor(15, 23, 42, 36)
-        p.setPen(QPen(sheet_edge, 1.0))
-        p.setBrush(QColor("#FFFFFF"))
-        p.drawRect(QRectF(sx, sy, sw, sh))
-
-        slot_fill = QColor(self._palette.accent)
-        slot_fill.setAlpha(46 if self._palette.is_dark else 26)
-        p.setPen(QPen(QColor(self._palette.accent), 0.9))
-        p.setBrush(slot_fill)
-        for x0, y0, x1, y1 in ly.slot_rects_mm():
-            r = QRectF(sx + x0 * scale, sy + y0 * scale, (x1 - x0) * scale, (y1 - y0) * scale)
-            p.drawRect(r)
-
-        # Right side: exact physical specs
-        tx = 108
-        p.setPen(QColor(self._palette.text))
-        p.setFont(QFont("Segoe UI", 9.5, QFont.Weight.Bold))
-        sheet_lbl = "Лист 10×15 см" if ly.sheet_w_mm <= 160 else "Лист A4 (210×297)"
-        p.drawText(QRectF(tx, 14, self.width() - tx - 10, 20), Qt.AlignmentFlag.AlignLeft, f"{sheet_lbl} · {ly.cols}×{ly.rows}")
-
-        p.setPen(QColor(self._palette.text_secondary))
-        p.setFont(QFont("Segoe UI", 8.5))
-        p.drawText(
-            QRectF(tx, 36, self.width() - tx - 10, 18),
-            Qt.AlignmentFlag.AlignLeft,
-            f"Размер: {int(ly.sheet_w_mm)}×{int(ly.sheet_h_mm)} мм (1:1)",
-        )
-        p.setPen(QColor(self._palette.text_muted))
-        p.drawText(
-            QRectF(tx, 56, self.width() - tx - 10, 18),
-            Qt.AlignmentFlag.AlignLeft,
-            f"Фото {ly.photo_w_mm:g}×{ly.photo_h_mm:g} мм · поля {ly.origin_x_mm:.1f}/{ly.origin_y_mm:.1f} мм",
-        )
-        p.end()
+from app.ui.widgets import (
+    ModernSlider,
+    SegmentedControl,
+    ToggleSwitch,
+    apply_soft_shadow,
+    clear_layout,
+    safe_stop_thread,
+)
 
 
 class IdPhotoPage(QWidget):
-    """Full-window native ID Photo Studio tab."""
+    """Full-window native ID Photo Studio tab with 1:1 print accuracy & Smart GOST Auto-Fit."""
 
     toast_requested = Signal(str, str)
     history_changed = Signal()
@@ -557,13 +93,38 @@ class IdPhotoPage(QWidget):
         self._last_result: Optional[IdPhotoBundleResult] = None
         self._ai_busy = False
         self._gen_busy = False
+        self._print_busy = False
+        self._gost_busy = False
         self._ai_thread: Optional[QThread] = None
         self._gen_thread: Optional[QThread] = None
+        self._print_thread: Optional[QThread] = None
+        self._gost_thread: Optional[QThread] = None
+        self._gost_cancel_ev: Optional[threading.Event] = None
+        self._pending_gost_retrigger: Optional[bool] = None
+
+        # Persisted 1:1 calibration & auto-fit preferences
+        cfg = get_id_print_config()
+        self._scale_x: float = float(cfg["scale_x"])
+        self._scale_y: float = float(cfg["scale_y"])
+        self._default_sheet: str = str(cfg["sheet_size"])
+        self._control_ruler: bool = bool(cfg["control_ruler"])
+        self._auto_fit_on_load: bool = bool(cfg["auto_fit_on_load"])
+
+        # Biometric cache & live GOST compliance state
+        self._biometrics_cache: Dict[Tuple[Path, int, bool, int], FaceBiometrics] = {}
+        self._active_bio: Optional[FaceBiometrics] = None
+        self._face_index: int = 0
+        self._manual_override: bool = False
+        self._uniform_bg_safe: bool = False
 
         self._build_ui()
-        self._select_preset("35x45")
+        self._select_preset("35x45", initial=True)
         self._refresh_ai_models_ui()
+        self._sync_calibration_btn()
         self.apply_theme(palette)
+
+        self._sc_gost = QShortcut(QKeySequence("Ctrl+G"), self)
+        self._sc_gost.activated.connect(lambda: self._run_gost_auto_fit(silent_fail=False))
 
     def _build_ui(self) -> None:
         root = QHBoxLayout(self)
@@ -574,14 +135,14 @@ class IdPhotoPage(QWidget):
         stage_wrap = QWidget()
         stage = QVBoxLayout(stage_wrap)
         stage.setContentsMargins(18, 14, 16, 16)
-        stage.setSpacing(10)
+        stage.setSpacing(8)
 
-        # Clean tonal top toolbar
+        # Top toolbar
         bar = QFrame()
         bar.setObjectName("TonalCard")
         bar_lay = QHBoxLayout(bar)
         bar_lay.setContentsMargins(9, 6, 9, 6)
-        bar_lay.setSpacing(7)
+        bar_lay.setSpacing(6)
 
         btn_pick = QPushButton("Выбрать фото")
         btn_pick.setObjectName("PrimaryBtn")
@@ -593,6 +154,21 @@ class IdPhotoPage(QWidget):
         self._file_lbl.setObjectName("MutedLabel")
         self._file_lbl.setMinimumWidth(0)
         self._file_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+
+        self._btn_auto_gost = QPushButton("✦ Авто ГОСТ")
+        self._btn_auto_gost.setObjectName("SecondaryBtn")
+        self._btn_auto_gost.setStyleSheet("padding: 5px 9px; font-size: 12px; font-weight: 600;")
+        self._btn_auto_gost.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_auto_gost.setToolTip("Умный офлайн-автоподгон по ГОСТ (YuNet + 478 точек + зрачки + макушка волос) · Ctrl+G")
+        self._btn_auto_gost.clicked.connect(lambda: self._run_gost_auto_fit(silent_fail=False))
+
+        self._btn_next_face = QPushButton("Лицо 1/2 →")
+        self._btn_next_face.setObjectName("GhostBtn")
+        self._btn_next_face.setStyleSheet("padding: 4px 7px; font-size: 11.5px; font-weight: 600;")
+        self._btn_next_face.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_next_face.setToolTip("На фото найдено несколько лиц — нажмите, чтобы переключить")
+        self._btn_next_face.setVisible(False)
+        self._btn_next_face.clicked.connect(self._cycle_detected_face)
 
         self._dpi_badge = QLabel("ГОСТ 1:1")
         self._dpi_badge.setObjectName("PillNeutral")
@@ -617,30 +193,42 @@ class IdPhotoPage(QWidget):
 
         bar_lay.addWidget(btn_pick)
         bar_lay.addWidget(self._file_lbl, 1)
+        bar_lay.addWidget(self._btn_auto_gost)
+        bar_lay.addWidget(self._btn_next_face)
         bar_lay.addWidget(self._dpi_badge)
         bar_lay.addWidget(self._chk_guides)
         bar_lay.addWidget(btn_rot)
         bar_lay.addWidget(btn_reset)
         stage.addWidget(bar)
 
-        # Interactive QPainter Canvas (clean rounded studio viewport)
+        # Interactive QPainter Canvas
         canvas_wrap = QFrame()
         canvas_wrap.setObjectName("Card")
         cw_lay = QVBoxLayout(canvas_wrap)
         cw_lay.setContentsMargins(0, 0, 0, 0)
         self._canvas = IdPhotoCanvasWidget(self._palette)
         self._canvas.transform_changed.connect(self._sync_sliders_from_canvas)
+        self._canvas.user_interacted.connect(self._mark_manual_override)
         self._canvas.file_dropped.connect(self.load_photo)
         cw_lay.addWidget(self._canvas, 1)
         stage.addWidget(canvas_wrap, 1)
 
-        # Bottom framing & retouch bar with custom ModernSliders & sliding SegmentedControls
+        # Live GOST Compliance HUD strip (visible whenever face biometrics are available)
+        self._gost_hud = QFrame()
+        self._gost_hud.setObjectName("TonalCard")
+        self._gost_hud.setVisible(False)
+        self._gost_hud_lay = QHBoxLayout(self._gost_hud)
+        self._gost_hud_lay.setContentsMargins(10, 5, 10, 5)
+        self._gost_hud_lay.setSpacing(6)
+        stage.addWidget(self._gost_hud)
+
+        # Bottom framing & retouch bar
         adj = QFrame()
         adj.setObjectName("TonalCard")
         adj_lay = QGridLayout(adj)
-        adj_lay.setContentsMargins(14, 10, 14, 10)
+        adj_lay.setContentsMargins(14, 9, 14, 9)
         adj_lay.setHorizontalSpacing(14)
-        adj_lay.setVerticalSpacing(7)
+        adj_lay.setVerticalSpacing(6)
 
         self._lbl_zoom = QLabel("Масштаб: 100%")
         self._lbl_zoom.setObjectName("FieldLabel")
@@ -649,7 +237,7 @@ class IdPhotoPage(QWidget):
         self._sld_zoom.setValue(100)
         self._sld_zoom.valueChanged.connect(self._on_zoom_slider)
 
-        self._lbl_angle = QLabel("Наклон: 0.0°")
+        self._lbl_angle = QLabel("Наклон: +0.0°")
         self._lbl_angle.setObjectName("FieldLabel")
         self._sld_angle = ModernSlider(Qt.Orientation.Horizontal)
         self._sld_angle.setRange(-150, 150)
@@ -714,7 +302,7 @@ class IdPhotoPage(QWidget):
         body = QWidget()
         b_lay = QVBoxLayout(body)
         b_lay.setContentsMargins(0, 0, 2, 0)
-        b_lay.setSpacing(11)
+        b_lay.setSpacing(10)
 
         # 1. Document standard
         s1_lbl = QLabel("1 · ФОРМАТ ДОКУМЕНТА")
@@ -742,6 +330,11 @@ class IdPhotoPage(QWidget):
             self._preset_btns[pr["id"]] = btn
             p_grid.addWidget(btn, idx // 2, idx % 2)
         b_lay.addLayout(p_grid)
+
+        self._chk_auto_gost = ToggleSwitch("Автоподгон ГОСТ при открытии", checked=self._auto_fit_on_load)
+        self._chk_auto_gost.setToolTip("Автоматически находит лицо, зрачки и макушку волос сразу после загрузки фото")
+        self._chk_auto_gost.toggled.connect(self._on_auto_gost_pref_changed)
+        b_lay.addWidget(self._chk_auto_gost)
 
         # 2. Local ONNX AI Background Replacement
         s2_lbl = QLabel("2 · ФОН (ЛОКАЛЬНЫЙ ИИ · ONNX)")
@@ -798,49 +391,73 @@ class IdPhotoPage(QWidget):
         sw_row.addWidget(btn_custom_col)
         ai_lay.addLayout(sw_row)
 
-        self._ai_hint = QLabel("Локальный CPU без облака · BiRefNet Pro и Silueta предустановлены офлайн")
+        self._ai_hint = QLabel("Локальный CPU без облака · BiRefNet Pro и YuNet/FaceMesh офлайн")
         self._ai_hint.setObjectName("MutedLabel")
         self._ai_hint.setWordWrap(True)
         self._ai_hint.setStyleSheet("font-size: 11px;")
         ai_lay.addWidget(self._ai_hint)
         b_lay.addWidget(ai_box)
 
-        # 3. Sheet & Print settings
-        s3_lbl = QLabel("3 · ЛИСТ ПЕЧАТИ (МАСШТАБ 1:1)")
+        # 3. Sheet & 1:1 Print Calibration
+        s3_lbl = QLabel("3 · ЛИСТ ПЕЧАТИ И ТОЧНОСТЬ 1:1")
         s3_lbl.setObjectName("MicroHeader")
         b_lay.addWidget(s3_lbl)
 
         self._diagram = SheetDiagramWidget(self._palette)
         b_lay.addWidget(self._diagram)
 
-        row_sh = QHBoxLayout()
-        row_sh.setSpacing(6)
-        self._seg_sheet = SegmentedControl([("10x15", "10×15"), ("a4", "A4")], initial="10x15")
-        self._seg_sheet.changed.connect(self._recalc_layout)
+        # Paper format combo (4x6" / 10x15 / 13x18 / A4) + Calibration button
+        row_paper = QHBoxLayout()
+        row_paper.setSpacing(6)
+        self._cmb_sheet = QComboBox()
+        self._cmb_sheet.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self._cmb_sheet.setMinimumContentsLength(10)
+        for sid in ("4x6", "10x15", "13x18", "a4"):
+            spec = ID_SHEET_SIZES[sid]
+            self._cmb_sheet.addItem(spec["label"], sid)
+        idx_sh = self._cmb_sheet.findData(self._default_sheet)
+        if idx_sh >= 0:
+            self._cmb_sheet.setCurrentIndex(idx_sh)
+        self._cmb_sheet.currentIndexChanged.connect(self._on_sheet_changed)
+
+        self._btn_calibrate = QPushButton("⚙ Калибр.")
+        self._btn_calibrate.setObjectName("SecondaryBtn")
+        self._btn_calibrate.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_calibrate.setToolTip("Калибровка масштаба принтера по линейке (если 3.6×4.6 вместо 3.5×4.5)")
+        self._btn_calibrate.clicked.connect(self._open_calibration_dialog)
+
+        row_paper.addWidget(self._cmb_sheet, 1)
+        row_paper.addWidget(self._btn_calibrate)
+        b_lay.addLayout(row_paper)
+
+        row_cnt = QHBoxLayout()
+        row_cnt.setSpacing(6)
         self._seg_count = SegmentedControl([("4", "4 шт"), ("6", "6 шт"), ("8", "8 шт")], initial="6")
         self._seg_count.changed.connect(self._recalc_layout)
-        row_sh.addWidget(self._seg_sheet, 2)
-        row_sh.addWidget(self._seg_count, 3)
-        b_lay.addLayout(row_sh)
-
-        row_gap_cut = QHBoxLayout()
-        row_gap_cut.setSpacing(6)
         self._cmb_gap = QComboBox()
         self._cmb_gap.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self._cmb_gap.setMinimumContentsLength(8)
-        for val, lbl in ((0.0, "Зазор 0 мм"), (2.0, "Зазор 2 мм"), (3.0, "Зазор 3 мм")):
+        for val, lbl in ((0.0, "Встык 0 мм"), (2.0, "Зазор 2 мм"), (3.0, "Зазор 3 мм")):
             self._cmb_gap.addItem(lbl, val)
         self._cmb_gap.setCurrentIndex(1)
         self._cmb_gap.currentIndexChanged.connect(self._recalc_layout)
+        row_cnt.addWidget(self._seg_count, 3)
+        row_cnt.addWidget(self._cmb_gap, 2)
+        b_lay.addLayout(row_cnt)
 
+        row_cut_out = QHBoxLayout()
+        row_cut_out.setSpacing(6)
         self._cmb_cut = QComboBox()
         self._cmb_cut.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self._cmb_cut.setMinimumContentsLength(8)
-        for val, lbl in (("corners", "Линии: уголки"), ("grid", "Линии: сетка"), ("none", "Без линий реза")):
+        for val, lbl in (
+            ("corners", "Метки: уголки (снаружи)"),
+            ("grid", "Метки: сетка (снаружи)"),
+            ("none", "Без линий реза"),
+        ):
             self._cmb_cut.addItem(lbl, val)
-        row_gap_cut.addWidget(self._cmb_gap, 1)
-        row_gap_cut.addWidget(self._cmb_cut, 1)
-        b_lay.addLayout(row_gap_cut)
+        row_cut_out.addWidget(self._cmb_cut, 1)
+        b_lay.addLayout(row_cut_out)
 
         row_fmt_dpi = QHBoxLayout()
         row_fmt_dpi.setSpacing(6)
@@ -849,6 +466,11 @@ class IdPhotoPage(QWidget):
         row_fmt_dpi.addWidget(self._seg_out, 3)
         row_fmt_dpi.addWidget(self._seg_dpi, 2)
         b_lay.addLayout(row_fmt_dpi)
+
+        self._chk_ruler = ToggleSwitch("Контрольная линейка 50 мм на полях", checked=self._control_ruler)
+        self._chk_ruler.setToolTip("Печатает тонкую шкалу 50 мм на свободном крае листа для проверки линейкой")
+        self._chk_ruler.toggled.connect(self._on_ruler_toggled)
+        b_lay.addWidget(self._chk_ruler)
 
         self._chk_digital = ToggleSwitch("Добавить 1 фото для Госуслуг", checked=False)
         b_lay.addWidget(self._chk_digital)
@@ -870,17 +492,20 @@ class IdPhotoPage(QWidget):
         rl.addWidget(self._res_lbl)
 
         ra = QHBoxLayout()
-        ra.setSpacing(6)
+        ra.setSpacing(5)
         b_open = QPushButton("Открыть")
         b_open.setObjectName("SuccessBtn")
+        b_open.setStyleSheet("padding: 5px 9px; font-size: 12px;")
         b_open.setCursor(Qt.CursorShape.PointingHandCursor)
         b_open.clicked.connect(self._open_result)
         b_prev = QPushButton("Просмотр")
         b_prev.setObjectName("SecondaryBtn")
+        b_prev.setStyleSheet("padding: 5px 8px; font-size: 12px;")
         b_prev.setCursor(Qt.CursorShape.PointingHandCursor)
         b_prev.clicked.connect(self._preview_result)
         b_save = QPushButton("На флешку")
         b_save.setObjectName("SecondaryBtn")
+        b_save.setStyleSheet("padding: 5px 8px; font-size: 12px;")
         b_save.setCursor(Qt.CursorShape.PointingHandCursor)
         b_save.clicked.connect(self._save_result)
         ra.addWidget(b_open)
@@ -889,14 +514,26 @@ class IdPhotoPage(QWidget):
         rl.addLayout(ra)
         p_root.addWidget(self._res_box)
 
-        # Sticky Generate CTA
-        self._btn_generate = QPushButton("Собрать лист для печати")
+        # Sticky bottom actions: Generate Sheet + Direct 1:1 Print!
+        cta_row = QHBoxLayout()
+        cta_row.setSpacing(7)
+        self._btn_generate = QPushButton("Собрать лист")
         self._btn_generate.setObjectName("PrimaryBtn")
         self._btn_generate.setMinimumHeight(44)
         self._btn_generate.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_generate.clicked.connect(self._generate_sheet)
         apply_soft_shadow(self._btn_generate, blur=14.0, offset_y=3.0, color=QColor(0, 0, 0, 28))
-        p_root.addWidget(self._btn_generate)
+
+        self._btn_print_1to1 = QPushButton("Печать 1:1")
+        self._btn_print_1to1.setObjectName("SuccessBtn")
+        self._btn_print_1to1.setMinimumHeight(44)
+        self._btn_print_1to1.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_print_1to1.setToolTip("Прямая печать на принтер Windows ровно в миллиметрах 1:1 (минуя авто-масштаб браузера/Windows)")
+        self._btn_print_1to1.clicked.connect(self._print_direct_1to1)
+
+        cta_row.addWidget(self._btn_generate, 3)
+        cta_row.addWidget(self._btn_print_1to1, 2)
+        p_root.addLayout(cta_row)
 
         root.addWidget(panel)
 
@@ -912,7 +549,7 @@ class IdPhotoPage(QWidget):
         if chosen:
             self.load_photo(Path(chosen))
 
-    def load_photo(self, path: Path) -> None:
+    def load_photo(self, path: Path, auto_fit: Optional[bool] = None) -> None:
         if not path.is_file():
             return
         try:
@@ -924,9 +561,19 @@ class IdPhotoPage(QWidget):
             self.toast_requested.emit(f"Не удалось открыть фото: {exc}", "error")
             return
 
+        if self._gost_cancel_ev is not None:
+            self._gost_cancel_ev.set()
+
         self._src_path = path
         self._nobg_path = None
         self._nobg_model_id = ""
+        self._biometrics_cache.clear()
+        self._active_bio = None
+        self._face_index = 0
+        self._manual_override = False
+        self._uniform_bg_safe = False
+        self._btn_next_face.setVisible(False)
+        self._gost_hud.setVisible(False)
         self._res_box.setVisible(False)
         self._file_lbl.setText(path.name)
         self._file_lbl.setToolTip(f"{path} ({rgb.width}×{rgb.height} px)")
@@ -934,35 +581,357 @@ class IdPhotoPage(QWidget):
         self._select_bg_swatch("orig", silent=True)
         self._sync_sliders_from_canvas()
 
-    # ==== Preset & Layout ====
-    def _select_preset(self, preset_id: str) -> None:
+        want_auto = self._auto_fit_on_load if auto_fit is None else bool(auto_fit)
+        if want_auto and is_onnx_available():
+            self._run_gost_auto_fit(silent_fail=True)
+
+    # ==== Smart GOST Auto-Fit ====
+    def _on_auto_gost_pref_changed(self, checked: bool) -> None:
+        self._auto_fit_on_load = bool(checked)
+        save_id_print_config({"auto_fit_on_load": self._auto_fit_on_load})
+
+    def _mark_manual_override(self) -> None:
+        self._manual_override = True
+
+    def _cycle_detected_face(self) -> None:
+        if self._active_bio is None or self._active_bio.faces_count <= 1:
+            return
+        self._face_index = (self._face_index + 1) % self._active_bio.faces_count
+        self._manual_override = False
+        self._run_gost_auto_fit(silent_fail=False)
+
+    def _apply_gost_result(self, res: GostAutoFitResult, flash: bool = True, notify: bool = True) -> None:
+        self._active_bio = res.biometrics
+        self._uniform_bg_safe = res.uniform_bg_safe
+        self._canvas.zoom = res.zoom
+        self._canvas.pan_x = res.pan_x
+        self._canvas.pan_y = res.pan_y
+        self._canvas.fine_angle = res.fine_angle
+        self._canvas.update()
+        if flash and res.biometrics is not None:
+            self._canvas.flash_landmarks(res.biometrics, duration_ms=1800)
+        self._sync_sliders_from_canvas()
+
+        if res.faces_count > 1:
+            self._btn_next_face.setText(f"Лицо {res.face_index + 1}/{res.faces_count} →")
+            self._btn_next_face.setVisible(True)
+        else:
+            self._btn_next_face.setVisible(False)
+
+        self._render_gost_hud(res)
+
+        if notify:
+            tilt_txt = f", наклон {res.roll_corrected_deg:+.1f}° выровнен" if abs(res.roll_corrected_deg) >= 0.4 else ""
+            msg = f"ГОСТ: голова {res.head_height_mm:.1f} мм, сверху {res.top_margin_mm:.1f} мм{tilt_txt}"
+            kind = "warning" if res.warnings else "success"
+            self.toast_requested.emit(msg, kind)
+
+    def _render_gost_hud(self, res: Optional[GostAutoFitResult]) -> None:
+        clear_layout(self._gost_hud_lay)
+        if res is None or not res.checks:
+            self._gost_hud.setVisible(False)
+            return
+
+        hdr = QLabel("ГОСТ:")
+        hdr.setObjectName("FieldLabel")
+        hdr.setStyleSheet("font-size: 11px;")
+        self._gost_hud_lay.addWidget(hdr)
+
+        crown_note = ""
+        if res.biometrics is not None:
+            src_map = {
+                "rgba_mask": " (макушка по ИИ-маске)",
+                "u2netp_mask": " (макушка по силуэту волос)",
+                "anatomical": " (анатомическая оценка макушки)",
+            }
+            crown_note = src_map.get(res.biometrics.crown_source, "")
+
+        for chk in res.checks[:4]:
+            icon = "✓" if chk.status == "ok" else ("⚠" if chk.status == "warn" else "✕")
+            pill = QLabel(f"{icon} {chk.label} {chk.value}")
+            pill.setObjectName(
+                "PillSuccess" if chk.status == "ok" else ("PillWarning" if chk.status == "warn" else "PillDanger")
+            )
+            pill.setStyleSheet("padding: 2px 7px; font-size: 11px;")
+            tip = chk.detail + (crown_note if chk.label == "Сверху" else "")
+            pill.setToolTip(tip)
+            self._gost_hud_lay.addWidget(pill)
+
+        self._gost_hud_lay.addStretch(1)
+        self._gost_hud.setVisible(True)
+
+    def _refresh_live_gost_hud(self) -> None:
+        if self._active_bio is None or self._src_path is None:
+            return
+        if self._active_bio.src_w != self._canvas._src_w or self._active_bio.src_h != self._canvas._src_h:
+            return
+        ow, oh = self._canvas.full_oriented_size()
+        res = evaluate_gost_compliance(
+            biometrics=self._active_bio,
+            preset=self._canvas.preset,
+            zoom=self._canvas.zoom,
+            pan_x=self._canvas.pan_x,
+            pan_y=self._canvas.pan_y,
+            fine_angle=self._canvas.fine_angle,
+            full_w=ow,
+            full_h=oh,
+            bg_replace=self._canvas.bg_replace,
+            uniform_bg_safe=self._uniform_bg_safe,
+        )
+        self._render_gost_hud(res)
+
+    def _run_gost_auto_fit(self, silent_fail: bool = False) -> None:
+        if self._src_path is None:
+            if not silent_fail:
+                self.toast_requested.emit("Сначала выберите портретное фото", "warning")
+            return
+        if not is_onnx_available():
+            if not silent_fail:
+                self.toast_requested.emit("ONNX Runtime недоступен для автоподгона.", "error")
+            return
+
+        rot = self._canvas.rotation_90
+        has_rgba = self._canvas._rgba_pil is not None
+        cache_key = (self._src_path, rot, has_rgba, self._face_index)
+        cached_bio = self._biometrics_cache.get(cache_key)
+        if cached_bio is not None and cached_bio.src_w == self._canvas._src_w and cached_bio.src_h == self._canvas._src_h:
+            ow, oh = self._canvas.full_oriented_size()
+            res = solve_gost_framing(
+                biometrics=cached_bio,
+                preset=self._canvas.preset,
+                full_w=ow,
+                full_h=oh,
+                bg_replace=self._canvas.bg_replace,
+                rgb_img=self._canvas._orig_pil,
+            )
+            self._manual_override = False
+            self._apply_gost_result(res, flash=True, notify=not silent_fail)
+            return
+
+        if self._gost_busy:
+            # If an old photo's analysis is currently cancelling, queue a retrigger for the new active photo
+            if self._gost_cancel_ev is not None and self._gost_cancel_ev.is_set():
+                self._pending_gost_retrigger = bool(silent_fail)
+            return
+        self._pending_gost_retrigger = None
+        if not silent_fail:
+            self._manual_override = False
+
+        rgb_copy, rgba_copy = self._canvas.get_rotated_working_copies()
+        if rgb_copy is None:
+            return
+
+        self._gost_busy = True
+        self._gost_silent_fail = silent_fail
+        self._btn_auto_gost.setEnabled(False)
+        self._btn_auto_gost.setText("Анализ ГОСТ…")
+        cancel_ev = threading.Event()
+        self._gost_cancel_ev = cancel_ev
+
+        thread = QThread(self)
+        worker = _GostAutoFitWorker(
+            self._src_path,
+            rot,
+            rgb_copy,
+            rgba_copy,
+            self._face_index,
+            cancel_ev,
+        )
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.finished.connect(self._on_gost_finished)
+        worker.failed.connect(self._on_gost_failed)
+        worker.finished.connect(thread.quit)
+        worker.failed.connect(thread.quit)
+        worker.finished.connect(worker.deleteLater)
+        worker.failed.connect(worker.deleteLater)
+        thread.finished.connect(lambda t=thread: self._clear_thread_ref("_gost_thread", "_gost_worker", t))
+        thread.finished.connect(thread.deleteLater)
+        self._gost_thread = thread
+        self._gost_worker = worker
+        thread.start()
+
+    def _on_gost_finished(
+        self,
+        src_path: Path,
+        rot_90: int,
+        has_rgba: bool,
+        face_idx: int,
+        bio: FaceBiometrics,
+    ) -> None:
+        self._gost_busy = False
+        self._btn_auto_gost.setEnabled(True)
+        self._btn_auto_gost.setText("✦ Авто ГОСТ")
+
+        if self._src_path != src_path or self._canvas.rotation_90 != rot_90:
+            retrigger = self._pending_gost_retrigger
+            self._pending_gost_retrigger = None
+            if retrigger is not None and self._src_path is not None:
+                self._run_gost_auto_fit(silent_fail=retrigger)
+            return
+
+        self._pending_gost_retrigger = None
+        self._biometrics_cache[(src_path, rot_90, has_rgba, face_idx)] = bio
+        # If background auto-fit on load finished after user already dragged/zoomed manually,
+        # keep their manual framing intact and only activate the live GOST compliance HUD!
+        if getattr(self, "_gost_silent_fail", False) and self._manual_override:
+            self._active_bio = bio
+            self._refresh_live_gost_hud()
+            return
+
+        ow, oh = self._canvas.full_oriented_size()
+        res = solve_gost_framing(
+            biometrics=bio,
+            preset=self._canvas.preset,
+            full_w=ow,
+            full_h=oh,
+            bg_replace=self._canvas.bg_replace,
+            rgb_img=self._canvas._orig_pil,
+        )
+        self._manual_override = False
+        self._apply_gost_result(res, flash=True, notify=True)
+
+    def _on_gost_failed(self, src_path: Path, err: str) -> None:
+        self._gost_busy = False
+        self._btn_auto_gost.setEnabled(True)
+        self._btn_auto_gost.setText("✦ Авто ГОСТ")
+        retrigger = self._pending_gost_retrigger
+        self._pending_gost_retrigger = None
+        if err == "__cancelled__" or self._src_path != src_path:
+            if retrigger is not None and self._src_path is not None:
+                self._run_gost_auto_fit(silent_fail=retrigger)
+            return
+        if not getattr(self, "_gost_silent_fail", False):
+            self.toast_requested.emit(err, "warning")
+
+    # ==== Preset, Sheet & Calibration ====
+    def _current_sheet_id(self) -> str:
+        return str(self._cmb_sheet.currentData() or "4x6")
+
+    def _set_sheet_id(self, sheet_id: str, persist: bool = False) -> None:
+        idx = self._cmb_sheet.findData(sheet_id)
+        if idx >= 0:
+            self._cmb_sheet.blockSignals(True)
+            self._cmb_sheet.setCurrentIndex(idx)
+            self._cmb_sheet.blockSignals(False)
+            if persist:
+                self._default_sheet = sheet_id
+                save_id_print_config({"sheet_size": sheet_id})
+
+    def _on_sheet_changed(self) -> None:
+        sh = self._current_sheet_id()
+        self._default_sheet = sh
+        save_id_print_config({"sheet_size": sh})
+        self._recalc_layout()
+
+    def _on_ruler_toggled(self, checked: bool) -> None:
+        self._control_ruler = bool(checked)
+        save_id_print_config({"control_ruler": self._control_ruler})
+        self._recalc_layout()
+
+    def _sync_calibration_btn(self) -> None:
+        calibrated = abs(self._scale_x - 1.0) >= 0.0005 or abs(self._scale_y - 1.0) >= 0.0005
+        if calibrated:
+            avg_pct = (self._scale_x + self._scale_y) * 50.0
+            self._btn_calibrate.setText(f"⚙ {avg_pct:.1f}%")
+            self._btn_calibrate.setToolTip(
+                f"Активна калибровка принтера: X = {self._scale_x * 100:.2f}%, Y = {self._scale_y * 100:.2f}% — нажмите для изменения"
+            )
+        else:
+            self._btn_calibrate.setText("⚙ Калибр.")
+            self._btn_calibrate.setToolTip("Калибровка масштаба принтера по линейке (если 3.6×4.6 вместо 3.5×4.5)")
+
+    def _open_calibration_dialog(self) -> None:
+        pr = get_id_photo_preset(self._preset_id)
+        dlg = PrinterCalibrationDialog(
+            scale_x=self._scale_x,
+            scale_y=self._scale_y,
+            sheet_size=self._current_sheet_id(),
+            target_w_mm=float(pr["width_mm"]),
+            target_h_mm=float(pr["height_mm"]),
+            parent=self,
+        )
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            sx, sy = dlg.get_scale()
+            self._scale_x, self._scale_y = sx, sy
+            save_id_print_config({"scale_x": sx, "scale_y": sy})
+            self._sync_calibration_btn()
+            self._recalc_layout()
+            if abs(sx - 1.0) < 0.0005 and abs(sy - 1.0) < 0.0005:
+                self.toast_requested.emit("Калибровка сброшена на 100% (1:1)", "info")
+            else:
+                self.toast_requested.emit(
+                    f"Калибровка сохранена: X = {sx * 100:.2f}% · Y = {sy * 100:.2f}%",
+                    "success",
+                )
+
+    def _select_preset(self, preset_id: str, initial: bool = False) -> None:
         self._preset_id = preset_id
         pr = get_id_photo_preset(preset_id)
         for pid, btn in self._preset_btns.items():
             btn.setChecked(pid == preset_id)
         self._canvas.preset = pr
         self._canvas.update()
-        self._seg_sheet.set_value(str(pr["default_sheet"]))
-        self._seg_count.set_value(str(pr["default_count"]))
+
+        if not initial:
+            # Keep user's preferred photo sheet unless the new preset (e.g. 5x5) doesn't fit
+            cur_sh = self._current_sheet_id()
+            if preset_id == "5x5" and cur_sh in ("4x6", "10x15"):
+                self._set_sheet_id("a4", persist=False)
+            self._seg_count.set_value(str(pr["default_count"]))
+        else:
+            self._seg_count.set_value(str(pr["default_count"]))
+
         self._recalc_layout()
         self._update_dpi_badge()
 
+        # Instant (<1ms) GOST re-solve when switching presets if biometrics are already cached
+        if self._active_bio is not None and self._src_path is not None:
+            ow, oh = self._canvas.full_oriented_size()
+            if not self._manual_override and self._auto_fit_on_load:
+                res = solve_gost_framing(
+                    biometrics=self._active_bio,
+                    preset=pr,
+                    full_w=ow,
+                    full_h=oh,
+                    bg_replace=self._canvas.bg_replace,
+                    rgb_img=self._canvas._orig_pil,
+                )
+                self._apply_gost_result(res, flash=True, notify=False)
+            else:
+                self._refresh_live_gost_hud()
+
     def _recalc_layout(self) -> None:
         pr = get_id_photo_preset(self._preset_id)
-        sheet = self._seg_sheet.value()
+        sheet = self._current_sheet_id()
         count = int(self._seg_count.value() or 6)
         gap = float(self._cmb_gap.currentData() if self._cmb_gap.currentData() is not None else 2.0)
 
         try:
-            ly = compute_id_sheet_layout(pr["width_mm"], pr["height_mm"], sheet, count, gap)
-            self._diagram.set_layout_info(ly)
+            ly = compute_id_sheet_layout(
+                pr["width_mm"],
+                pr["height_mm"],
+                sheet,
+                count,
+                gap,
+                scale_x=self._scale_x,
+                scale_y=self._scale_y,
+            )
+            self._diagram.set_layout_info(ly, control_ruler=self._control_ruler)
         except ValueError as exc:
-            if sheet == "10x15":
-                # Auto-upgrade to A4 smoothly when physical millimeter dimensions exceed 10x15
-                self._seg_sheet.set_value("a4")
+            if sheet in ("4x6", "10x15", "13x18"):
+                self._set_sheet_id("a4", persist=False)
                 try:
-                    ly = compute_id_sheet_layout(pr["width_mm"], pr["height_mm"], "a4", count, gap)
-                    self._diagram.set_layout_info(ly)
+                    ly = compute_id_sheet_layout(
+                        pr["width_mm"],
+                        pr["height_mm"],
+                        "a4",
+                        count,
+                        gap,
+                        scale_x=self._scale_x,
+                        scale_y=self._scale_y,
+                    )
+                    self._diagram.set_layout_info(ly, control_ruler=self._control_ruler)
                     self.toast_requested.emit("Автоматически выбран лист A4 (для сохранения 1:1 мм)", "info")
                     return
                 except ValueError as exc2:
@@ -977,24 +946,43 @@ class IdPhotoPage(QWidget):
 
     def _rotate_90(self) -> None:
         self._canvas.rotation_90 = (self._canvas.rotation_90 + 90) % 360
+        self._active_bio = None
+        self._gost_hud.setVisible(False)
+        self._btn_next_face.setVisible(False)
         self._canvas.refresh_preview()
         self._update_dpi_badge()
 
     def _reset_framing(self) -> None:
+        self._manual_override = True
+        old_rot = self._canvas.rotation_90
         self._canvas.reset_framing()
+        if old_rot != 0:
+            has_rgba = self._canvas._rgba_pil is not None
+            self._active_bio = (
+                self._biometrics_cache.get((self._src_path, 0, has_rgba, 0))
+                if self._src_path is not None
+                else None
+            )
+            if self._active_bio is None:
+                self._gost_hud.setVisible(False)
+                self._btn_next_face.setVisible(False)
         self._canvas.refresh_preview()
         self._sync_sliders_from_canvas()
 
     def _on_zoom_slider(self, val: int) -> None:
+        self._manual_override = True
         self._canvas.zoom = val / 100.0
         self._lbl_zoom.setText(f"Масштаб: {val}%")
         self._canvas.update()
         self._update_dpi_badge()
+        self._refresh_live_gost_hud()
 
     def _on_angle_slider(self, val: int) -> None:
+        self._manual_override = True
         self._canvas.fine_angle = val / 10.0
         self._lbl_angle.setText(f"Наклон: {self._canvas.fine_angle:+.1f}°")
         self._canvas.update()
+        self._refresh_live_gost_hud()
 
     def _on_tone_slider(self) -> None:
         b = self._sld_bright.value()
@@ -1034,6 +1022,7 @@ class IdPhotoPage(QWidget):
         self._lbl_contrast.setText(f"Контраст: {int(round(self._canvas.contrast * 100))}%")
 
         self._update_dpi_badge()
+        self._refresh_live_gost_hud()
 
     def _update_dpi_badge(self) -> None:
         dpi = self._canvas.effective_dpi()
@@ -1072,6 +1061,7 @@ class IdPhotoPage(QWidget):
             self._cmb_ai_model.setCurrentIndex(idx)
         if not is_onnx_available():
             self._btn_ai_cut.setEnabled(False)
+            self._btn_auto_gost.setEnabled(False)
             self._ai_hint.setText("ONNX Runtime недоступен в текущей сборке.")
 
     def _select_bg_swatch(self, key: str, silent: bool = False) -> None:
@@ -1080,6 +1070,7 @@ class IdPhotoPage(QWidget):
                 btn.setChecked(k == "orig")
             self._canvas.bg_replace = False
             self._canvas.refresh_preview()
+            self._refresh_live_gost_hud()
             return
 
         if self._src_path is None:
@@ -1096,6 +1087,7 @@ class IdPhotoPage(QWidget):
         if self._nobg_path and self._nobg_path.is_file() and self._nobg_model_id == cur_model:
             self._canvas.bg_replace = True
             self._canvas.refresh_preview()
+            self._refresh_live_gost_hud()
         elif not silent:
             self._run_ai_bg_removal(target_hex=key)
 
@@ -1113,6 +1105,7 @@ class IdPhotoPage(QWidget):
             if self._nobg_path and self._nobg_path.is_file() and self._nobg_model_id == cur_model:
                 self._canvas.bg_replace = True
                 self._canvas.refresh_preview()
+                self._refresh_live_gost_hud()
             else:
                 self._run_ai_bg_removal(target_hex=hex_c)
 
@@ -1163,7 +1156,6 @@ class IdPhotoPage(QWidget):
         self._btn_ai_cut.setText("Вырезать и заменить фон (ИИ)")
         self._ai_progress.setVisible(False)
         self._refresh_ai_models_ui()
-        # Ignore stale cutout if user switched to a different portrait while ONNX was running
         if self._src_path != src_path:
             return
         self._nobg_path = rgba_path
@@ -1177,6 +1169,7 @@ class IdPhotoPage(QWidget):
             self._canvas.set_ai_rgba(rgba_copy)
             for k, btn in self._bg_swatches.items():
                 btn.setChecked(k == self._canvas.bg_color)
+            self._refresh_live_gost_hud()
             self.toast_requested.emit("Фон успешно вырезан! Теперь можно мгновенно менять цвет фона.", "success")
         except Exception as exc:
             self.toast_requested.emit(f"Ошибка отображения маски: {exc}", "error")
@@ -1188,16 +1181,10 @@ class IdPhotoPage(QWidget):
         self._ai_progress.setVisible(False)
         self.toast_requested.emit(err, "error")
 
-    # ==== Generate Bundle ====
-    def _generate_sheet(self) -> None:
-        if self._src_path is None:
-            self._choose_photo()
-            return
-        if self._gen_busy:
-            return
-
+    # ==== Build Request ====
+    def _build_generate_request(self) -> IdPhotoGenerateRequest:
         cut_val = str(self._cmb_cut.currentData() or "corners")
-        req = IdPhotoGenerateRequest(
+        return IdPhotoGenerateRequest(
             file_id="studio",
             preset_id=self._preset_id,  # type: ignore[arg-type]
             rotation_90=self._canvas.rotation_90,  # type: ignore[arg-type]
@@ -1212,7 +1199,7 @@ class IdPhotoPage(QWidget):
             bg_replace=self._canvas.bg_replace,
             bg_color=self._canvas.bg_color,
             bg_model_id=str(self._cmb_ai_model.currentData() or DEFAULT_BG_MODEL),  # type: ignore[arg-type]
-            sheet_size=self._seg_sheet.value(),  # type: ignore[arg-type]
+            sheet_size=self._current_sheet_id(),  # type: ignore[arg-type]
             count=int(self._seg_count.value() or 6),  # type: ignore[arg-type]
             gap_mm=float(self._cmb_gap.currentData() if self._cmb_gap.currentData() is not None else 2.0),
             cut_lines=(cut_val != "none"),
@@ -1220,11 +1207,23 @@ class IdPhotoPage(QWidget):
             output_format=self._seg_out.value(),  # type: ignore[arg-type]
             dpi=int(self._seg_dpi.value() or 300),  # type: ignore[arg-type]
             include_single_digital=self._chk_digital.isChecked(),
+            scale_x=self._scale_x,
+            scale_y=self._scale_y,
+            control_ruler=self._control_ruler,
         )
 
+    # ==== Generate Bundle ====
+    def _generate_sheet(self) -> None:
+        if self._src_path is None:
+            self._choose_photo()
+            return
+        if self._gen_busy:
+            return
+
+        req = self._build_generate_request()
         self._gen_busy = True
         self._btn_generate.setEnabled(False)
-        self._btn_generate.setText("Собираем лист 1:1…")
+        self._btn_generate.setText("Собираем 1:1…")
 
         thread = QThread(self)
         worker = _IdGenerateWorker(self._core, self._src_path, req, self._nobg_path)
@@ -1242,22 +1241,89 @@ class IdPhotoPage(QWidget):
         self._gen_worker = worker
         thread.start()
 
+    # ==== Direct Native Windows 1:1 Print ====
+    def _print_direct_1to1(self) -> None:
+        if self._src_path is None:
+            self._choose_photo()
+            return
+        if self._print_busy:
+            return
+
+        req = self._build_generate_request()
+        self._print_busy = True
+        self._btn_print_1to1.setEnabled(False)
+        self._btn_print_1to1.setText("Подготовка…")
+
+        thread = QThread(self)
+        worker = _IdPrintRenderWorker(self._src_path, req, self._nobg_path)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.finished.connect(self._on_print_render_ready)
+        worker.failed.connect(self._on_print_render_failed)
+        worker.finished.connect(thread.quit)
+        worker.failed.connect(thread.quit)
+        worker.finished.connect(worker.deleteLater)
+        worker.failed.connect(worker.deleteLater)
+        thread.finished.connect(lambda t=thread: self._clear_thread_ref("_print_thread", "_print_worker", t))
+        thread.finished.connect(thread.deleteLater)
+        self._print_thread = thread
+        self._print_worker = worker
+        thread.start()
+
+    def _on_print_render_ready(self, photo_img: Image.Image, layout: IdSheetLayout, req: IdPhotoGenerateRequest) -> None:
+        self._print_busy = False
+        self._btn_print_1to1.setEnabled(True)
+        self._btn_print_1to1.setText("Печать 1:1")
+        try:
+            printed = print_id_photo_sheet(
+                parent=self,
+                photo_img=photo_img,
+                layout=layout,
+                cut_lines=req.cut_lines,
+                cut_style=req.cut_style,
+                control_ruler=req.control_ruler,
+                job_title=f"CopyShift — Фото {req.preset_id} ({req.count} шт, 1:1)",
+            )
+            if printed:
+                self.toast_requested.emit("Отправлено на печать ровно в масштабе 1:1 мм", "success")
+        except Exception as exc:
+            self.toast_requested.emit(f"Ошибка печати: {exc}", "error")
+        finally:
+            try:
+                photo_img.close()
+            except Exception:
+                pass
+
+    def _on_print_render_failed(self, err: str) -> None:
+        self._print_busy = False
+        self._btn_print_1to1.setEnabled(True)
+        self._btn_print_1to1.setText("Печать 1:1")
+        self.toast_requested.emit(f"Не удалось подготовить печать: {err}", "error")
+
     def _clear_thread_ref(self, attr_t: str, attr_w: str, thread: QThread) -> None:
         if getattr(self, attr_t, None) is thread:
             setattr(self, attr_t, None)
             setattr(self, attr_w, None)
 
     def shutdown(self) -> None:
+        if self._gost_cancel_ev is not None:
+            self._gost_cancel_ev.set()
+        safe_stop_thread(self._gost_thread, timeout_ms=3000)
         safe_stop_thread(self._ai_thread, timeout_ms=3000)
         safe_stop_thread(self._gen_thread, timeout_ms=3000)
+        safe_stop_thread(self._print_thread, timeout_ms=3000)
+        self._gost_thread = None
         self._ai_thread = None
         self._gen_thread = None
+        self._print_thread = None
+        self._biometrics_cache.clear()
+        self._active_bio = None
         self._canvas.set_source_image(None)
 
     def _on_generate_done(self, res: IdPhotoBundleResult) -> None:
         self._gen_busy = False
         self._btn_generate.setEnabled(True)
-        self._btn_generate.setText("Собрать лист для печати")
+        self._btn_generate.setText("Собрать лист")
         self._last_result = res
         self._res_lbl.setText(f"Готово: {res.title} ({res.sheet_summary})")
         self._res_box.setVisible(True)
@@ -1267,7 +1333,7 @@ class IdPhotoPage(QWidget):
     def _on_generate_failed(self, err: str) -> None:
         self._gen_busy = False
         self._btn_generate.setEnabled(True)
-        self._btn_generate.setText("Собрать лист для печати")
+        self._btn_generate.setText("Собрать лист")
         self.toast_requested.emit(f"Не удалось собрать лист: {err}", "error")
 
     def _primary_result_path(self) -> Optional[Path]:
@@ -1305,7 +1371,7 @@ class IdPhotoPage(QWidget):
         self._diagram.apply_theme(palette)
         for sld in (self._sld_zoom, self._sld_angle, self._sld_bright, self._sld_contrast):
             sld.set_theme(palette.is_dark, palette.accent)
-        for seg in (self._seg_bw, self._seg_corner, self._seg_sheet, self._seg_count, self._seg_out, self._seg_dpi):
+        for seg in (self._seg_bw, self._seg_corner, self._seg_count, self._seg_out, self._seg_dpi):
             seg.set_theme(palette.is_dark, palette.accent)
-        for sw in (self._chk_guides, self._chk_digital):
+        for sw in (self._chk_guides, self._chk_auto_gost, self._chk_ruler, self._chk_digital):
             sw.set_theme(palette.accent, palette.is_dark, palette.text_secondary)

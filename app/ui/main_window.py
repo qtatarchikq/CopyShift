@@ -1,11 +1,12 @@
 """Main custom frameless Microsoft Fluent 2 (WinUI 3 · Fluent Blue) window for CopyShift."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
-from PySide6.QtCore import QEvent, QPoint, Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QKeySequence, QMouseEvent, QShortcut
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt, Signal
+from PySide6.QtGui import QColor, QGuiApplication, QIcon, QKeySequence, QMouseEvent, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -20,21 +21,17 @@ from app.config import (
     ASSETS_DIR,
     get_mica_enabled,
     get_theme,
+    get_window_state,
+    save_window_state,
     set_mica_enabled,
     set_theme,
 )
+from app.history import list_history
 from app.meta import APP_TITLE
 from app.models import HistoryEntry, UpdateStatus, WatchFolderStatus
 from app.services import CopyShiftCore
 from app.ui.icons import clear_icon_cache
-from app.ui.pages.ai_studio_page import AiStudioPage
 from app.ui.pages.convert_page import ConvertPage
-from app.ui.pages.help_page import HelpPage
-from app.ui.pages.history_page import HistoryPage
-from app.ui.pages.id_photo_page import IdPhotoPage
-from app.ui.pages.settings_page import SettingsPage
-from app.ui.pages.upcoming_page import UPCOMING_MODULES, UpcomingModulePage
-from app.ui.pages.watch_page import WatchPage
 from app.ui.sidebar import NAV_ITEMS, NavigationSidebar
 from app.ui.theme import ThemePalette, build_stylesheet, get_palette
 from app.ui.titlebar import CustomTitleBar
@@ -75,8 +72,11 @@ class CopyShiftMainWindow(QMainWindow):
         self._mica_active = False
         self._user_compact_override: Optional[bool] = None
         self._auto_compact_updating = False
+        self._start_maximized = False
+        self._first_show_done = False
         self._palette: ThemePalette = get_palette(self._theme_name)
         self._pages: Dict[str, QWidget] = {}
+        self._watch_session_entries: List[HistoryEntry] = []
         self._page_titles: Dict[str, str] = {spec.page_id: spec.title for spec in NAV_ITEMS}
 
         self.setWindowTitle(APP_TITLE)
@@ -96,6 +96,7 @@ class CopyShiftMainWindow(QMainWindow):
             self.setWindowIcon(QIcon(str(icon_path)))
 
         self._build_shell()
+        self._restore_window_state()
         self._connect_signals()
         self._apply_theme(self._theme_pref, persist=False)
 
@@ -144,32 +145,169 @@ class CopyShiftMainWindow(QMainWindow):
         self._toast = ToastOverlay(self._root_frame)
 
     def _register_pages(self) -> None:
-        self.convert_page = ConvertPage(self._core, self._palette, self)
-        self.id_photo_page = IdPhotoPage(self._core, self._palette, self)
-        self.ai_studio_page = AiStudioPage(self._core, self._palette, self)
-        self.watch_page = WatchPage(self._core, self._palette, self)
-        self.history_page = HistoryPage(self._palette, self)
-        self.help_page = HelpPage(self._palette, self)
-        self.settings_page = SettingsPage(self._core, self._palette, self)
-
-        self._add_page("convert", self.convert_page)
-        self._add_page("id_photo", self.id_photo_page)
-        self._add_page("ai_tools", self.ai_studio_page)
-        self._add_page("watch", self.watch_page)
-        self._add_page("history", self.history_page)
-
-        for mod_id, spec in UPCOMING_MODULES.items():
-            page = UpcomingModulePage(spec, self._palette, self)
-            page.navigate_requested.connect(self.navigate_to)
-            self._add_page(mod_id, page)
-
-        self._add_page("help", self.help_page)
-        self._add_page("settings", self.settings_page)
+        # Construct ONLY the initial active tab on cold start; all other tabs build lazily on first visit!
+        self._ensure_page("convert")
         self.navigate_to("convert")
 
     def _add_page(self, page_id: str, widget: QWidget) -> None:
         self._pages[page_id] = widget
         self._stack.addWidget(widget)
+
+    def _ensure_page(self, page_id: str) -> Optional[QWidget]:
+        existing = self._pages.get(page_id)
+        if existing is not None:
+            return existing
+
+        page: Optional[QWidget] = None
+        if page_id == "convert":
+            page = ConvertPage(self._core, self._palette, self)
+            page.toast_requested.connect(self.show_toast)
+            page.history_changed.connect(self._on_history_changed)
+            page.open_id_photo_requested.connect(self._open_photo_in_studio)
+        elif page_id == "id_photo":
+            from app.ui.pages.id_photo_page import IdPhotoPage
+
+            page = IdPhotoPage(self._core, self._palette, self)
+            page.toast_requested.connect(self.show_toast)
+            page.history_changed.connect(self._on_history_changed)
+        elif page_id == "ai_tools":
+            from app.ui.pages.ai_studio_page import AiStudioPage
+
+            page = AiStudioPage(self._core, self._palette, self)
+            page.toast_requested.connect(self.show_toast)
+            page.history_changed.connect(self._on_history_changed)
+            page.models_changed.connect(self._on_ai_models_changed)
+        elif page_id == "watch":
+            from app.ui.pages.watch_page import WatchPage
+
+            page = WatchPage(self._core, self._palette, self)
+            if self._watch_session_entries:
+                page.seed_feed_entries(self._watch_session_entries)
+            page.toast_requested.connect(self.show_toast)
+            page.watch_status_changed.connect(self._sync_watch_indicators)
+        elif page_id == "history":
+            from app.ui.pages.history_page import HistoryPage
+
+            page = HistoryPage(self._palette, self)
+            page.toast_requested.connect(self.show_toast)
+            page.count_changed.connect(
+                lambda n: self._sidebar.set_badge("history", str(n) if n > 0 else "")
+            )
+        elif page_id == "help":
+            from app.ui.pages.help_page import HelpPage
+
+            page = HelpPage(self._palette, self)
+            page.navigate_requested.connect(self.navigate_to)
+        elif page_id == "settings":
+            from app.ui.pages.settings_page import SettingsPage
+
+            page = SettingsPage(self._core, self._palette, self)
+            page.theme_changed.connect(lambda mode: self._apply_theme(mode, persist=True))
+            page.mica_changed.connect(self._on_mica_toggled)
+            page.toast_requested.connect(self.show_toast)
+            page.storage_cleaned.connect(self._on_history_changed)
+            page.sync_theme_pref(self._theme_pref)
+        else:
+            from app.ui.pages.upcoming_page import UPCOMING_MODULES, UpcomingModulePage
+
+            spec = UPCOMING_MODULES.get(page_id)
+            if spec is not None:
+                page = UpcomingModulePage(spec, self._palette, self)
+                page.navigate_requested.connect(self.navigate_to)
+
+        if page is not None:
+            if hasattr(page, "apply_theme"):
+                page.apply_theme(self._palette)  # type: ignore[attr-defined]
+            self._add_page(page_id, page)
+        return page
+
+    @property
+    def convert_page(self) -> Any:
+        return self._ensure_page("convert")
+
+    @property
+    def id_photo_page(self) -> Any:
+        return self._ensure_page("id_photo")
+
+    @property
+    def ai_studio_page(self) -> Any:
+        return self._ensure_page("ai_tools")
+
+    @property
+    def watch_page(self) -> Any:
+        return self._ensure_page("watch")
+
+    @property
+    def history_page(self) -> Any:
+        return self._ensure_page("history")
+
+    @property
+    def help_page(self) -> Any:
+        return self._ensure_page("help")
+
+    @property
+    def settings_page(self) -> Any:
+        return self._ensure_page("settings")
+
+    def _restore_window_state(self) -> None:
+        st = get_window_state()
+        if not st:
+            return
+        w = max(self.minimumWidth(), int(st.get("width", 1280)))
+        h = max(self.minimumHeight(), int(st.get("height", 820)))
+
+        screens = QGuiApplication.screens()
+        if screens:
+            primary = QGuiApplication.primaryScreen() or screens[0]
+            p_geo = primary.availableGeometry()
+            w = min(w, max(self.minimumWidth(), p_geo.width()))
+            h = min(h, max(self.minimumHeight(), p_geo.height()))
+        self.resize(w, h)
+
+        if "x" in st and "y" in st and screens:
+            cand = QRect(int(st["x"]), int(st["y"]), w, h)
+            visible_on_any = any(
+                cand.intersected(scr.availableGeometry()).width() >= 120
+                and cand.intersected(scr.availableGeometry()).height() >= 80
+                for scr in screens
+            )
+            if visible_on_any:
+                self.move(cand.topLeft())
+
+        if "sidebar_compact" in st:
+            compact = bool(st["sidebar_compact"])
+            self._user_compact_override = compact
+            self._auto_compact_updating = True
+            try:
+                self._sidebar.set_compact(compact)
+                self._titlebar.set_sidebar_compact(compact)
+            finally:
+                self._auto_compact_updating = False
+
+        self._start_maximized = bool(st.get("maximized", False))
+
+    def _persist_window_state(self) -> None:
+        if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+            return
+        if self.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen):
+            return
+        try:
+            is_max = self.isMaximized()
+            rect = self.normalGeometry() if is_max else self.geometry()
+            if rect.width() < self.minimumWidth() or rect.height() < self.minimumHeight():
+                return
+            save_window_state(
+                {
+                    "x": rect.x(),
+                    "y": rect.y(),
+                    "width": rect.width(),
+                    "height": rect.height(),
+                    "maximized": is_max,
+                    "sidebar_compact": self._user_compact_override,
+                }
+            )
+        except Exception:
+            pass
 
     def _connect_signals(self) -> None:
         self._titlebar.theme_toggle_requested.connect(self.toggle_theme)
@@ -186,30 +324,6 @@ class CopyShiftMainWindow(QMainWindow):
 
         self._sidebar.page_selected.connect(self.navigate_to)
         self._sidebar.compact_changed.connect(self._on_sidebar_compact_changed)
-        self.help_page.navigate_requested.connect(self.navigate_to)
-
-        self.convert_page.toast_requested.connect(self.show_toast)
-        self.convert_page.history_changed.connect(self._on_history_changed)
-        self.convert_page.open_id_photo_requested.connect(self._open_photo_in_studio)
-
-        self.id_photo_page.toast_requested.connect(self.show_toast)
-        self.id_photo_page.history_changed.connect(self._on_history_changed)
-
-        self.ai_studio_page.toast_requested.connect(self.show_toast)
-        self.ai_studio_page.history_changed.connect(self._on_history_changed)
-        self.ai_studio_page.models_changed.connect(self._on_ai_models_changed)
-
-        self.watch_page.toast_requested.connect(self.show_toast)
-        self.watch_page.watch_status_changed.connect(self._sync_watch_indicators)
-
-        self.history_page.toast_requested.connect(self.show_toast)
-        self.history_page.count_changed.connect(
-            lambda n: self._sidebar.set_badge("history", str(n) if n > 0 else "")
-        )
-
-        self.settings_page.theme_changed.connect(lambda mode: self._apply_theme(mode, persist=True))
-        self.settings_page.mica_changed.connect(self._on_mica_toggled)
-        self.settings_page.toast_requested.connect(self.show_toast)
 
         self.watch_event_received.connect(self._on_watch_event_ui)
         self.update_event_received.connect(self._on_update_event_ui)
@@ -217,51 +331,69 @@ class CopyShiftMainWindow(QMainWindow):
         self.exit_requested.connect(self._graceful_exit_for_update)
 
         self._sync_watch_indicators(self._core.watch_service.get_status())
-        self.history_page.refresh()
+        try:
+            n_hist = len(list_history())
+            self._sidebar.set_badge("history", str(n_hist) if n_hist > 0 else "")
+        except Exception:
+            pass
 
     def navigate_to(self, page_id: str) -> None:
-        w = self._pages.get(page_id)
+        w = self._ensure_page(page_id)
         if w is None:
             return
         self._stack.setCurrentWidget(w)
         self._sidebar.set_active_page(page_id, animate=self.isVisible())
         self._titlebar.set_breadcrumb(self._page_titles.get(page_id, page_id))
         if page_id == "history":
-            self.history_page.refresh()
+            w.refresh()  # type: ignore[attr-defined]
         elif page_id == "ai_tools":
-            self.ai_studio_page.refresh_models_ui()
+            w.refresh_models_ui()  # type: ignore[attr-defined]
         elif page_id == "id_photo":
-            self.id_photo_page.refresh_ai_models()
+            w.refresh_ai_models()  # type: ignore[attr-defined]
         elif page_id == "watch":
-            self.watch_page.refresh_presets()
+            w.refresh_presets()  # type: ignore[attr-defined]
         elif page_id == "settings":
-            self.settings_page.refresh_engines()
-            self.settings_page.sync_update_status(self._core.update_service.get_status())
+            w.refresh_engines()  # type: ignore[attr-defined]
+            w.sync_update_status(self._core.update_service.get_status())  # type: ignore[attr-defined]
 
     def _on_ai_models_changed(self) -> None:
-        self.id_photo_page.refresh_ai_models()
-        self.settings_page.refresh_engines()
+        if "id_photo" in self._pages:
+            self._pages["id_photo"].refresh_ai_models()  # type: ignore[attr-defined]
+        if "settings" in self._pages:
+            self._pages["settings"].refresh_engines()  # type: ignore[attr-defined]
 
     def _open_photo_in_studio(self, photo_path: Path) -> None:
         self.navigate_to("id_photo")
         self.id_photo_page.load_photo(photo_path)
 
     def _on_history_changed(self) -> None:
-        self.history_page.refresh()
+        if "history" in self._pages:
+            self._pages["history"].refresh()  # type: ignore[attr-defined]
+        else:
+            try:
+                n_hist = len(list_history())
+                self._sidebar.set_badge("history", str(n_hist) if n_hist > 0 else "")
+            except Exception:
+                pass
 
     def _sync_watch_indicators(self, status: WatchFolderStatus) -> None:
         self._titlebar.set_watch_active(status.running, status.processed_count)
         self._sidebar.set_badge("watch", "ВКЛ" if status.running else "", green=True)
 
     def _on_watch_event_ui(self, status: WatchFolderStatus, entry: Optional[HistoryEntry]) -> None:
-        self.watch_page.sync_status(status, new_entry=entry)
+        if entry is not None:
+            self._watch_session_entries.insert(0, entry)
+            self._watch_session_entries = self._watch_session_entries[:25]
+        if "watch" in self._pages:
+            self._pages["watch"].sync_status(status, new_entry=entry)  # type: ignore[attr-defined]
         self._sync_watch_indicators(status)
         if entry is not None:
-            self.history_page.refresh()
+            self._on_history_changed()
             self.show_toast(f"Автопапка: готово «{entry.title}»", "success")
 
     def _on_update_event_ui(self, status: UpdateStatus) -> None:
-        self.settings_page.sync_update_status(status)
+        if "settings" in self._pages:
+            self._pages["settings"].sync_update_status(status)  # type: ignore[attr-defined]
         if status.update_available and status.latest_version:
             self._titlebar.set_update_available(status.latest_version)
             self._sidebar.set_badge("settings", "NEW")
@@ -339,7 +471,8 @@ class CopyShiftMainWindow(QMainWindow):
         for page in self._pages.values():
             if hasattr(page, "apply_theme"):
                 page.apply_theme(self._palette)  # type: ignore[attr-defined]
-        self.settings_page.sync_theme_pref(self._theme_pref)
+        if "settings" in self._pages:
+            self._pages["settings"].sync_theme_pref(self._theme_pref)  # type: ignore[attr-defined]
 
     def _on_sidebar_compact_changed(self, compact: bool) -> None:
         self._titlebar.set_sidebar_compact(compact)
@@ -360,6 +493,14 @@ class CopyShiftMainWindow(QMainWindow):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        if not self._first_show_done:
+            self._first_show_done = True
+            if (
+                self._start_maximized
+                and os.environ.get("QT_QPA_PLATFORM") != "offscreen"
+                and not self.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+            ):
+                self.showMaximized()
         self._sync_responsive_sidebar()
         prev_mica = self._mica_active
         mica_active = apply_windows_dwm_style(
@@ -458,14 +599,16 @@ class CopyShiftMainWindow(QMainWindow):
         return super().eventFilter(obj, event)
 
     def closeEvent(self, event) -> None:
+        self._persist_window_state()
         app = QApplication.instance()
         if app is not None:
             app.removeEventFilter(self)
-        for page in (self.convert_page, self.id_photo_page, self.ai_studio_page):
-            try:
-                page.shutdown()
-            except Exception:
-                pass
+        for page in list(self._pages.values()):
+            if hasattr(page, "shutdown"):
+                try:
+                    page.shutdown()  # type: ignore[attr-defined]
+                except Exception:
+                    pass
         self._core.shutdown()
         clear_icon_cache()
         super().closeEvent(event)

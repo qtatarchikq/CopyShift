@@ -12,8 +12,13 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from app.config import APP_DIR, BUNDLE_DIR, _SETTINGS_DIR
+import psutil
+
+from app.config import APP_DIR, BUNDLE_DIR, _SETTINGS_DIR, get_ai_perf_mode
+from app.logging_setup import get_logger
 from app.meta import APP_NAME, APP_VERSION
+
+_LOG = get_logger("ai_models")
 
 # Writable user models folder (%APPDATA%\CopyShift\models)
 AI_MODELS_DIR = _SETTINGS_DIR / "models"
@@ -23,6 +28,8 @@ _ALT_BUNDLED_MODELS_DIR = BUNDLE_DIR / "models"
 
 _ALLOWED_MODEL_HOSTS = (
     "github.com",
+    "raw.githubusercontent.com",
+    "media.githubusercontent.com",
     "objects.githubusercontent.com",
     "release-assets.githubusercontent.com",
     "github-releases.githubusercontent.com",
@@ -36,10 +43,17 @@ MODEL_ALIASES: Dict[str, str] = {
     "isnet_general": "birefnet_lite",
 }
 
+# Obsolete legacy model filenames from pre-v2.1 releases replaced by bundled BiRefNet Pro
+OBSOLETE_MODEL_FILENAMES: Tuple[str, ...] = (
+    "u2net_human_seg.onnx",
+    "isnet-general-use.onnx",
+)
+
 AI_MODEL_CATEGORIES: List[Tuple[str, str, str]] = [
     ("bg", "Удаление фона", "Вырезка портретов, товаров и логотипов в прозрачный PNG или на однотонный фон"),
     ("scan", "Очистка сканов и перспектива", "Нейросетевой поиск 4 углов листа на фото с телефона и выравнивание документа"),
     ("upscale", "Апскейл и резкость фото", "Локальное 2× / 4× увеличение и очистка сжатия мессенджеров перед печатью"),
+    ("face", "Автоподгон лица по ГОСТ", "Офлайн-поиск лиц, 478 точек и зрачков для точного кадрирования фото на документы 1:1"),
 ]
 
 AI_MODELS: Dict[str, Dict[str, Any]] = {
@@ -160,16 +174,53 @@ AI_MODELS: Dict[str, Dict[str, Any]] = {
         "recommended": False,
         "scale": 2,
     },
+    # --- Face Detection & 478-Point Landmarks (Smart GOST ID Photo Framing) ---
+    "yunet_face": {
+        "id": "yunet_face",
+        "category": "face",
+        "name": "Детектор лиц (YuNet Dynamic · 0.2 МБ)",
+        "short_name": "YuNet Face (MIT)",
+        "description": "Сверхбыстрый поиск всех лиц и 5 опорных точек на фото любого размера (~10 мс на CPU)",
+        "filename": "face_detection_yunet_2026may.onnx",
+        "size_mb": 0.22,
+        "min_bytes": 180_000,
+        "url": "https://github.com/opencv/opencv_zoo/raw/refs/heads/main/models/face_detection_yunet/face_detection_yunet_2026may.onnx",
+        "sha256": "ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c22f0f0",
+        "license": "MIT",
+        "attribution": "OpenCV Model Zoo YuNet (MIT)",
+        "recommended": True,
+        "micro_cache": True,
+    },
+    "mediapipe_face_mesh": {
+        "id": "mediapipe_face_mesh",
+        "category": "face",
+        "name": "478 точек + зрачки (MediaPipe Mesh · 4.6 МБ)",
+        "short_name": "FaceMesh 478+Iris",
+        "description": "Субпиксельный поиск центров зрачков, подбородка, лба и 3D-углов головы для ГОСТ / ICAO",
+        "filename": "face_landmarker_Nx3x256x256.onnx",
+        "size_mb": 4.64,
+        "min_bytes": 4_000_000,
+        "url": "https://github.com/yakhyo/mediapipe-face-mesh-onnx/releases/download/weights/face_landmarker_Nx3x256x256.onnx",
+        "sha256": "111795f8703cdeb6d0c68a9f3cc966a0f23f8786bb00f4577a11f461fc4276ac",
+        "license": "Apache-2.0",
+        "attribution": "MediaPipe Face Landmarker ONNX (Apache-2.0)",
+        "recommended": True,
+        "micro_cache": True,
+    },
 }
 
 DEFAULT_BG_MODEL = "birefnet_lite"
 DEFAULT_SCAN_MODEL = "docaligner_pro"
 DEFAULT_UPSCALE_MODEL = "realesrgan_4x"
+DEFAULT_FACE_DET_MODEL = "yunet_face"
+DEFAULT_FACE_MESH_MODEL = "mediapipe_face_mesh"
 
 _SESSION_LOCK = threading.Lock()
 _DOWNLOAD_LOCK = threading.Lock()
 _ACTIVE_SESSION: Any = None
 _ACTIVE_MODEL_ID: Optional[str] = None
+_MICRO_SESSIONS: Dict[str, Any] = {}
+_LAST_ACTIVE_PROVIDER: str = "CPUExecutionProvider"
 _DOWNLOAD_STATE: Dict[str, Any] = {
     "downloading": False,
     "model_id": "",
@@ -234,6 +285,53 @@ def get_bundled_model_path(model_id: str) -> Optional[Path]:
         if _is_valid_model_file(cand, meta):
             return cand
     return None
+
+
+def has_all_bundled_models() -> bool:
+    """Return True when all current AI_MODELS are already present in the installed bundled models folder."""
+    return all(get_bundled_model_path(mid) is not None for mid in AI_MODELS)
+
+
+def compute_optimal_onnx_threads(perf_mode: Optional[str] = None) -> int:
+    """
+    Compute optimal ONNX intra-op thread count anchored to physical CPU cores
+    (avoids Hyper-Threading L3 cache contention on office CPUs).
+    """
+    mode = (perf_mode or get_ai_perf_mode()).strip().lower()
+    logical = int(psutil.cpu_count(logical=True) or os.cpu_count() or 2)
+    physical = int(psutil.cpu_count(logical=False) or max(1, logical // 2))
+    physical = max(1, physical)
+    logical = max(physical, logical)
+
+    if mode == "eco":
+        return max(1, physical // 2)
+    if mode == "max":
+        return min(12, max(physical, logical - 1 if logical > 2 else logical))
+    # Default "auto": physical cores (capped at 8 to stay responsive for UI/OS)
+    return min(8, max(2 if logical >= 2 else 1, physical))
+
+
+def get_onnx_runtime_info() -> Dict[str, Any]:
+    """Return runtime provider & thread telemetry without eagerly loading models."""
+    mode = get_ai_perf_mode()
+    threads = compute_optimal_onnx_threads(mode)
+    providers: List[str] = []
+    if is_onnx_available():
+        try:
+            import onnxruntime as ort
+
+            providers = list(ort.get_available_providers())
+        except Exception:
+            providers = []
+    return {
+        "perf_mode": mode,
+        "threads": threads,
+        "physical_cores": int(psutil.cpu_count(logical=False) or 1),
+        "logical_cores": int(psutil.cpu_count(logical=True) or 1),
+        "available_providers": providers,
+        "directml_available": "DmlExecutionProvider" in providers,
+        "active_provider": _LAST_ACTIVE_PROVIDER,
+    }
 
 
 def get_user_model_path(model_id: str) -> Path:
@@ -496,37 +594,77 @@ def get_onnx_session(
         raise InterruptedError("Загрузка ИИ-модели отменена пользователем.")
 
     with _SESSION_LOCK:
-        if _ACTIVE_SESSION is not None and _ACTIVE_MODEL_ID == mid:
+        is_micro = bool(AI_MODELS[mid].get("micro_cache"))
+        if is_micro:
+            cached = _MICRO_SESSIONS.get(mid)
+            if cached is not None:
+                return cached
+        elif _ACTIVE_SESSION is not None and _ACTIVE_MODEL_ID == mid:
             return _ACTIVE_SESSION
 
-        if _ACTIVE_SESSION is not None:
+        if not is_micro and _ACTIVE_SESSION is not None:
             _ACTIVE_SESSION = None
             _ACTIVE_MODEL_ID = None
             gc.collect()
 
         import onnxruntime as ort
 
+        global _LAST_ACTIVE_PROVIDER
+        threads = compute_optimal_onnx_threads()
         sess_opts = ort.SessionOptions()
-        sess_opts.intra_op_num_threads = min(6, max(1, os.cpu_count() or 2))
+        sess_opts.intra_op_num_threads = threads
         sess_opts.inter_op_num_threads = 1
         sess_opts.enable_mem_pattern = True
         sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
 
-        _ACTIVE_SESSION = ort.InferenceSession(
-            str(model_path),
-            sess_options=sess_opts,
-            providers=["CPUExecutionProvider"],
-        )
-        _ACTIVE_MODEL_ID = mid
-        return _ACTIVE_SESSION
+        avail = ort.get_available_providers()
+        use_dml = (not is_micro) and ("DmlExecutionProvider" in avail)
+        sess = None
+        if use_dml:
+            try:
+                sess = ort.InferenceSession(
+                    str(model_path),
+                    sess_options=sess_opts,
+                    providers=["DmlExecutionProvider", "CPUExecutionProvider"],
+                )
+            except Exception as exc:
+                _LOG.warning("DirectML init failed for '%s', falling back to CPU: %s", mid, exc)
+                sess = None
+
+        if sess is None:
+            sess = ort.InferenceSession(
+                str(model_path),
+                sess_options=sess_opts,
+                providers=["CPUExecutionProvider"],
+            )
+
+        try:
+            active_provs = sess.get_providers()
+            _LAST_ACTIVE_PROVIDER = str(active_provs[0]) if active_provs else "CPUExecutionProvider"
+        except Exception:
+            _LAST_ACTIVE_PROVIDER = "CPUExecutionProvider"
+
+        _LOG.info("Loaded ONNX model '%s' (%s, threads=%d)", mid, _LAST_ACTIVE_PROVIDER, threads)
+        if is_micro:
+            _MICRO_SESSIONS[mid] = sess
+        else:
+            _ACTIVE_SESSION = sess
+            _ACTIVE_MODEL_ID = mid
+        return sess
 
 
 def release_ai_session() -> None:
     global _ACTIVE_SESSION, _ACTIVE_MODEL_ID
     with _SESSION_LOCK:
+        changed = False
         if _ACTIVE_SESSION is not None:
             _ACTIVE_SESSION = None
             _ACTIVE_MODEL_ID = None
+            changed = True
+        if _MICRO_SESSIONS:
+            _MICRO_SESSIONS.clear()
+            changed = True
+        if changed:
             gc.collect()
 
 
@@ -538,9 +676,15 @@ def delete_ai_model(model_id: str) -> bool:
     global _ACTIVE_SESSION, _ACTIVE_MODEL_ID
     mid = resolve_model_id(model_id)
     with _SESSION_LOCK:
+        evicted = False
         if _ACTIVE_MODEL_ID == mid and _ACTIVE_SESSION is not None:
             _ACTIVE_SESSION = None
             _ACTIVE_MODEL_ID = None
+            evicted = True
+        if mid in _MICRO_SESSIONS:
+            _MICRO_SESSIONS.pop(mid, None)
+            evicted = True
+        if evicted:
             gc.collect()
 
     user_path = get_user_model_path(mid)
@@ -548,3 +692,58 @@ def delete_ai_model(model_id: str) -> bool:
         user_path.unlink(missing_ok=True)
         return True
     return False
+
+
+def cleanup_obsolete_models(
+    models_dir: Optional[Path] = None,
+    *,
+    part_max_age_seconds: float = 3600.0,
+) -> Tuple[int, int]:
+    """
+    Remove obsolete pre-v2.1 ONNX weights (e.g. u2net_human_seg.onnx, isnet-general-use.onnx)
+    and abandoned *.part downloads (> 1h old) from %APPDATA%\\CopyShift\\models.
+    Active models in AI_MODELS are never touched.
+    Returns (removed_file_count, freed_bytes).
+    """
+    target_dir = models_dir if models_dir is not None else AI_MODELS_DIR
+    if not target_dir.is_dir():
+        return 0, 0
+
+    active_names = {str(meta["filename"]).lower() for meta in AI_MODELS.values()}
+    obsolete_names = {n.lower() for n in OBSOLETE_MODEL_FILENAMES} - active_names
+    now_ts = time.time()
+    part_age_sec = max(0.0, float(part_max_age_seconds))
+
+    removed = 0
+    freed = 0
+
+    try:
+        entries = list(target_dir.iterdir())
+    except OSError:
+        return 0, 0
+
+    for item in entries:
+        if not item.is_file():
+            continue
+        low_name = item.name.lower()
+        try:
+            st = item.stat()
+        except OSError:
+            continue
+
+        should_delete = False
+        if low_name in obsolete_names:
+            should_delete = True
+        elif low_name.endswith(".part") and max(0.0, now_ts - st.st_mtime) >= part_age_sec:
+            should_delete = True
+
+        if should_delete:
+            try:
+                sz = int(st.st_size)
+                item.unlink()
+                removed += 1
+                freed += sz
+            except OSError:
+                pass
+
+    return removed, freed

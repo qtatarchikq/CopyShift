@@ -36,10 +36,12 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Read APP_VERSION & sync version metadata
+      - name: Read APP_VERSION & verify version metadata sync
         id: meta
         shell: pwsh
         run: |
+          python scripts/bump_version.py --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $ver = (python -c "from app.meta import APP_VERSION; print(APP_VERSION)").Trim()
           $tag = "${{ github.ref_name }}"
           if ("${{ github.event_name }}" -eq "workflow_dispatch") {
@@ -85,11 +87,13 @@ jobs:
             throw "ISCC.exe not found after installation"
           }
 
-      - name: Build Russian Windows Installer (Inno Setup 6)
+      - name: Build Russian Windows Installers (Full Setup + Fast Delta Update)
         shell: pwsh
         run: |
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-          & $iscc "/DMyAppVersion=${{ steps.meta.outputs.version }}" "installer\CopyShift.iss"
+          & $iscc "/DMyAppVersion=${{ steps.meta.outputs.version }}" "/DIncludeModels=1" "installer\CopyShift.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $iscc "/DMyAppVersion=${{ steps.meta.outputs.version }}" "/DIncludeModels=0" "installer\CopyShift.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Smoke-test built CopyShift_Fast executable
@@ -112,6 +116,7 @@ jobs:
           $ver = "${{ steps.meta.outputs.version }}"
           $files = @(
             "dist\CopyShift_Setup_$ver.exe",
+            "dist\CopyShift_Update_$ver.exe",
             "dist\CopyShift.exe"
           )
           $lines = foreach ($f in $files) {
@@ -131,6 +136,7 @@ jobs:
           $tag = "${{ steps.meta.outputs.tag }}"
           $assets = @(
             "dist/CopyShift_Setup_$ver.exe",
+            "dist/CopyShift_Update_$ver.exe",
             "dist/CopyShift.exe",
             "dist/SHA256SUMS.txt"
           )

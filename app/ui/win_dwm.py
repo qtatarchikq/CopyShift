@@ -156,9 +156,8 @@ def apply_windows_dwm_style(
         if build >= 22621:
             DWMWA_SYSTEMBACKDROP_TYPE = 38
             backdrop_val = ctypes.c_int(2 if mica else 1)  # 2 = Mica, 1 = None
-            if mica:
-                margins = _MARGINS(-1, -1, -1, -1)
-                dwmapi.DwmExtendFrameIntoClientArea(ctypes.c_void_p(hwnd), ctypes.byref(margins))
+            margins = _MARGINS(-1, -1, -1, -1) if mica else _MARGINS(0, 0, 0, 0)
+            dwmapi.DwmExtendFrameIntoClientArea(ctypes.c_void_p(hwnd), ctypes.byref(margins))
             hr = dwmapi.DwmSetWindowAttribute(
                 ctypes.c_void_p(hwnd),
                 ctypes.c_uint(DWMWA_SYSTEMBACKDROP_TYPE),

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -39,20 +40,43 @@ DEFAULT_WATCH_CONFIG: Dict[str, Any] = {
     "recursive": False,
 }
 
+DEFAULT_ID_PRINT_CONFIG: Dict[str, Any] = {
+    "sheet_size": "4x6",
+    "scale_x": 1.0,
+    "scale_y": 1.0,
+    "control_ruler": False,
+    "auto_fit_on_load": True,
+}
+
 
 def _read_settings_unlocked() -> Dict[str, Any]:
-    try:
-        if _SETTINGS_FILE.is_file():
-            raw = json.loads(_SETTINGS_FILE.read_text(encoding="utf-8"))
-            if isinstance(raw, dict):
-                return raw
-    except Exception:
-        pass
+    bak_file = _SETTINGS_FILE.with_name(f"{_SETTINGS_FILE.name}.bak")
+    for idx, candidate in enumerate((_SETTINGS_FILE, bak_file)):
+        try:
+            if candidate.is_file():
+                raw = json.loads(candidate.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    if idx == 1:
+                        # Primary settings.json was corrupted — restore from .bak silently
+                        try:
+                            shutil.copy2(bak_file, _SETTINGS_FILE)
+                        except OSError:
+                            pass
+                    return raw
+        except Exception:
+            continue
     return {}
 
 
 def _write_settings_unlocked(data: Dict[str, Any]) -> None:
     _SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    if _SETTINGS_FILE.is_file():
+        try:
+            if _SETTINGS_FILE.stat().st_size > 0:
+                bak_file = _SETTINGS_FILE.with_name(f"{_SETTINGS_FILE.name}.bak")
+                shutil.copy2(_SETTINGS_FILE, bak_file)
+        except OSError:
+            pass
     tmp_path = _SETTINGS_FILE.with_name(f"{_SETTINGS_FILE.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
         tmp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -285,7 +309,98 @@ def set_mica_enabled(enabled: bool) -> bool:
     return val
 
 
-for _d in (WORK_DIR, UPLOAD_DIR, _CURRENT_OUTPUT_DIR):
+def get_id_print_config() -> Dict[str, Any]:
+    data = load_settings()
+    raw = data.get("id_print_calibration")
+    merged = dict(DEFAULT_ID_PRINT_CONFIG)
+    if isinstance(raw, dict):
+        sh = str(raw.get("sheet_size") or "").strip().lower()
+        if sh in ("4x6", "10x15", "13x18", "a4"):
+            merged["sheet_size"] = sh
+        for axis in ("scale_x", "scale_y"):
+            if axis in raw:
+                try:
+                    v = float(raw[axis])
+                    merged[axis] = max(0.88, min(1.12, round(v, 5)))
+                except (TypeError, ValueError):
+                    pass
+        if "control_ruler" in raw:
+            merged["control_ruler"] = bool(raw["control_ruler"])
+        if "auto_fit_on_load" in raw:
+            merged["auto_fit_on_load"] = bool(raw["auto_fit_on_load"])
+    return merged
+
+
+def save_id_print_config(patch: Dict[str, Any]) -> Dict[str, Any]:
+    cur = get_id_print_config()
+    if "sheet_size" in patch:
+        sh = str(patch["sheet_size"] or "").strip().lower()
+        if sh in ("4x6", "10x15", "13x18", "a4"):
+            cur["sheet_size"] = sh
+    for axis in ("scale_x", "scale_y"):
+        if axis in patch:
+            try:
+                v = float(patch[axis])
+                cur[axis] = max(0.88, min(1.12, round(v, 5)))
+            except (TypeError, ValueError):
+                pass
+    if "control_ruler" in patch:
+        cur["control_ruler"] = bool(patch["control_ruler"])
+    if "auto_fit_on_load" in patch:
+        cur["auto_fit_on_load"] = bool(patch["auto_fit_on_load"])
+    update_settings({"id_print_calibration": cur})
+    return cur
+
+
+def get_ai_perf_mode() -> str:
+    data = load_settings()
+    raw = str(data.get("ai_perf_mode") or "auto").strip().lower()
+    return raw if raw in ("eco", "auto", "max") else "auto"
+
+
+def set_ai_perf_mode(mode: str) -> str:
+    raw = str(mode or "auto").strip().lower()
+    cleaned = raw if raw in ("eco", "auto", "max") else "auto"
+    update_settings({"ai_perf_mode": cleaned})
+    return cleaned
+
+
+def get_window_state() -> Dict[str, Any]:
+    data = load_settings()
+    raw = data.get("window_state")
+    if not isinstance(raw, dict):
+        return {}
+    out: Dict[str, Any] = {}
+    for k in ("x", "y", "width", "height"):
+        if k in raw:
+            try:
+                out[k] = int(raw[k])
+            except (TypeError, ValueError):
+                pass
+    if "maximized" in raw:
+        out["maximized"] = bool(raw["maximized"])
+    if "sidebar_compact" in raw and raw["sidebar_compact"] is not None:
+        out["sidebar_compact"] = bool(raw["sidebar_compact"])
+    return out
+
+
+def save_window_state(state: Dict[str, Any]) -> Dict[str, Any]:
+    clean: Dict[str, Any] = {}
+    for k in ("x", "y", "width", "height"):
+        if k in state and state[k] is not None:
+            try:
+                clean[k] = int(state[k])
+            except (TypeError, ValueError):
+                pass
+    if "maximized" in state:
+        clean["maximized"] = bool(state["maximized"])
+    if "sidebar_compact" in state and state["sidebar_compact"] is not None:
+        clean["sidebar_compact"] = bool(state["sidebar_compact"])
+    update_settings({"window_state": clean})
+    return clean
+
+
+for _d in (WORK_DIR, _CURRENT_OUTPUT_DIR):
     try:
         _d.mkdir(parents=True, exist_ok=True)
     except OSError:

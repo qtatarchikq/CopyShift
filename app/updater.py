@@ -18,8 +18,12 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from app.config import APP_DIR, IS_FROZEN, get_update_prefs, save_update_prefs
+from app.converters.ai_models import has_all_bundled_models
+from app.logging_setup import get_logger
 from app.meta import APP_NAME, APP_VERSION, GITHUB_RELEASES_API, GITHUB_REPO_URL
 from app.models import UpdateStatus
+
+_LOG = get_logger("updater")
 
 _ALLOWED_DOWNLOAD_HOSTS = (
     "github.com",
@@ -54,6 +58,86 @@ def is_newer_version(latest: str, current: str = APP_VERSION) -> bool:
     return parse_semver(latest) > parse_semver(current)
 
 
+_UPDATE_EXE_VER_RE = re.compile(r"(?:^|[_-])v?(\d+\.\d+\.\d+)(?:[_.-]|$)", re.IGNORECASE)
+
+
+def get_updates_dir() -> Path:
+    return Path(tempfile.gettempdir()) / "CopyShift_Updates"
+
+
+def cleanup_old_updates(
+    current_version: str = APP_VERSION,
+    *,
+    updates_dir: Optional[Path] = None,
+    max_age_hours: float = 24.0,
+    part_max_age_seconds: float = 3600.0,
+) -> Tuple[int, int]:
+    """
+    Safely remove leftover updater installers, partial downloads, and swap scripts from %TEMP%\\CopyShift_Updates.
+    - Deletes stale *.part, *.cmd, *.ps1 files older than `part_max_age_seconds` (default 1h).
+    - Deletes CopyShift *.exe installers whose embedded version <= current_version OR older than `max_age_hours` (24h).
+    - Keeps freshly downloaded installers for a strictly newer version (< 24h old) untouched.
+    Returns (removed_file_count, freed_bytes).
+    """
+    target_dir = updates_dir if updates_dir is not None else get_updates_dir()
+    if not target_dir.is_dir():
+        return 0, 0
+
+    now_ts = time.time()
+    max_age_sec = max(0.0, float(max_age_hours)) * 3600.0
+    part_age_sec = max(0.0, float(part_max_age_seconds))
+    cur_ver = parse_semver(current_version)
+
+    removed = 0
+    freed = 0
+
+    try:
+        entries = list(target_dir.iterdir())
+    except OSError:
+        return 0, 0
+
+    for item in entries:
+        if not item.is_file():
+            continue
+        try:
+            st = item.stat()
+        except OSError:
+            continue
+
+        age = max(0.0, now_ts - st.st_mtime)
+        low_name = item.name.lower()
+        should_delete = False
+
+        if low_name.endswith((".part", ".cmd", ".ps1")):
+            if age >= part_age_sec:
+                should_delete = True
+        elif low_name.endswith(".exe"):
+            m = _UPDATE_EXE_VER_RE.search(item.stem)
+            if m:
+                file_ver = parse_semver(m.group(1))
+                if file_ver <= cur_ver or age >= max_age_sec:
+                    should_delete = True
+            elif age >= max_age_sec:
+                should_delete = True
+
+        if should_delete:
+            try:
+                sz = int(st.st_size)
+                item.unlink()
+                removed += 1
+                freed += sz
+            except OSError:
+                pass
+
+    try:
+        if target_dir.is_dir() and not any(target_dir.iterdir()):
+            target_dir.rmdir()
+    except OSError:
+        pass
+
+    return removed, freed
+
+
 def is_trusted_github_url(url: str) -> bool:
     try:
         parsed = urllib.parse.urlparse(url)
@@ -82,14 +166,36 @@ def is_portable_single_exe(app_dir: Optional[Path] = None, frozen: Optional[bool
     return not is_installed_app(app_dir=app_dir, frozen=is_frz)
 
 
+def should_prefer_delta_update(
+    current_version: str,
+    latest_version: str,
+    *,
+    installed: bool,
+    models_complete: bool,
+) -> bool:
+    """
+    Use the lightweight model-less delta updater only for same-minor patch releases
+    (e.g. 2.3.5 -> 2.3.6) where the bundled ONNX model manifest is unchanged.
+    Minor/major upgrades (e.g. 2.3.5 -> 2.4.0) always download the full Setup installer.
+    """
+    if not (installed and models_complete):
+        return False
+    cur = parse_semver(current_version)
+    lat = parse_semver(latest_version)
+    return cur[:2] == lat[:2] and lat > cur
+
+
 def _select_release_assets(
     assets: list[Dict[str, Any]],
     prefer_portable: bool = False,
+    prefer_delta_update: bool = False,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]], str]:
     """
-    Pick the optimal Windows update asset (`setup` or `portable`) and optional SHA256SUMS.txt asset.
+    Pick the optimal Windows update asset (`update` fast delta, `setup` full, or `portable` single-exe)
+    and optional SHA256SUMS.txt asset.
     Returns (chosen_asset, checksum_asset, mode) where mode is 'setup' or 'portable'.
     """
+    update_asset: Optional[Dict[str, Any]] = None
     setup_asset: Optional[Dict[str, Any]] = None
     portable_asset: Optional[Dict[str, Any]] = None
     checksum_asset: Optional[Dict[str, Any]] = None
@@ -104,6 +210,8 @@ def _select_release_assets(
             continue
         if low in ("sha256sums.txt", "checksums.txt", "sha256.txt"):
             checksum_asset = a
+        elif low.endswith(".exe") and "update" in low:
+            update_asset = a
         elif low.endswith(".exe") and ("setup" in low or "installer" in low):
             setup_asset = a
         elif low.endswith(".exe") and portable_asset is None:
@@ -111,8 +219,12 @@ def _select_release_assets(
 
     if prefer_portable and portable_asset is not None:
         return portable_asset, checksum_asset, "portable"
+    if prefer_delta_update and update_asset is not None:
+        return update_asset, checksum_asset, "setup"
     if setup_asset is not None:
         return setup_asset, checksum_asset, "setup"
+    if update_asset is not None:
+        return update_asset, checksum_asset, "setup"
     if portable_asset is not None:
         return portable_asset, checksum_asset, "portable"
     return None, checksum_asset, "setup"
@@ -415,9 +527,16 @@ class GitHubUpdaterService:
             assets = data.get("assets") if isinstance(data.get("assets"), list) else []
 
             prefer_portable = is_portable_single_exe()
+            prefer_delta = should_prefer_delta_update(
+                self._current_version,
+                latest_ver,
+                installed=is_installed_app(),
+                models_complete=has_all_bundled_models(),
+            )
             installer_asset, checksum_asset, mode = _select_release_assets(
                 assets,
                 prefer_portable=prefer_portable,
+                prefer_delta_update=prefer_delta,
             )
 
             has_update = is_newer_version(latest_ver, self._current_version)
@@ -512,7 +631,7 @@ class GitHubUpdaterService:
         return snap
 
     def _download_worker(self, dl_url: str, chk_url: str, asset_name: str, mode: str) -> None:
-        update_dir = Path(tempfile.gettempdir()) / "CopyShift_Updates"
+        update_dir = get_updates_dir()
         update_dir.mkdir(parents=True, exist_ok=True)
         # Clean stale aborted .part downloads older than 1 hour
         now_ts = time.time()
@@ -530,9 +649,11 @@ class GitHubUpdaterService:
         final_path = update_dir / safe_name
 
         try:
-            # Optional SHA-256 lookup from SHA256SUMS.txt attached to the GitHub Release
+            # Strict SHA-256 verification whenever SHA256SUMS.txt is published with the GitHub Release
             expected_sha256: Optional[str] = None
-            if chk_url and is_trusted_github_url(chk_url):
+            if chk_url:
+                if not is_trusted_github_url(chk_url):
+                    raise ValueError("Недоверенный адрес файла контрольных сумм SHA-256.")
                 try:
                     chk_req = urllib.request.Request(
                         chk_url,
@@ -542,12 +663,22 @@ class GitHubUpdaterService:
                         },
                     )
                     with urllib.request.urlopen(chk_req, timeout=10.0) as resp:
+                        if not is_trusted_github_url(resp.geturl()):
+                            raise ValueError("Перенаправление SHA256SUMS.txt на недоверенный адрес.")
                         expected_sha256 = parse_sha256_for_file(
                             resp.read().decode("utf-8", errors="ignore"),
                             asset_name,
                         )
-                except Exception:
-                    expected_sha256 = None
+                except Exception as exc:
+                    _LOG.warning("Failed to fetch SHA256SUMS.txt for %s: %s", asset_name, exc)
+                    raise ValueError(
+                        "Не удалось проверить контрольную сумму SHA-256 релиза — установка отменена ради безопасности."
+                    ) from exc
+                if not expected_sha256:
+                    _LOG.warning("SHA256SUMS.txt has no matching entry for %s", asset_name)
+                    raise ValueError(
+                        f"В SHA256SUMS.txt отсутствует контрольная сумма для {asset_name} — установка отменена."
+                    )
 
             req = urllib.request.Request(dl_url, headers={"User-Agent": f"{APP_NAME}/{self._current_version}"})
             last_emit = 0.0

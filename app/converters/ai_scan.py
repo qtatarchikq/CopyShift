@@ -9,7 +9,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from PIL import Image, ImageEnhance, ImageFilter
 
 from app.converters.ai_models import DEFAULT_SCAN_MODEL, get_onnx_session, resolve_model_id
-from app.converters.images import append_image_page_to_pdf, flatten_to_rgb, load_image
+from app.converters.images import append_image_page_to_pdf, flatten_to_rgb
 from app.models import ConversionOptions
 
 PointNorm = Tuple[float, float]
@@ -486,7 +486,7 @@ def save_scans_merged_pdf(
         quality=quality,
         page_size="a4_auto",
         fit_mode="contain",
-        page_margin_mm=5.0,
+        page_margin_mm=5,
     )
     pdf_doc = pymupdf.open()
     try:

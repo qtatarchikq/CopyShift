@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import io
+import math
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 
@@ -133,6 +134,8 @@ def flatten_to_rgb(img: Image.Image, bg_color: Tuple[int, int, int] = (255, 255,
             gray8.close()
     if img.mode in ("I", "F"):
         lo, hi = img.getextrema()
+        if not (math.isfinite(lo) and math.isfinite(hi)):
+            lo, hi = 0.0, 255.0
         span = float(hi - lo) if hi > lo else 1.0
         scale = 255.0 / span
         gray8 = img.point(lambda x: (x - lo) * scale).convert("L")
@@ -350,6 +353,32 @@ def append_image_page_to_pdf(
             work_img.close()
 
 
+def _extract_safe_metadata(raw_img: Image.Image) -> Tuple[Optional[bytes], Optional[bytes]]:
+    """Extract normalized EXIF (with Orientation reset to 1) and ICC profile from a loaded image."""
+    exif_bytes: Optional[bytes] = None
+    try:
+        exif = raw_img.getexif()
+        if exif:
+            # Pixels are already rotated by exif_transpose(); keep Orientation=1 so viewers never double-rotate
+            if 274 in exif:
+                exif[274] = 1
+            raw_exif = exif.tobytes()
+            if raw_exif:
+                exif_bytes = raw_exif
+    except Exception:
+        exif_bytes = None
+
+    icc_raw = raw_img.info.get("icc_profile")
+    icc_bytes = bytes(icc_raw) if isinstance(icc_raw, (bytes, bytearray)) and len(icc_raw) > 0 else None
+    return exif_bytes, icc_bytes
+
+
+def _clear_image_info_metadata(img: Image.Image) -> None:
+    """Remove lingering EXIF/ICC/XMP/comment metadata from Pillow image.info before saving."""
+    for key in ("exif", "icc_profile", "xmp", "XML:com.adobe.xmp", "comment", "photoshop", "iptc"):
+        img.info.pop(key, None)
+
+
 def convert_image_file(
     src_path: Path,
     out_dir: Path,
@@ -363,6 +392,10 @@ def convert_image_file(
         fmt = "jpg"
 
     raw_img = load_image(src_path, dpi=options.dpi)
+    exif_bytes: Optional[bytes] = None
+    icc_bytes: Optional[bytes] = None
+    if not options.strip_metadata:
+        exif_bytes, icc_bytes = _extract_safe_metadata(raw_img)
     try:
         img = apply_image_transforms(raw_img, options)
     except Exception:
@@ -370,6 +403,8 @@ def convert_image_file(
         raise
     if img is not raw_img:
         raw_img.close()
+    if options.strip_metadata:
+        _clear_image_info_metadata(img)
 
     dpi_tuple = (options.dpi, options.dpi)
     out_img: Optional[Image.Image] = None
@@ -382,6 +417,12 @@ def convert_image_file(
             pdf_doc = pymupdf.open()
             try:
                 append_image_page_to_pdf(pdf_doc, img, options)
+                if options.strip_metadata:
+                    pdf_doc.set_metadata({})
+                    try:
+                        pdf_doc.del_xml_metadata()
+                    except Exception:
+                        pass
                 pdf_doc.save(str(out_path), garbage=4, deflate=True)
             finally:
                 pdf_doc.close()
@@ -390,7 +431,9 @@ def convert_image_file(
         if fmt == "jpg":
             out_path = out_dir / f"{stem}.jpg"
             out_img = img if img.mode == "L" else flatten_to_rgb(img)
-            save_kwargs = {
+            if options.strip_metadata:
+                _clear_image_info_metadata(out_img)
+            save_kwargs: Dict[str, Any] = {
                 "format": "JPEG",
                 "quality": options.quality,
                 "optimize": True,
@@ -399,31 +442,68 @@ def convert_image_file(
             }
             if options.quality >= 90 and out_img.mode == "RGB":
                 save_kwargs["subsampling"] = 0
+            if not options.strip_metadata:
+                if exif_bytes:
+                    save_kwargs["exif"] = exif_bytes
+                if icc_bytes and out_img.mode != "L":
+                    save_kwargs["icc_profile"] = icc_bytes
             out_img.save(out_path, **save_kwargs)
             return [out_path], "Pillow (JPEG)"
 
         if fmt == "png":
             out_path = out_dir / f"{stem}.png"
             out_img = img.convert("RGB") if img.mode == "CMYK" else img
-            out_img.save(out_path, format="PNG", optimize=True, compress_level=6, dpi=dpi_tuple)
+            if options.strip_metadata:
+                _clear_image_info_metadata(out_img)
+            png_kwargs: Dict[str, Any] = {
+                "format": "PNG",
+                "optimize": True,
+                "compress_level": 6,
+                "dpi": dpi_tuple,
+            }
+            if not options.strip_metadata:
+                if exif_bytes:
+                    png_kwargs["exif"] = exif_bytes
+                if icc_bytes and out_img.mode != "L":
+                    png_kwargs["icc_profile"] = icc_bytes
+            out_img.save(out_path, **png_kwargs)
             return [out_path], "Pillow (PNG)"
 
         if fmt == "webp":
             out_path = out_dir / f"{stem}.webp"
             out_img = img if img.mode in ("RGB", "RGBA", "L") else flatten_to_rgb(img)
-            out_img.save(
-                out_path,
-                format="WEBP",
-                quality=options.quality,
-                method=4,
-                lossless=(options.quality == 100),
-            )
+            if options.strip_metadata:
+                _clear_image_info_metadata(out_img)
+            webp_kwargs: Dict[str, Any] = {
+                "format": "WEBP",
+                "quality": options.quality,
+                "method": 4,
+                "lossless": (options.quality == 100),
+            }
+            if not options.strip_metadata:
+                if exif_bytes:
+                    webp_kwargs["exif"] = exif_bytes
+                if icc_bytes and out_img.mode != "L":
+                    webp_kwargs["icc_profile"] = icc_bytes
+            out_img.save(out_path, **webp_kwargs)
             return [out_path], "Pillow (WebP)"
 
         if fmt == "tiff":
             out_path = out_dir / f"{stem}.tiff"
             out_img = img if img.mode in ("RGB", "RGBA", "L", "CMYK") else flatten_to_rgb(img)
-            out_img.save(out_path, format="TIFF", compression="tiff_deflate", dpi=dpi_tuple)
+            if options.strip_metadata:
+                _clear_image_info_metadata(out_img)
+            tiff_kwargs: Dict[str, Any] = {
+                "format": "TIFF",
+                "compression": "tiff_deflate",
+                "dpi": dpi_tuple,
+            }
+            if not options.strip_metadata:
+                if exif_bytes:
+                    tiff_kwargs["exif"] = exif_bytes
+                if icc_bytes and out_img.mode != "L":
+                    tiff_kwargs["icc_profile"] = icc_bytes
+            out_img.save(out_path, **tiff_kwargs)
             return [out_path], "Pillow (TIFF)"
 
         if fmt == "bmp":
@@ -451,7 +531,15 @@ def convert_image_file(
             if is_avif_save_available():
                 out_path = out_dir / f"{stem}.avif"
                 out_img = img if img.mode in ("RGB", "RGBA") else flatten_to_rgb(img)
-                out_img.save(out_path, format="AVIF", quality=options.quality)
+                if options.strip_metadata:
+                    _clear_image_info_metadata(out_img)
+                avif_kwargs: Dict[str, Any] = {"format": "AVIF", "quality": options.quality}
+                if not options.strip_metadata:
+                    if exif_bytes:
+                        avif_kwargs["exif"] = exif_bytes
+                    if icc_bytes:
+                        avif_kwargs["icc_profile"] = icc_bytes
+                out_img.save(out_path, **avif_kwargs)
                 return [out_path], "Pillow (AVIF)"
             raise ValueError("Кодирование в AVIF недоступно — используйте WebP или JPG.")
 
@@ -459,7 +547,15 @@ def convert_image_file(
             if ensure_heif_registered():
                 out_path = out_dir / f"{stem}.heic"
                 out_img = flatten_to_rgb(img)
-                out_img.save(out_path, format="HEIF", quality=options.quality)
+                if options.strip_metadata:
+                    _clear_image_info_metadata(out_img)
+                heif_kwargs: Dict[str, Any] = {"format": "HEIF", "quality": options.quality}
+                if not options.strip_metadata:
+                    if exif_bytes:
+                        heif_kwargs["exif"] = exif_bytes
+                    if icc_bytes:
+                        heif_kwargs["icc_profile"] = icc_bytes
+                out_img.save(out_path, **heif_kwargs)
                 return [out_path], "pillow-heif"
             raise ValueError("Кодирование в HEIC недоступно — установите pillow-heif.")
 

@@ -56,8 +56,7 @@ class CustomTitleBar(QFrame):
         self._brand_lbl.setObjectName("BrandNameLabel")
         self._brand_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 
-        ver_parts = APP_VERSION.split(".")
-        self._ver_chip = QLabel(".".join(ver_parts[:2]) if len(ver_parts) >= 2 else APP_VERSION)
+        self._ver_chip = QLabel(APP_VERSION)
         self._ver_chip.setObjectName("VersionChip")
         self._ver_chip.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 

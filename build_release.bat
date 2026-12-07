@@ -36,22 +36,31 @@ if not defined ISCC (
   exit /b 1
 )
 
-echo [3/3] Собираю русский установщик CopyShift_Setup_%APP_VER%.exe...
-"%ISCC%" "/DMyAppVersion=%APP_VER%" "installer\CopyShift.iss"
+echo [3/4] Собираю полный русский установщик CopyShift_Setup_%APP_VER%.exe...
+"%ISCC%" "/DMyAppVersion=%APP_VER%" "/DIncludeModels=1" "installer\CopyShift.iss"
 if errorlevel 1 (
-  echo [ОШИБКА] Сборка установщика не удалась.
+  echo [ОШИБКА] Сборка полного установщика не удалась.
   pause
   exit /b 1
 )
 
-powershell -NoProfile -Command "$files = @('dist\CopyShift_Setup_%APP_VER%.exe','dist\CopyShift.exe'); $lines = foreach ($f in $files) { if (Test-Path $f) { '{0}  {1}' -f (Get-FileHash $f -Algorithm SHA256).Hash.ToLower(), (Split-Path $f -Leaf) } }; $lines | Set-Content 'dist\SHA256SUMS.txt' -Encoding ascii"
+echo [4/4] Собираю лёгкий установщик обновления CopyShift_Update_%APP_VER%.exe...
+"%ISCC%" "/DMyAppVersion=%APP_VER%" "/DIncludeModels=0" "installer\CopyShift.iss"
+if errorlevel 1 (
+  echo [ОШИБКА] Сборка установщика обновления не удалась.
+  pause
+  exit /b 1
+)
+
+powershell -NoProfile -Command "$files = @('dist\CopyShift_Setup_%APP_VER%.exe','dist\CopyShift_Update_%APP_VER%.exe','dist\CopyShift.exe'); $lines = foreach ($f in $files) { if (Test-Path $f) { '{0}  {1}' -f (Get-FileHash $f -Algorithm SHA256).Hash.ToLower(), (Split-Path $f -Leaf) } }; $lines | Set-Content 'dist\SHA256SUMS.txt' -Encoding ascii"
 
 echo.
 echo ============================================================
 echo  РЕЛИЗ ГОТОВ!
-echo   Установщик:      %~dp0dist\CopyShift_Setup_%APP_VER%.exe
-echo   Быстрая папка:   %~dp0dist\CopyShift_Fast\CopyShift.exe
-echo   Один файл (.exe): %~dp0dist\CopyShift.exe
+echo   Полный установщик: %~dp0dist\CopyShift_Setup_%APP_VER%.exe
+echo   Быстрое обн. (~60М): %~dp0dist\CopyShift_Update_%APP_VER%.exe
+echo   Быстрая папка:     %~dp0dist\CopyShift_Fast\CopyShift.exe
+echo   Один файл (.exe):  %~dp0dist\CopyShift.exe
 echo   Контрольные суммы: %~dp0dist\SHA256SUMS.txt
 echo ============================================================
 pause

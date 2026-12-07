@@ -1,7 +1,6 @@
 """Local CPU tiled ONNX photo super-resolution (Real-ESRGAN 4x & SPAN 2x) with seamless overlap feathering."""
 from __future__ import annotations
 
-import math
 import threading
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import tempfile
 import threading
 import time
@@ -12,8 +11,8 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
-from app.config import DOC_INPUTS, IMAGE_INPUTS, PDF_INPUTS, get_category, get_extension, get_output_dir
-from app.converters.documents import convert_document_file, document_to_pdf
+from app.config import DOC_INPUTS, IMAGE_INPUTS, PDF_INPUTS, get_extension, get_output_dir
+from app.converters.documents import convert_document_file, document_to_pdf, office_com_batch_session
 from app.converters.images import (
     append_image_page_to_pdf,
     apply_image_transforms,
@@ -198,15 +197,20 @@ def run_batch_job(
     overrides: Dict[str, FileOverride],
     on_update: Optional[Callable[[JobStatus], None]] = None,
     on_before_finish: Optional[Callable[[JobStatus], None]] = None,
+    cancel_event: Optional[threading.Event] = None,
 ) -> JobStatus:
     """
-    Execute a conversion batch in parallel (or unified PDF merge mode).
+    Execute a conversion batch in parallel (or unified PDF merge mode) with Office COM reuse
+    and cooperative cancellation via `cancel_event`.
     Updates `job` in-place and invokes `on_update` after state transitions.
     """
     started = time.perf_counter()
     job_lock = threading.Lock()
     job_out_dir = get_output_dir() / job.job_id
     job_out_dir.mkdir(parents=True, exist_ok=True)
+
+    def _is_cancelled() -> bool:
+        return bool(cancel_event is not None and cancel_event.is_set())
 
     def _emit() -> None:
         if on_update:
@@ -236,11 +240,13 @@ def run_batch_job(
 
     # Mode A: Merge everything (images, PDFs, Office docs!) into one ordered PDF
     if job.merged_mode:
-        with tempfile.TemporaryDirectory(prefix="copyshift_merge_") as tmpdir:
+        with office_com_batch_session(), tempfile.TemporaryDirectory(prefix="copyshift_merge_", ignore_cleanup_errors=True) as tmpdir:
             tmp_path = Path(tmpdir)
             ordered_parts: Dict[int, Path] = {}
 
-            def _prep_part(idx: int, fid: str, src_path: Path, orig_name: str) -> Tuple[int, Optional[Path], str, Optional[str], int]:
+            def _prep_part(idx: int, fid: str, src_path: Path, orig_name: str) -> Tuple[int, Optional[Path], str, Optional[str], int, bool]:
+                if _is_cancelled():
+                    return idx, None, "", None, 0, True
                 t0 = time.perf_counter()
                 item_opts = _merge_options(options, overrides.get(fid))
                 with job_lock:
@@ -249,10 +255,10 @@ def run_batch_job(
                 try:
                     part_pdf, eng = _convert_any_to_temp_pdf(src_path, orig_name, tmp_path, idx, item_opts)
                     ms = int((time.perf_counter() - t0) * 1000)
-                    return idx, part_pdf, eng, None, ms
+                    return idx, part_pdf, eng, None, ms, False
                 except Exception as exc:
                     ms = int((time.perf_counter() - t0) * 1000)
-                    return idx, None, "", humanize_error(exc), ms
+                    return idx, None, "", humanize_error(exc), ms, False
 
             with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
                 futs = [
@@ -260,7 +266,14 @@ def run_batch_job(
                     for idx, (fid, src_path, orig_name) in enumerate(files_map)
                 ]
                 for fut in as_completed(futs):
-                    idx, part_pdf, eng, err, ms = fut.result()
+                    if _is_cancelled():
+                        for rem in futs:
+                            rem.cancel()
+                    if fut.cancelled():
+                        continue
+                    idx, part_pdf, eng, err, ms, was_cancelled = fut.result()
+                    if was_cancelled:
+                        continue
                     with job_lock:
                         res = job.results[idx]
                         res.duration_ms = ms
@@ -276,28 +289,33 @@ def run_batch_job(
                             job.completed_files += 1
                     _emit()
 
-            parts_in_order = [ordered_parts[i] for i in sorted(ordered_parts.keys())]
-            if parts_in_order:
-                merged_stem = sanitize_filename(options.merged_filename or "CopyShift_Merged", "CopyShift_Merged")
-                if merged_stem.lower().endswith(".pdf"):
-                    merged_stem = merged_stem[:-4]
-                merged_path = job_out_dir / f"{merged_stem}.pdf"
-                try:
-                    merge_pdf_files(parts_in_order, merged_path, options)
-                    artifact = _artifact_from_path(merged_path, job.job_id, job_out_dir)
-                    with job_lock:
-                        job.merged_output = artifact
-                except Exception as exc:
-                    with job_lock:
-                        job.error = f"Ошибка склейки PDF: {humanize_error(exc)}"
-                        job.status = "error"
-            else:
+            if _is_cancelled():
                 with job_lock:
-                    job.error = "Ни один файл не удалось подготовить для объединения в PDF."
-                    job.status = "error"
+                    job.error = "Конвертация отменена пользователем."
+                    job.status = "cancelled"
+            else:
+                parts_in_order = [ordered_parts[i] for i in sorted(ordered_parts.keys())]
+                if parts_in_order:
+                    merged_stem = sanitize_filename(options.merged_filename or "CopyShift_Merged", "CopyShift_Merged")
+                    if merged_stem.lower().endswith(".pdf"):
+                        merged_stem = merged_stem[:-4]
+                    merged_path = job_out_dir / f"{merged_stem}.pdf"
+                    try:
+                        merge_pdf_files(parts_in_order, merged_path, options)
+                        artifact = _artifact_from_path(merged_path, job.job_id, job_out_dir)
+                        with job_lock:
+                            job.merged_output = artifact
+                    except Exception as exc:
+                        with job_lock:
+                            job.error = f"Ошибка склейки PDF: {humanize_error(exc)}"
+                            job.status = "error"
+                else:
+                    with job_lock:
+                        job.error = "Ни один файл не удалось подготовить для объединения в PDF."
+                        job.status = "error"
 
         release_pdf_memory()
-        if job.status == "error" and not job.merged_output:
+        if job.status in ("error", "cancelled") and not job.merged_output:
             try:
                 if job_out_dir.is_dir() and not any(job_out_dir.iterdir()):
                     job_out_dir.rmdir()
@@ -305,8 +323,8 @@ def run_batch_job(
                 pass
         with job_lock:
             job.total_duration_ms = int((time.perf_counter() - started) * 1000)
-            final_status = "error" if job.status == "error" else "done"
-        if on_before_finish:
+            final_status = job.status if job.status in ("error", "cancelled") else "done"
+        if on_before_finish and final_status != "cancelled":
             on_before_finish(job)
         with job_lock:
             job.status = final_status
@@ -317,7 +335,9 @@ def run_batch_job(
     used_stems: set[str] = set()
     stems = [_unique_stem(Path(orig_name).stem, used_stems) for _, _, orig_name in files_map]
 
-    def _run_item(idx: int, fid: str, src_path: Path, orig_name: str, stem: str) -> Tuple[int, List[Path], str, Optional[str], int]:
+    def _run_item(idx: int, fid: str, src_path: Path, orig_name: str, stem: str) -> Tuple[int, List[Path], str, Optional[str], int, bool]:
+        if _is_cancelled():
+            return idx, [], "", None, 0, True
         t0 = time.perf_counter()
         item_opts = _merge_options(options, overrides.get(fid))
         with job_lock:
@@ -326,20 +346,27 @@ def run_batch_job(
         try:
             outs, eng = convert_single_file(src_path, orig_name, job_out_dir, stem, item_opts)
             ms = int((time.perf_counter() - t0) * 1000)
-            return idx, outs, eng, None, ms
+            return idx, outs, eng, None, ms, False
         except Exception as exc:
             ms = int((time.perf_counter() - t0) * 1000)
-            return idx, [], "", humanize_error(exc), ms
+            return idx, [], "", humanize_error(exc), ms, False
 
     all_output_paths: List[Path] = []
 
-    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+    with office_com_batch_session(), ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
         futs = [
             pool.submit(_run_item, idx, fid, src_path, orig_name, stems[idx])
             for idx, (fid, src_path, orig_name) in enumerate(files_map)
         ]
         for fut in as_completed(futs):
-            idx, out_paths, eng, err, ms = fut.result()
+            if _is_cancelled():
+                for rem in futs:
+                    rem.cancel()
+            if fut.cancelled():
+                continue
+            idx, out_paths, eng, err, ms, was_cancelled = fut.result()
+            if was_cancelled:
+                continue
             with job_lock:
                 res = job.results[idx]
                 res.duration_ms = ms
@@ -375,8 +402,12 @@ def run_batch_job(
             pass
     with job_lock:
         job.total_duration_ms = int((time.perf_counter() - started) * 1000)
-        final_status = "done" if job.completed_files > 0 else "error"
-    if on_before_finish:
+        if _is_cancelled():
+            final_status = "cancelled"
+            job.error = "Конвертация отменена пользователем."
+        else:
+            final_status = "done" if job.completed_files > 0 else "error"
+    if on_before_finish and job.completed_files > 0:
         on_before_finish(job)
     with job_lock:
         job.status = final_status

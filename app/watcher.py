@@ -206,13 +206,20 @@ class WatchFolderService:
     def _scan_files(self, root: Path, recursive: bool) -> Tuple[List[Path], bool]:
         found: List[Path] = []
         truncated = False
+        visited = 0
+        max_visit = 25_000
+        skip_dirs = ("$recycle.bin", "system volume information", "__pycache__", "node_modules")
         try:
             if recursive:
-                for dirpath, dirnames, filenames in os.walk(root, onerror=lambda _e: None):
-                    dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+                for dirpath, dirnames, filenames in os.walk(root, followlinks=False, onerror=lambda _e: None):
+                    dirnames[:] = [
+                        d for d in dirnames
+                        if not d.startswith(".") and d.lower() not in skip_dirs
+                    ]
                     base = Path(dirpath)
                     for fname in filenames:
-                        if len(found) >= 1000:
+                        visited += 1
+                        if len(found) >= 1000 or visited >= max_visit:
                             truncated = True
                             break
                         item = base / fname
@@ -225,7 +232,8 @@ class WatchFolderService:
                         break
             else:
                 for item in root.iterdir():
-                    if len(found) >= 1000:
+                    visited += 1
+                    if len(found) >= 1000 or visited >= max_visit:
                         truncated = True
                         break
                     try:
@@ -455,6 +463,7 @@ class WatchFolderService:
                 options=opts,
                 overrides={},
                 on_update=None,
+                cancel_event=self._stop_event,
             )
 
             entry: Optional[HistoryEntry] = None

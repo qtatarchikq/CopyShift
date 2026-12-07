@@ -83,7 +83,7 @@ class FileConversionResult(BaseModel):
 
 class JobStatus(BaseModel):
     job_id: str
-    status: Literal["queued", "running", "done", "error"] = "queued"
+    status: Literal["queued", "running", "done", "error", "cancelled"] = "queued"
     total_files: int = 0
     completed_files: int = 0
     failed_files: int = 0
@@ -254,7 +254,7 @@ class IdPhotoGenerateRequest(BaseModel):
     bg_replace: bool = False
     bg_color: str = "#FFFFFF"
     bg_model_id: AiBgModelId = "birefnet_lite"
-    sheet_size: Literal["10x15", "a4"] = "10x15"
+    sheet_size: Literal["4x6", "10x15", "13x18", "a4"] = "4x6"
     count: Literal[4, 6, 8] = 6
     gap_mm: float = Field(default=2.0, ge=0.0, le=6.0)
     cut_lines: bool = True
@@ -262,6 +262,9 @@ class IdPhotoGenerateRequest(BaseModel):
     output_format: Literal["pdf", "jpg", "both"] = "pdf"
     dpi: Literal[300, 600] = 300
     include_single_digital: bool = False
+    scale_x: float = Field(default=1.0, ge=0.88, le=1.12)
+    scale_y: float = Field(default=1.0, ge=0.88, le=1.12)
+    control_ruler: bool = False
 
 
 class IdPhotoGenerateResponse(BaseModel):

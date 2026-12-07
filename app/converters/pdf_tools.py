@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import gc
 import io
+import math
 import re
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from PIL import Image
 
@@ -43,6 +44,18 @@ def release_pdf_memory() -> None:
         except Exception:
             pass
     gc.collect()
+
+
+def _strip_pdf_metadata(doc: Any) -> None:
+    """Clear standard Info dictionary and XMP XML metadata from a PyMuPDF document."""
+    try:
+        doc.set_metadata({})
+    except Exception:
+        pass
+    try:
+        doc.del_xml_metadata()
+    except Exception:
+        pass
 
 
 def _open_pdf_checked(src_path: Path):
@@ -217,18 +230,26 @@ def pdf_to_images(
             try:
                 if fmt == "jpg":
                     save_img = img if img.mode == "L" else flatten_to_rgb(img)
-                    save_img.save(
-                        out_path,
-                        format="JPEG",
-                        quality=options.quality,
-                        optimize=True,
-                        progressive=False,
-                        dpi=dpi_tuple,
-                    )
+                    jpg_kwargs: Dict[str, Any] = {
+                        "format": "JPEG",
+                        "quality": options.quality,
+                        "optimize": True,
+                        "progressive": False,
+                        "dpi": dpi_tuple,
+                    }
+                    if options.quality >= 90 and save_img.mode == "RGB":
+                        jpg_kwargs["subsampling"] = 0
+                    save_img.save(out_path, **jpg_kwargs)
                 elif fmt == "png":
                     img.save(out_path, format="PNG", optimize=True, compress_level=6, dpi=dpi_tuple)
                 elif fmt == "webp":
-                    img.save(out_path, format="WEBP", quality=options.quality, method=4)
+                    img.save(
+                        out_path,
+                        format="WEBP",
+                        quality=options.quality,
+                        method=4,
+                        lossless=(options.quality == 100),
+                    )
                 elif fmt == "tiff":
                     img.save(out_path, format="TIFF", compression="tiff_deflate", dpi=dpi_tuple)
                 else:
@@ -339,6 +360,8 @@ def pdf_to_pdf(
                         finally:
                             buf.close()
                             img.close()
+                    if options.strip_metadata:
+                        _strip_pdf_metadata(out_doc)
                     out_doc.save(str(target_file), garbage=4, deflate=True)
                 finally:
                     out_doc.close()
@@ -364,6 +387,8 @@ def pdf_to_pdf(
                     out_doc.insert_pdf(src_doc, from_page=idx, to_page=idx)
                     if options.rotation in (90, 180, 270):
                         out_doc[0].set_rotation((out_doc[0].rotation + options.rotation) % 360)
+                    if options.strip_metadata:
+                        _strip_pdf_metadata(out_doc)
                     out_path = out_dir / f"{stem}_p{idx + 1:0{pad}d}.pdf"
                     if options.pdf_compress != "none":
                         _compress_pdf_document(out_doc, out_path, options.pdf_compress)
@@ -382,6 +407,13 @@ def pdf_to_pdf(
                     p = out_doc[-1]
                     p.set_rotation((p.rotation + options.rotation) % 360)
 
+            if options.strip_metadata:
+                _strip_pdf_metadata(out_doc)
+            elif src_doc.metadata:
+                try:
+                    out_doc.set_metadata(src_doc.metadata)
+                except Exception:
+                    pass
             out_path = out_dir / f"{stem}.pdf"
             if options.pdf_compress != "none":
                 _compress_pdf_document(out_doc, out_path, options.pdf_compress)
@@ -441,7 +473,10 @@ def pdf_to_docx(
                 word_doc.add_page_break()
             page = pdf_doc[idx]
             page_dict = page.get_text("dict")
-            blocks = sorted(page_dict.get("blocks", []), key=lambda b: (round(b["bbox"][1], 1), b["bbox"][0]))
+            blocks = sorted(
+                page_dict.get("blocks", []),
+                key=lambda b: (round(float((b.get("bbox") or (0, 0, 0, 0))[1]), 1), float((b.get("bbox") or (0, 0, 0, 0))[0])),
+            )
 
             has_content = False
             for block in blocks:
@@ -464,7 +499,8 @@ def pdf_to_docx(
                         for txt, span in line_spans:
                             has_content = True
                             run = para.add_run(txt)
-                            size = span.get("size", 11)
+                            raw_size = span.get("size", 11)
+                            size = float(raw_size) if isinstance(raw_size, (int, float)) and math.isfinite(raw_size) else 11.0
                             run.font.size = Pt(max(7, min(36, round(size, 1))))
                             flags = span.get("flags", 0)
                             if flags & 16:
@@ -482,7 +518,8 @@ def pdf_to_docx(
                                 try:
                                     rgb.save(out_buf, format="PNG")
                                     out_buf.seek(0)
-                                    width_in = min(6.2, max(0.8, (block["bbox"][2] - block["bbox"][0]) / 72.0))
+                                    bbox = block.get("bbox") or (0.0, 0.0, 446.0, 0.0)
+                                    width_in = min(6.2, max(0.8, (float(bbox[2]) - float(bbox[0])) / 72.0))
                                     word_doc.add_picture(out_buf, width=Inches(width_in))
                                     has_content = True
                                 finally:
@@ -642,6 +679,8 @@ def impose_pdfs_onto_a4_sheets(
                 shape.finish(color=line_color, width=0.55, dashes="[4 4] 0")
                 shape.commit()
 
+        if options.strip_metadata:
+            _strip_pdf_metadata(merged)
         if options.pdf_compress != "none":
             _compress_pdf_document(merged, out_path, options.pdf_compress)
         else:
@@ -674,6 +713,8 @@ def merge_pdf_files(
             finally:
                 sub.close()
 
+        if options.strip_metadata:
+            _strip_pdf_metadata(merged)
         if options.pdf_compress != "none":
             _compress_pdf_document(merged, out_path, options.pdf_compress)
         else:

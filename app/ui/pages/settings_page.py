@@ -2,18 +2,19 @@
 from __future__ import annotations
 
 import threading
-from pathlib import Path
 from typing import Optional
 
 from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
+    QApplication,
     QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QProgressBar,
     QPushButton,
     QScrollArea,
@@ -21,12 +22,32 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.config import get_mica_enabled, get_output_dir, get_theme, set_output_dir
-from app.converters.ai_models import AI_MODELS_DIR, BUNDLED_MODELS_DIR, get_ai_models_status
+from app.config import (
+    get_ai_perf_mode,
+    get_mica_enabled,
+    get_output_dir,
+    get_theme,
+    set_ai_perf_mode,
+    set_output_dir,
+)
+from app.converters.ai_models import (
+    AI_MODELS_DIR,
+    BUNDLED_MODELS_DIR,
+    get_ai_models_status,
+    get_onnx_runtime_info,
+    release_ai_session,
+)
 from app.converters.capabilities import detect_capabilities
+from app.logging_setup import LOGS_DIR, build_diagnostics_report, get_active_log_file
 from app.meta import APP_AUTHOR, APP_COPYRIGHT, APP_DESCRIPTION, APP_NAME, APP_VERSION, GITHUB_REPO_URL
 from app.models import UpdateStatus
-from app.services import CopyShiftCore, format_bytes, open_path_in_os
+from app.services import (
+    CopyShiftCore,
+    cleanup_old_output_jobs,
+    format_bytes,
+    open_path_in_os,
+    scan_old_output_jobs,
+)
 from app.ui.theme import ThemePalette
 from app.ui.widgets import SegmentedControl, ToggleSwitch, clear_layout
 from app.ui.win_dwm import is_mica_supported
@@ -38,12 +59,14 @@ class SettingsPage(QWidget):
     theme_changed = Signal(str)
     mica_changed = Signal(bool)
     toast_requested = Signal(str, str)
+    storage_cleaned = Signal()
 
     def __init__(self, core: CopyShiftCore, palette: ThemePalette, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._core = core
         self._palette = palette
         self._build_ui()
+        self.apply_theme(palette)
         self.refresh_engines()
         self.sync_update_status(self._core.update_service.get_status())
 
@@ -98,6 +121,39 @@ class SettingsPage(QWidget):
         out_r.addWidget(b_pick)
         out_r.addWidget(b_open)
         ol.addLayout(out_r)
+
+        # Manual cleanup of old CopyShift orders (> 7 days) + automatic housekeeping note
+        clean_box = QFrame()
+        clean_box.setObjectName("TonalCard")
+        cl = QHBoxLayout(clean_box)
+        cl.setContentsMargins(11, 9, 11, 9)
+        cl.setSpacing(10)
+
+        clean_info = QVBoxLayout()
+        clean_info.setSpacing(2)
+        self._lbl_old_jobs = QLabel("Заказов старше 7 дней нет")
+        self._lbl_old_jobs.setStyleSheet("font-weight: 600; font-size: 12px;")
+        clean_hint = QLabel(
+            "Временный кэш, старые установщики и устаревшие ИИ-веса очищаются автоматически при запуске."
+        )
+        clean_hint.setObjectName("MutedLabel")
+        clean_hint.setStyleSheet("font-size: 11px;")
+        clean_hint.setWordWrap(True)
+        clean_info.addWidget(self._lbl_old_jobs)
+        clean_info.addWidget(clean_hint)
+        cl.addLayout(clean_info, 1)
+
+        self._btn_clean_old = QPushButton("Очистить старше 7 дней")
+        self._btn_clean_old.setObjectName("SecondaryBtn")
+        self._btn_clean_old.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_clean_old.setEnabled(False)
+        self._btn_clean_old.setToolTip(
+            "Удаляет только папки заказов CopyShift старше 7 дней (с подтверждением)"
+        )
+        self._btn_clean_old.clicked.connect(self._confirm_clean_old_orders)
+        cl.addWidget(self._btn_clean_old, 0, Qt.AlignmentFlag.AlignVCenter)
+        ol.addWidget(clean_box)
+
         ol.addStretch(1)
         top_row.addWidget(out_card, 3)
 
@@ -223,14 +279,27 @@ class SettingsPage(QWidget):
         el.setSpacing(10)
 
         eh = QHBoxLayout()
+        eh.setSpacing(10)
         et = QLabel("Локальные движки и ИИ-модели")
         et.setObjectName("SectionTitle")
-        b_models = QPushButton("Открыть папку моделей")
+        self._lbl_ai_perf = QLabel("Потоки ИИ:")
+        self._lbl_ai_perf.setObjectName("MutedLabel")
+        self._lbl_ai_perf.setStyleSheet("font-size: 11.5px; font-weight: 600;")
+        self._seg_ai_perf = SegmentedControl(
+            [("eco", "Эконом"), ("auto", "Авто (физ.)"), ("max", "Макс")],
+            initial=get_ai_perf_mode(),
+        )
+        self._seg_ai_perf.setMinimumWidth(250)
+        self._seg_ai_perf.setToolTip("Режим распределения потоков CPU для локальных ONNX-нейросетей")
+        self._seg_ai_perf.changed.connect(self._on_ai_perf_changed)
+        b_models = QPushButton("Папка моделей")
         b_models.setObjectName("GhostBtn")
         b_models.setCursor(Qt.CursorShape.PointingHandCursor)
         b_models.clicked.connect(self._open_models_dir)
         eh.addWidget(et)
         eh.addStretch(1)
+        eh.addWidget(self._lbl_ai_perf)
+        eh.addWidget(self._seg_ai_perf)
         eh.addWidget(b_models)
         el.addLayout(eh)
 
@@ -239,21 +308,36 @@ class SettingsPage(QWidget):
         el.addLayout(self._eng_grid)
         root.addWidget(eng_card)
 
-        # 4. About Card
+        # 4. About & Diagnostics Card
         ab_card = QFrame()
         ab_card.setObjectName("Card")
         al = QHBoxLayout(ab_card)
         al.setContentsMargins(16, 12, 16, 12)
+        al.setSpacing(8)
         about_txt = QLabel(
             f"<b>{APP_NAME} v{APP_VERSION}</b> — {APP_DESCRIPTION}<br>"
             f"<span style='font-size: 11.5px;'>Автор: {APP_AUTHOR}  ·  {APP_COPYRIGHT}  ·  Нативный интерфейс PySide6 · Windows 11 Fluent 2 Blue</span>"
         )
         about_txt.setWordWrap(True)
-        b_gh = QPushButton("GitHub репозиторий")
+        b_log = QPushButton("Лог")
+        b_log.setObjectName("GhostBtn")
+        b_log.setToolTip("Открыть папку ротируемых логов CopyShift")
+        b_log.setCursor(Qt.CursorShape.PointingHandCursor)
+        b_log.clicked.connect(self._open_logs_dir)
+
+        b_diag = QPushButton("Диагностика")
+        b_diag.setObjectName("SecondaryBtn")
+        b_diag.setToolTip("Скопировать технический отчёт (без личных файлов) в буфер обмена")
+        b_diag.setCursor(Qt.CursorShape.PointingHandCursor)
+        b_diag.clicked.connect(self._copy_diagnostics)
+
+        b_gh = QPushButton("GitHub")
         b_gh.setObjectName("SecondaryBtn")
         b_gh.setCursor(Qt.CursorShape.PointingHandCursor)
         b_gh.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(GITHUB_REPO_URL)))
         al.addWidget(about_txt, 1)
+        al.addWidget(b_log)
+        al.addWidget(b_diag)
         al.addWidget(b_gh)
         root.addWidget(ab_card)
 
@@ -268,6 +352,7 @@ class SettingsPage(QWidget):
         try:
             new_dir = set_output_dir(folder)
             self._edit_out.setText(str(new_dir))
+            self.refresh_storage_summary()
             paused = self._core.watch_service.check_output_dir_conflict(new_dir)
             if paused:
                 self.toast_requested.emit("Автопапка приостановлена из-за пересечения с новой папкой сохранения", "warning")
@@ -276,29 +361,127 @@ class SettingsPage(QWidget):
         except OSError:
             self.toast_requested.emit("Нет прав на запись в выбранную папку", "error")
 
+    def refresh_storage_summary(self) -> None:
+        old_dirs, total_bytes = scan_old_output_jobs(older_than_days=7)
+        cnt = len(old_dirs)
+        if cnt > 0:
+            self._lbl_old_jobs.setText(f"Старых заказов (>7 дн.): {cnt} · {format_bytes(total_bytes)}")
+            self._btn_clean_old.setEnabled(True)
+        else:
+            self._lbl_old_jobs.setText("Заказов старше 7 дней нет")
+            self._btn_clean_old.setEnabled(False)
+
+    def _confirm_clean_old_orders(self) -> None:
+        old_dirs, total_bytes = scan_old_output_jobs(older_than_days=7)
+        if not old_dirs:
+            self.refresh_storage_summary()
+            self.toast_requested.emit("Заказов старше 7 дней не найдено.", "info")
+            return
+
+        cnt = len(old_dirs)
+        out_dir = get_output_dir()
+        box = QMessageBox(self)
+        box.setWindowTitle("Очистка старых заказов")
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setText(f"Удалить старые заказы CopyShift старше 7 дней ({cnt} шт., {format_bytes(total_bytes)})?")
+        box.setInformativeText(
+            f"Удаляются только служебные папки заказов CopyShift в:\n{out_dir}\n\n"
+            "Ваши личные папки и свежие заказы за последние 7 дней не затрагиваются."
+        )
+        btn_del = box.addButton("Удалить", QMessageBox.ButtonRole.AcceptRole)
+        btn_cancel = box.addButton("Отмена", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(btn_cancel)
+        box.exec()
+        if box.clickedButton() is not btn_del:
+            return
+
+        deleted, freed = cleanup_old_output_jobs(older_than_days=7)
+        self.refresh_storage_summary()
+        if deleted > 0:
+            self.storage_cleaned.emit()
+        if deleted == cnt:
+            self.toast_requested.emit(
+                f"Удалено старых заказов: {deleted} (освобождено {format_bytes(freed)})",
+                "success",
+            )
+        elif deleted > 0:
+            self.toast_requested.emit(
+                f"Удалено {deleted} из {cnt} (освобождено {format_bytes(freed)}). Часть файлов открыта в другой программе.",
+                "warning",
+            )
+        else:
+            self.toast_requested.emit(
+                "Не удалось удалить старые заказы — возможно, файлы открыты в другой программе.",
+                "warning",
+            )
+
     def _open_models_dir(self) -> None:
         target = BUNDLED_MODELS_DIR if BUNDLED_MODELS_DIR.is_dir() else AI_MODELS_DIR
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+        open_path_in_os(target)
+
+    def _open_logs_dir(self) -> None:
+        log_file = get_active_log_file()
+        target = log_file.parent if log_file else LOGS_DIR
         target.mkdir(parents=True, exist_ok=True)
         open_path_in_os(target)
 
+    def _copy_diagnostics(self) -> None:
+        report = build_diagnostics_report()
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setText(report)
+            self.toast_requested.emit("Диагностический отчёт скопирован в буфер обмена.", "success")
+        else:
+            self.toast_requested.emit("Буфер обмена недоступен.", "warning")
+
+    def _on_ai_perf_changed(self, mode: str) -> None:
+        saved = set_ai_perf_mode(mode)
+        release_ai_session()
+        info = get_onnx_runtime_info()
+        self.refresh_engines()
+        mode_labels = {"eco": "Эконом", "auto": "Авто (физ.)", "max": "Макс"}
+        n = int(info["threads"])
+        if n % 10 == 1 and n % 100 != 11:
+            unit = "поток"
+        elif 2 <= n % 10 <= 4 and not (12 <= n % 100 <= 14):
+            unit = "потока"
+        else:
+            unit = "потоков"
+        self.toast_requested.emit(
+            f"Режим ИИ: {mode_labels.get(saved, saved)} ({n} {unit} CPU)",
+            "info",
+        )
+
     def refresh_engines(self) -> None:
         self._edit_out.setText(str(get_output_dir()))
+        self.refresh_storage_summary()
+        self._seg_ai_perf.set_value(get_ai_perf_mode(), emit=False)
         clear_layout(self._eng_grid)
 
         caps = detect_capabilities()
         ai = get_ai_models_status()
+        ort_info = get_onnx_runtime_info()
         installed_cnt = int(ai["installed_count"])
         total_cnt = int(ai["total_count"])
         sz_txt = format_bytes(int(ai["total_installed_bytes"]))
+        accel_lbl = "DirectML + CPU" if ort_info["directml_available"] else f"CPU · {ort_info['threads']} пот."
 
         has_office = bool(caps.pywin32 and (caps.ms_word or caps.ms_excel or caps.ms_powerpoint))
         rows = [
             ("Графика и HEIC", "Pillow + pillow-heif", True),
             ("PDF-движок", "PyMuPDF (1:1 печать)", True),
-            ("Microsoft Office (COM)", "Word / Excel / PowerPoint" if has_office else "Не обнаружен", has_office),
+            ("Microsoft Office (COM)", "Word / Excel / PowerPoint (пул + watchdog)" if has_office else "Не обнаружен", has_office),
             ("LibreOffice", "Доступен (headless)" if caps.libreoffice else "Не установлен", bool(caps.libreoffice)),
-            ("ONNX Runtime (CPU)", f"Готов · {installed_cnt}/{total_cnt} моделей ({sz_txt})" if ai["onnx_available"] else "Недоступен", bool(ai["onnx_available"])),
-            ("Автообновление", "GitHub Releases (SHA-256)", True),
+            (
+                f"ONNX Runtime ({accel_lbl})",
+                f"Готов · {installed_cnt}/{total_cnt} моделей ({sz_txt})" if ai["onnx_available"] else "Недоступен",
+                bool(ai["onnx_available"]),
+            ),
+            ("Автообновление", "GitHub Releases (строгий SHA-256)", True),
         ]
         for idx, (title, detail, ok) in enumerate(rows):
             box = QFrame()
@@ -447,5 +630,6 @@ class SettingsPage(QWidget):
     def apply_theme(self, palette: ThemePalette) -> None:
         self._palette = palette
         self._seg_theme.set_theme(palette.is_dark, palette.accent)
+        self._seg_ai_perf.set_theme(palette.is_dark, palette.accent)
         self._chk_mica.set_theme(palette.accent, palette.is_dark, palette.text_secondary)
         self._chk_upd_start.set_theme(palette.accent, palette.is_dark, palette.text_secondary)

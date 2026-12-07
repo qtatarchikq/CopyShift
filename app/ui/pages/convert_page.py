@@ -1,6 +1,8 @@
 """Main Conversion workspace tab («Конвертация») for CopyShift v2.0."""
 from __future__ import annotations
 
+import logging
+import threading
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -101,8 +103,12 @@ class _IngestWorker(QObject):
         self._paths = paths
 
     def run(self) -> None:
-        added, skipped = self._core.ingest_paths(self._paths)
-        self.finished.emit(added, skipped)
+        try:
+            added, skipped = self._core.ingest_paths(self._paths)
+            self.finished.emit(added, skipped)
+        except Exception:
+            logging.getLogger("copyshift.ui.convert").exception("Ingest worker failed")
+            self.finished.emit([], len(self._paths))
 
 
 class _ConvertWorker(QObject):
@@ -116,12 +122,14 @@ class _ConvertWorker(QObject):
         files: List[QueuedFile],
         options: ConversionOptions,
         preset_label: str,
+        cancel_event: Optional[threading.Event] = None,
     ) -> None:
         super().__init__()
         self._core = core
         self._files = files
         self._options = options
         self._preset_label = preset_label
+        self._cancel_event = cancel_event
 
     def run(self) -> None:
         try:
@@ -130,6 +138,7 @@ class _ConvertWorker(QObject):
                 options=self._options,
                 preset_label=self._preset_label,
                 on_update=lambda snap: self.progress.emit(snap),
+                cancel_event=self._cancel_event,
             )
             self.finished.emit(job, entry)
         except Exception as exc:
@@ -550,18 +559,27 @@ class ConvertPage(QWidget):
         self._res_title.setStyleSheet("font-weight: 700; font-size: 13px;")
         self._res_badge = QLabel("")
         self._res_badge.setObjectName("PillSuccess")
-        res_close = QPushButton("✕")
-        res_close.setObjectName("GhostBtn")
-        res_close.setFixedSize(26, 26)
-        res_close.setCursor(Qt.CursorShape.PointingHandCursor)
-        res_close.clicked.connect(lambda: self._result_card.setVisible(False))
+        self._btn_res_close = QPushButton("✕")
+        self._btn_res_close.setObjectName("GhostBtn")
+        self._btn_res_close.setFixedSize(26, 26)
+        self._btn_res_close.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_res_close.clicked.connect(lambda: self._result_card.setVisible(False))
         res_top.addWidget(self._res_title, 1)
         res_top.addWidget(self._res_badge)
-        res_top.addWidget(res_close)
+        res_top.addWidget(self._btn_res_close)
 
+        prog_row = QHBoxLayout()
+        prog_row.setSpacing(8)
         self._progress_bar = QProgressBar()
         self._progress_bar.setRange(0, 100)
         self._progress_bar.setVisible(False)
+        self._btn_cancel_conv = QPushButton("Отмена")
+        self._btn_cancel_conv.setObjectName("SecondaryBtn")
+        self._btn_cancel_conv.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_cancel_conv.setVisible(False)
+        self._btn_cancel_conv.clicked.connect(self._cancel_conversion)
+        prog_row.addWidget(self._progress_bar, 1)
+        prog_row.addWidget(self._btn_cancel_conv)
 
         self._res_actions_row = QHBoxLayout()
         self._res_actions_row.setSpacing(8)
@@ -592,7 +610,7 @@ class ConvertPage(QWidget):
         self._res_actions_row.addStretch(1)
 
         res_lay.addLayout(res_top)
-        res_lay.addWidget(self._progress_bar)
+        res_lay.addLayout(prog_row)
         res_lay.addLayout(self._res_actions_row)
         left.addWidget(self._result_card)
 
@@ -715,6 +733,10 @@ class ConvertPage(QWidget):
         ql_h.addWidget(self._lbl_qual)
         ql_h.addWidget(self._sld_qual, 1)
         q_lay_in.addWidget(self._qual_row_w)
+
+        self._chk_strip_meta = ToggleSwitch("Удалить метаданные (EXIF / PDF)", checked=False)
+        self._chk_strip_meta.toggled.connect(self._on_option_changed)
+        q_lay_in.addWidget(self._chk_strip_meta)
         body_lay.addWidget(self._sec_quality)
 
         # Section 2: Print Sheet & PDF
@@ -800,9 +822,6 @@ class ConvertPage(QWidget):
         self._cmb_rotation.currentIndexChanged.connect(self._on_option_changed)
         row_rot.addWidget(self._cmb_rotation, 1)
         img_in.addLayout(row_rot)
-
-        self._chk_strip_meta = ToggleSwitch("Удалить EXIF-метаданные", checked=False)
-        img_in.addWidget(self._chk_strip_meta)
         body_lay.addWidget(self._sec_img)
 
         for cmb in (
@@ -986,7 +1005,11 @@ class ConvertPage(QWidget):
         col_txt = col_map.get(str(self._cmb_color.currentData()), "Цветной")
         qual = self._sld_qual.value()
         self._lbl_qual.setText(f"Качество: {qual}%")
-        q_sum = f"{dpi} DPI · {col_txt}" + (f" · {qual}%" if is_lossy else "")
+        q_sum = (
+            f"{dpi} DPI · {col_txt}"
+            + (f" · {qual}%" if is_lossy else "")
+            + (" · без мета" if self._chk_strip_meta.isChecked() else "")
+        )
         self._sec_quality.set_summary(q_sum)
 
         layout_val = str(self._cmb_layout.currentData() or "single")
@@ -1135,7 +1158,7 @@ class ConvertPage(QWidget):
 
         self._queue_list.clear()
         for qf in queue:
-            item = QListWidgetItem(self._queue_list)
+            item = QListWidgetItem()
             item.setData(Qt.ItemDataRole.UserRole, qf.id)
             row_w = _QueueRowWidget(qf, self._palette)
             row_w.rotate_clicked.connect(self._rotate_file)
@@ -1185,6 +1208,7 @@ class ConvertPage(QWidget):
             return
 
         self._busy = True
+        self._cancel_event = threading.Event()
         self._last_job = None
         self._result_card.setVisible(True)
         self._res_title.setText(f"Обработка {len(queue)} файл(ов)…")
@@ -1194,12 +1218,15 @@ class ConvertPage(QWidget):
         self._res_badge.style().polish(self._res_badge)
         self._progress_bar.setValue(0)
         self._progress_bar.setVisible(True)
+        self._btn_res_close.setVisible(False)
+        self._btn_cancel_conv.setEnabled(True)
+        self._btn_cancel_conv.setVisible(True)
         self._set_result_actions_visible(False)
         self._sync_ui_state()
 
         opts = self.build_options()
         thread = QThread(self)
-        worker = _ConvertWorker(self._core, queue, opts, self._active_preset_name)
+        worker = _ConvertWorker(self._core, queue, opts, self._active_preset_name, cancel_event=self._cancel_event)
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
         worker.progress.connect(self._on_job_progress)
@@ -1220,7 +1247,17 @@ class ConvertPage(QWidget):
             self._worker_thread = None
             self._convert_worker = None
 
+    def _cancel_conversion(self) -> None:
+        ev = getattr(self, "_cancel_event", None)
+        if ev is not None and not ev.is_set():
+            ev.set()
+            self._btn_cancel_conv.setEnabled(False)
+            self._res_title.setText("Останавливаем конвертацию…")
+
     def shutdown(self) -> None:
+        ev = getattr(self, "_cancel_event", None)
+        if ev is not None:
+            ev.set()
         safe_stop_thread(self._ingest_thread, timeout_ms=2000)
         safe_stop_thread(self._worker_thread, timeout_ms=3000)
         self._ingest_thread = None
@@ -1235,15 +1272,35 @@ class ConvertPage(QWidget):
 
     def _on_job_finished(self, job: JobStatus, _entry: Optional[HistoryEntry]) -> None:
         self._busy = False
+        self._cancel_event = None
         self._last_job = job
         self._progress_bar.setValue(100)
         self._progress_bar.setVisible(False)
+        self._btn_cancel_conv.setVisible(False)
+        self._btn_res_close.setVisible(True)
         self._sync_ui_state()
         self.history_changed.emit()
 
         sec = job.total_duration_ms / 1000.0
         primary = self._get_last_primary_path()
-        if job.completed_files > 0 and primary and primary.is_file():
+        if job.status == "cancelled":
+            if job.completed_files > 0 and primary and primary.is_file():
+                title_txt = f"Остановлено · успело обработаться {job.completed_files} из {job.total_files}"
+                self._res_title.setText(title_txt)
+                self._res_title.setToolTip(title_txt)
+                self._res_badge.setText("Отменено")
+                self._res_badge.setObjectName("PillWarning")
+                self._set_result_actions_visible(True)
+                can_prev = primary.suffix.lower().lstrip(".") in (IMAGE_INPUTS | PDF_INPUTS)
+                self._btn_res_preview.setVisible(can_prev)
+            else:
+                self._res_title.setText("Конвертация отменена")
+                self._res_title.setToolTip("Конвертация отменена пользователем")
+                self._res_badge.setText("Отменено")
+                self._res_badge.setObjectName("PillNeutral")
+                self._set_result_actions_visible(False)
+            self.toast_requested.emit("Конвертация остановлена пользователем.", "info")
+        elif job.completed_files > 0 and primary and primary.is_file():
             if job.failed_files > 0:
                 title_txt = f"Готово {job.completed_files}/{job.total_files} (ошибок: {job.failed_files}): {primary.name}"
                 self._res_badge.setText(f"{sec:.1f} с · ошибок: {job.failed_files}")
@@ -1254,7 +1311,11 @@ class ConvertPage(QWidget):
                 )
             else:
                 title_txt = f"Готово: {primary.name}"
-                self._res_badge.setText(f"{sec:.1f} с · {format_bytes(primary.stat().st_size)}")
+                try:
+                    p_size = format_bytes(primary.stat().st_size)
+                except OSError:
+                    p_size = "—"
+                self._res_badge.setText(f"{sec:.1f} с · {p_size}")
                 self._res_badge.setObjectName("PillSuccess")
                 self.toast_requested.emit(f"Конвертация завершена за {sec:.1f} с", "success")
             self._res_title.setText(title_txt)
@@ -1275,7 +1336,10 @@ class ConvertPage(QWidget):
 
     def _on_job_failed(self, err: str) -> None:
         self._busy = False
+        self._cancel_event = None
         self._progress_bar.setVisible(False)
+        self._btn_cancel_conv.setVisible(False)
+        self._btn_res_close.setVisible(True)
         self._res_title.setText(f"Ошибка: {err}")
         self._res_badge.setText("Ошибка")
         self._res_badge.setObjectName("PillDanger")
@@ -1370,6 +1434,8 @@ class ConvertPage(QWidget):
             self._chk_strip_meta,
         ):
             sw.set_theme(palette.accent, palette.is_dark, palette.text_secondary)
+        for sec in (self._more_formats_sec, self._sec_quality, self._sec_pdf, self._sec_img):
+            sec.set_theme_color(palette.text_muted)
         for btn in self._preset_buttons.values():
             btn.apply_theme(palette)
         self.refresh_queue_ui()

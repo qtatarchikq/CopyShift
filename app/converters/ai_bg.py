@@ -30,6 +30,23 @@ AI_BG_MODELS: Dict[str, Dict[str, Any]] = {
     mid: meta for mid, meta in AI_MODELS.items() if meta.get("category") == "bg"
 }
 
+__all__ = [
+    "AI_BG_MODELS",
+    "AI_MODELS_DIR",
+    "DEFAULT_BG_MODEL",
+    "composite_on_background",
+    "download_bg_model",
+    "get_ai_bg_status",
+    "get_model_path",
+    "is_model_installed",
+    "is_onnx_available",
+    "list_ai_bg_models",
+    "parse_hex_rgb",
+    "release_ai_session",
+    "remove_background_to_file",
+    "remove_background_to_rgba",
+]
+
 
 def _is_trusted_model_url(url: str) -> bool:
     return is_trusted_model_url(url)
@@ -105,7 +122,10 @@ def _postprocess_bg_mask(raw_output: Any, meta: Dict[str, Any]) -> Any:
     activation = str(meta.get("activation", "minmax"))
     if activation == "sigmoid":
         clipped = np.clip(arr, -60.0, 60.0)
-        arr = 1.0 / (1.0 + np.exp(-clipped))
+        # Sigmoid outputs are already calibrated foreground probabilities in [0, 1];
+        # skip min-max stretching so full-bleed foregrounds/uniform backgrounds aren't distorted.
+        mask = 1.0 / (1.0 + np.exp(-clipped))
+        return np.clip((mask - 0.03) / 0.94, 0.0, 1.0)
 
     ma = float(arr.max())
     mi = float(arr.min())
@@ -114,12 +134,7 @@ def _postprocess_bg_mask(raw_output: Any, meta: Dict[str, Any]) -> Any:
     else:
         mask = np.zeros_like(arr, dtype=np.float32)
 
-    if activation == "sigmoid":
-        # BiRefNet produces crisp 1024px mattes; light threshold cleanup preserves fine hair strands
-        mask = np.clip((mask - 0.03) / 0.94, 0.0, 1.0)
-    else:
-        mask = np.clip((mask - 0.05) / 0.90, 0.0, 1.0)
-    return mask
+    return np.clip((mask - 0.05) / 0.90, 0.0, 1.0)
 
 
 def remove_background_to_rgba(

@@ -7,9 +7,12 @@ from typing import Optional
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage, QKeyEvent, QPixmap
 from PySide6.QtWidgets import (
+    QCheckBox,
     QDialog,
+    QDoubleSpinBox,
     QFileDialog,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -22,9 +25,11 @@ from PySide6.QtWidgets import (
 )
 
 from app.config import get_output_dir
+from app.converters.id_photo import generate_calibration_test_pdf, get_sheet_spec
 from app.converters.images import load_image
 from app.converters.pdf_tools import _get_pymupdf, release_pdf_memory
 from app.services import copy_artifact_to_dest, format_bytes, open_path_in_os, reveal_in_explorer
+from app.ui.print_service import print_calibration_test_sheet
 from app.ui.widgets import pil_to_qpixmap
 from app.ui.win_dwm import apply_windows_dwm_style
 
@@ -77,7 +82,7 @@ class NativePreviewDialog(QDialog):
         top_lay.addWidget(self._name_lbl, 1)
 
         # PDF pagination controls
-        self._prev_btn = QPushButton("◂ Пред.")
+        self._prev_btn = QPushButton("← Пред.")
         self._prev_btn.setObjectName("SecondaryBtn")
         self._prev_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._prev_btn.clicked.connect(lambda: self._go_page(self._page_index - 1))
@@ -85,7 +90,7 @@ class NativePreviewDialog(QDialog):
         self._page_lbl = QLabel("1 / 1")
         self._page_lbl.setObjectName("PillNeutral")
 
-        self._next_btn = QPushButton("След. ▸")
+        self._next_btn = QPushButton("След. →")
         self._next_btn.setObjectName("SecondaryBtn")
         self._next_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._next_btn.clicked.connect(lambda: self._go_page(self._page_index + 1))
@@ -219,7 +224,12 @@ class NativePreviewDialog(QDialog):
             return
         self._page_index = max(0, min(index, len(self._pdf_doc) - 1))
         page = self._pdf_doc[self._page_index]
-        pix = page.get_pixmap(dpi=160, alpha=False)
+        pymupdf = _get_pymupdf()
+        rect = page.rect
+        max_dim = max(1.0, float(rect.width), float(rect.height))
+        # Render at 160 DPI for standard pages, capping giant A0/poster sheets at 2200 px to prevent OOM
+        scale = min(160.0 / 72.0, 2200.0 / max_dim)
+        pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
         qimg = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format.Format_RGB888).copy()
         self._base_pixmap = QPixmap.fromImage(qimg)
         self._page_lbl.setText(f"{self._page_index + 1} / {self._page_count}")
@@ -374,3 +384,312 @@ class CustomPresetDialog(QDialog):
 
     def get_values(self) -> tuple[str, str]:
         return self._name_edit.text().strip(), self._desc_edit.text().strip()
+
+
+class PrinterCalibrationDialog(QDialog):
+    """Precision 1:1 millimeter printer calibration dialog with ruler calculator & test sheet print."""
+
+    def __init__(
+        self,
+        scale_x: float = 1.0,
+        scale_y: float = 1.0,
+        sheet_size: str = "4x6",
+        target_w_mm: float = 35.0,
+        target_h_mm: float = 45.0,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self._dark = _is_parent_dark(parent)
+        self._sheet_size = sheet_size
+        self._syncing_axes = False
+        self.setWindowTitle("Калибровка масштаба принтера (1:1)")
+        self.setFixedWidth(486)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 16, 18, 16)
+        root.setSpacing(12)
+
+        title = QLabel("Калибровка принтера 1:1")
+        title.setStyleSheet("font-size: 16px; font-weight: 700;")
+        root.addWidget(title)
+
+        sub = QLabel(
+            "Если принтер печатает 3.6×4.6 см вместо 3.5×4.5 см (вылет «Без полей» или погрешность протяжки), "
+            "введите реальный замер линейкой — CopyShift автоматически скомпенсирует масштаб."
+        )
+        sub.setObjectName("MutedLabel")
+        sub.setWordWrap(True)
+        root.addWidget(sub)
+
+        # ---- Card 1: Ruler Calculator ----
+        calc_card = QFrame()
+        calc_card.setObjectName("Card")
+        cl = QVBoxLayout(calc_card)
+        cl.setContentsMargins(14, 12, 14, 12)
+        cl.setSpacing(8)
+
+        c_hdr = QLabel("1 · Калькулятор по линейке")
+        c_hdr.setObjectName("SectionTitle")
+        cl.addWidget(c_hdr)
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(7)
+
+        self._spn_exp_w = QDoubleSpinBox()
+        self._spn_exp_w.setRange(10.0, 200.0)
+        self._spn_exp_w.setDecimals(1)
+        self._spn_exp_w.setSingleStep(0.5)
+        self._spn_exp_w.setSuffix(" мм")
+        self._spn_exp_w.setValue(target_w_mm)
+
+        self._spn_exp_h = QDoubleSpinBox()
+        self._spn_exp_h.setRange(10.0, 200.0)
+        self._spn_exp_h.setDecimals(1)
+        self._spn_exp_h.setSingleStep(0.5)
+        self._spn_exp_h.setSuffix(" мм")
+        self._spn_exp_h.setValue(target_h_mm)
+
+        self._spn_meas_w = QDoubleSpinBox()
+        self._spn_meas_w.setRange(10.0, 220.0)
+        self._spn_meas_w.setDecimals(1)
+        self._spn_meas_w.setSingleStep(0.1)
+        self._spn_meas_w.setSuffix(" мм")
+        self._spn_meas_w.setValue(target_w_mm)
+
+        self._spn_meas_h = QDoubleSpinBox()
+        self._spn_meas_h.setRange(10.0, 220.0)
+        self._spn_meas_h.setDecimals(1)
+        self._spn_meas_h.setSingleStep(0.1)
+        self._spn_meas_h.setSuffix(" мм")
+        self._spn_meas_h.setValue(target_h_mm)
+
+        for sp in (self._spn_exp_w, self._spn_exp_h, self._spn_meas_w, self._spn_meas_h):
+            sp.valueChanged.connect(self._update_calc_preview)
+
+        lbl_exp = QLabel("Задано (Ш × В):")
+        lbl_exp.setObjectName("FieldLabel")
+        lbl_meas = QLabel("Вышло по линейке:")
+        lbl_meas.setObjectName("FieldLabel")
+
+        grid.addWidget(lbl_exp, 0, 0)
+        grid.addWidget(self._spn_exp_w, 0, 1)
+        grid.addWidget(QLabel("×"), 0, 2, Qt.AlignmentFlag.AlignCenter)
+        grid.addWidget(self._spn_exp_h, 0, 3)
+
+        grid.addWidget(lbl_meas, 1, 0)
+        grid.addWidget(self._spn_meas_w, 1, 1)
+        grid.addWidget(QLabel("×"), 1, 2, Qt.AlignmentFlag.AlignCenter)
+        grid.addWidget(self._spn_meas_h, 1, 3)
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(3, 1)
+        cl.addLayout(grid)
+
+        calc_foot = QHBoxLayout()
+        calc_foot.setSpacing(8)
+        self._calc_lbl = QLabel("Введите замер с распечатки (например, 36.0 × 46.0 мм)")
+        self._calc_lbl.setObjectName("MutedLabel")
+        self._calc_lbl.setWordWrap(True)
+
+        self._btn_apply_calc = QPushButton("Применить расчёт")
+        self._btn_apply_calc.setObjectName("SecondaryBtn")
+        self._btn_apply_calc.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_apply_calc.clicked.connect(self._apply_ruler_calc)
+
+        calc_foot.addWidget(self._calc_lbl, 1)
+        calc_foot.addWidget(self._btn_apply_calc)
+        cl.addLayout(calc_foot)
+        root.addWidget(calc_card)
+
+        # ---- Card 2: Exact Scale (%) ----
+        scale_card = QFrame()
+        scale_card.setObjectName("Card")
+        sl = QVBoxLayout(scale_card)
+        sl.setContentsMargins(14, 12, 14, 12)
+        sl.setSpacing(8)
+
+        s_hdr_row = QHBoxLayout()
+        s_hdr = QLabel("2 · Поправка масштаба (%)")
+        s_hdr.setObjectName("SectionTitle")
+        btn_reset = QPushButton("Сбросить 100%")
+        btn_reset.setObjectName("GhostBtn")
+        btn_reset.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_reset.clicked.connect(self._reset_100)
+        s_hdr_row.addWidget(s_hdr)
+        s_hdr_row.addStretch(1)
+        s_hdr_row.addWidget(btn_reset)
+        sl.addLayout(s_hdr_row)
+
+        ax_row = QHBoxLayout()
+        ax_row.setSpacing(10)
+        self._spn_sx = QDoubleSpinBox()
+        self._spn_sx.setRange(88.0, 112.0)
+        self._spn_sx.setDecimals(2)
+        self._spn_sx.setSingleStep(0.1)
+        self._spn_sx.setSuffix(" %")
+        self._spn_sx.setValue(round(scale_x * 100.0, 2))
+        self._spn_sx.valueChanged.connect(self._on_sx_changed)
+
+        self._spn_sy = QDoubleSpinBox()
+        self._spn_sy.setRange(88.0, 112.0)
+        self._spn_sy.setDecimals(2)
+        self._spn_sy.setSingleStep(0.1)
+        self._spn_sy.setSuffix(" %")
+        self._spn_sy.setValue(round(scale_y * 100.0, 2))
+        self._spn_sy.valueChanged.connect(self._on_sy_changed)
+
+        lx = QLabel("Ширина (X):")
+        lx.setObjectName("FieldLabel")
+        ly = QLabel("Высота (Y):")
+        ly.setObjectName("FieldLabel")
+        ax_row.addWidget(lx)
+        ax_row.addWidget(self._spn_sx, 1)
+        ax_row.addWidget(ly)
+        ax_row.addWidget(self._spn_sy, 1)
+        sl.addLayout(ax_row)
+
+        self._chk_lock = QCheckBox("Связать X и Y одинаково")
+        self._chk_lock.setChecked(abs(scale_x - scale_y) < 0.0005)
+        sl.addWidget(self._chk_lock)
+        root.addWidget(scale_card)
+
+        # ---- Card 3: Calibration Test Sheet ----
+        test_card = QFrame()
+        test_card.setObjectName("TonalCard")
+        tl = QVBoxLayout(test_card)
+        tl.setContentsMargins(14, 10, 14, 10)
+        tl.setSpacing(8)
+
+        sheet_lbl = get_sheet_spec(self._sheet_size)["short_label"]
+        t_lbl = QLabel(f"3 · Тест-лист с рамками 35×45 и 50×50 мм ({sheet_lbl})")
+        t_lbl.setObjectName("FieldLabel")
+        tl.addWidget(t_lbl)
+
+        t_row = QHBoxLayout()
+        t_row.setSpacing(8)
+        btn_print_test = QPushButton("Напечатать тест-лист (1:1)")
+        btn_print_test.setObjectName("SecondaryBtn")
+        btn_print_test.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_print_test.clicked.connect(self._print_test_sheet)
+
+        btn_pdf_test = QPushButton("Сохранить тест-лист PDF")
+        btn_pdf_test.setObjectName("GhostBtn")
+        btn_pdf_test.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_pdf_test.clicked.connect(self._save_test_pdf)
+
+        t_row.addWidget(btn_print_test, 1)
+        t_row.addWidget(btn_pdf_test)
+        tl.addLayout(t_row)
+        root.addWidget(test_card)
+
+        # Dialog buttons
+        foot = QHBoxLayout()
+        foot.addStretch(1)
+        btn_cancel = QPushButton("Отмена")
+        btn_cancel.setObjectName("SecondaryBtn")
+        btn_cancel.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_cancel.clicked.connect(self.reject)
+
+        btn_save = QPushButton("Сохранить калибровку")
+        btn_save.setObjectName("PrimaryBtn")
+        btn_save.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_save.setDefault(True)
+        btn_save.clicked.connect(self.accept)
+
+        foot.addWidget(btn_cancel)
+        foot.addWidget(btn_save)
+        root.addLayout(foot)
+
+        self._update_calc_preview()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        apply_windows_dwm_style(self, dark_mode=self._dark)
+
+    def _on_sx_changed(self, val: float) -> None:
+        if self._chk_lock.isChecked() and not self._syncing_axes:
+            self._syncing_axes = True
+            try:
+                self._spn_sy.setValue(val)
+            finally:
+                self._syncing_axes = False
+        self._update_calc_preview()
+
+    def _on_sy_changed(self, val: float) -> None:
+        if self._chk_lock.isChecked() and not self._syncing_axes:
+            self._syncing_axes = True
+            try:
+                self._spn_sx.setValue(val)
+            finally:
+                self._syncing_axes = False
+        self._update_calc_preview()
+
+    def _compute_proposed_pct(self) -> tuple[float, float]:
+        cur_x = self._spn_sx.value() / 100.0
+        cur_y = self._spn_sy.value() / 100.0
+        ew, eh = self._spn_exp_w.value(), self._spn_exp_h.value()
+        mw, mh = self._spn_meas_w.value(), self._spn_meas_h.value()
+        nx = max(0.88, min(1.12, cur_x * (ew / max(1.0, mw))))
+        ny = max(0.88, min(1.12, cur_y * (eh / max(1.0, mh))))
+        return round(nx * 100.0, 2), round(ny * 100.0, 2)
+
+    def _update_calc_preview(self) -> None:
+        ew, eh = self._spn_exp_w.value(), self._spn_exp_h.value()
+        mw, mh = self._spn_meas_w.value(), self._spn_meas_h.value()
+        if abs(mw - ew) < 0.05 and abs(mh - eh) < 0.05:
+            self._calc_lbl.setText("Введите замер с распечатки (например, 36.0 × 46.0 мм)")
+            self._btn_apply_calc.setEnabled(False)
+            return
+        nx_pct, ny_pct = self._compute_proposed_pct()
+        self._calc_lbl.setText(f"Новая поправка: X = {nx_pct:.2f}% · Y = {ny_pct:.2f}%")
+        self._btn_apply_calc.setEnabled(True)
+
+    def _apply_ruler_calc(self) -> None:
+        nx_pct, ny_pct = self._compute_proposed_pct()
+        self._syncing_axes = True
+        try:
+            self._chk_lock.setChecked(abs(nx_pct - ny_pct) < 0.05)
+            self._spn_sx.setValue(nx_pct)
+            self._spn_sy.setValue(ny_pct)
+            # Reset measured inputs to nominal so pressing Apply twice won't double-compensate
+            self._spn_meas_w.setValue(self._spn_exp_w.value())
+            self._spn_meas_h.setValue(self._spn_exp_h.value())
+        finally:
+            self._syncing_axes = False
+        self._update_calc_preview()
+
+    def _reset_100(self) -> None:
+        self._syncing_axes = True
+        try:
+            self._spn_sx.setValue(100.0)
+            self._spn_sy.setValue(100.0)
+        finally:
+            self._syncing_axes = False
+        self._update_calc_preview()
+
+    def _print_test_sheet(self) -> None:
+        sx, sy = self.get_scale()
+        try:
+            print_calibration_test_sheet(self, sheet_size=self._sheet_size, scale_x=sx, scale_y=sy)
+        except Exception as exc:
+            QMessageBox.warning(self, "Ошибка печати", f"Не удалось напечатать тест-лист:\n{exc}")
+
+    def _save_test_pdf(self) -> None:
+        sx, sy = self.get_scale()
+        default_name = f"CopyShift_Calibration_{self._sheet_size}.pdf"
+        dest, _ = QFileDialog.getSaveFileName(
+            self,
+            "Сохранить тест-лист калибровки PDF",
+            str(get_output_dir() / default_name),
+            "PDF (*.pdf)",
+        )
+        if not dest:
+            return
+        try:
+            saved = generate_calibration_test_pdf(Path(dest), sheet_size=self._sheet_size, scale_x=sx, scale_y=sy)
+            open_path_in_os(saved)
+        except Exception as exc:
+            QMessageBox.warning(self, "Ошибка сохранения", f"Не удалось создать тест-лист:\n{exc}")
+
+    def get_scale(self) -> tuple[float, float]:
+        return round(self._spn_sx.value() / 100.0, 5), round(self._spn_sy.value() / 100.0, 5)

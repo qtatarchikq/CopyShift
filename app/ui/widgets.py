@@ -9,6 +9,7 @@ from PySide6.QtCore import (
     QEvent,
     QPointF,
     QRectF,
+    QSize,
     Qt,
     QThread,
     QTimer,
@@ -18,8 +19,8 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QColor,
     QFont,
+    QFontMetrics,
     QImage,
-    QLinearGradient,
     QMouseEvent,
     QPainter,
     QPen,
@@ -38,6 +39,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+from app.ui.icons import svg_pixmap
 from shiboken6 import isValid as qt_is_valid
 
 
@@ -311,6 +314,22 @@ class SegmentedControl(QWidget):
         self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._anim.valueChanged.connect(self._on_anim_val)
 
+    def _compute_natural_width(self) -> int:
+        n = max(1, len(self._labels))
+        f = QFont(self.font())
+        f.setPixelSize(12)
+        f.setWeight(QFont.Weight.DemiBold)
+        fm = QFontMetrics(f)
+        max_lbl_w = max((fm.horizontalAdvance(lbl) for lbl in self._labels), default=36)
+        seg_w = max(44, max_lbl_w + 20)
+        return int(seg_w * n + 8)
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(self._compute_natural_width(), 32)
+
+    def sizeHint(self) -> QSize:
+        return QSize(self._compute_natural_width() + 16, 32)
+
     def set_theme(self, dark: bool, accent: str = "#0067C0") -> None:
         self._dark = dark
         self._accent = QColor(accent)
@@ -563,10 +582,12 @@ class CollapsibleSection(QFrame):
         hdr_lay.setContentsMargins(6, 7, 6, 7)
         hdr_lay.setSpacing(6)
 
-        self._arrow_lbl = QLabel("▾" if expanded else "▸")
-        self._arrow_lbl.setFixedWidth(12)
-        self._arrow_lbl.setObjectName("CollapsibleSummary")
+        self._arrow_lbl = QLabel()
+        self._arrow_lbl.setFixedSize(14, 14)
+        self._arrow_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._arrow_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._chevron_color = "#717680"
+        self._refresh_chevron()
 
         self._title_lbl = QLabel(title)
         self._title_lbl.setStyleSheet("font-weight: 600; font-size: 12.5px;")
@@ -603,10 +624,18 @@ class CollapsibleSection(QFrame):
     def is_expanded(self) -> bool:
         return self._expanded
 
+    def _refresh_chevron(self) -> None:
+        ico = "chevron_down" if self._expanded else "chevron_right"
+        self._arrow_lbl.setPixmap(svg_pixmap(ico, color=self._chevron_color, size=12))
+
+    def set_theme_color(self, color: str) -> None:
+        self._chevron_color = color
+        self._refresh_chevron()
+
     def set_expanded(self, expanded: bool) -> None:
         self._expanded = bool(expanded)
         self._body.setVisible(self._expanded)
-        self._arrow_lbl.setText("▾" if self._expanded else "▸")
+        self._refresh_chevron()
         self.toggled.emit(self._expanded)
 
     def toggle(self) -> None:

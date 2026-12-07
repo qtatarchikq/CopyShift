@@ -29,6 +29,7 @@ from app.ipc import (
     forward_to_running_instance,
     generate_ipc_token,
 )
+from app.logging_setup import get_logger, init_logging, install_qt_message_handler, shutdown_logging
 from app.meta import (
     APP_AUTHOR,
     APP_COPYRIGHT,
@@ -36,7 +37,7 @@ from app.meta import (
     APP_USER_MODEL_ID,
     APP_VERSION,
 )
-from app.services import CopyShiftCore, sweep_stale_temp
+from app.services import CopyShiftCore, run_startup_housekeeping, sweep_stale_temp
 
 
 def _cleanup_temp() -> None:
@@ -45,7 +46,20 @@ def _cleanup_temp() -> None:
 
 
 def _warm_engines_async() -> None:
-    """Quietly preload PDF and HEIC engines after the native UI is already displayed."""
+    """Quietly clean runtime leftovers and preload PDF/HEIC engines after the native UI is shown."""
+    log = get_logger("startup")
+    try:
+        hk = run_startup_housekeeping()
+        if hk.get("total_freed_bytes", 0) > 0:
+            log.info(
+                "Startup housekeeping freed %d bytes (updates=%d, models=%d, temp_dirs=%d)",
+                hk["total_freed_bytes"],
+                hk["updates_removed"],
+                hk["models_removed"],
+                hk["temp_dirs_removed"],
+            )
+    except Exception as exc:
+        log.warning("Startup housekeeping failed: %s", exc)
     try:
         from app.converters.capabilities import detect_capabilities, ensure_heif_registered
         from app.converters.pdf_tools import _get_pymupdf
@@ -53,8 +67,8 @@ def _warm_engines_async() -> None:
         detect_capabilities()
         ensure_heif_registered()
         _get_pymupdf()
-    except Exception:
-        pass
+    except Exception as exc:
+        log.warning("Engine warmup failed: %s", exc)
 
 
 def _log_crash(exc: BaseException) -> None:
@@ -170,10 +184,13 @@ def main() -> None:
             instance_guard = None
 
     sweep_stale_temp()
+    init_logging(enable_faulthandler=True, install_hooks=True)
 
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication
     from app.ui.main_window import CopyShiftMainWindow
+
+    install_qt_message_handler()
 
     QApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
@@ -262,6 +279,7 @@ def main() -> None:
         _release_single_instance_now()
         core.shutdown()
         _cleanup_temp()
+        shutdown_logging()
 
 
 if __name__ == "__main__":
