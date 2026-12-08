@@ -116,12 +116,12 @@ def apply_windows_dwm_style(
 
         dwmapi = ctypes.windll.dwmapi
 
-        # 1. Sync immersive dark mode attribute for system menus/tooltips & Mica tint
-        DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+        # 1. Sync immersive dark mode attribute (19 on Win10 1903/1909, 20 on Win10 20H1+ / Win11)
+        dark_attr = 20 if build >= 18985 else 19
         dark_val = ctypes.c_int(1 if dark_mode else 0)
         dwmapi.DwmSetWindowAttribute(
             ctypes.c_void_p(hwnd),
-            ctypes.c_uint(DWMWA_USE_IMMERSIVE_DARK_MODE),
+            ctypes.c_uint(dark_attr),
             ctypes.byref(dark_val),
             ctypes.sizeof(dark_val),
         )

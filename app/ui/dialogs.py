@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
+from PIL import Image
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage, QKeyEvent, QPixmap
 from PySide6.QtWidgets import (
@@ -212,6 +213,9 @@ class NativePreviewDialog(QDialog):
             else:
                 img = load_image(self._path, dpi=150)
                 try:
+                    # Cap preview raster dimensions at 2400 px so zooming to 3.5x never allocates multi-GB pixmaps
+                    if max(img.size) > 2400:
+                        img.thumbnail((2400, 2400), Image.Resampling.LANCZOS)
                     self._base_pixmap = pil_to_qpixmap(img)
                 finally:
                     img.close()
@@ -223,19 +227,24 @@ class NativePreviewDialog(QDialog):
         if self._pdf_doc is None or len(self._pdf_doc) == 0:
             return
         self._page_index = max(0, min(index, len(self._pdf_doc) - 1))
-        page = self._pdf_doc[self._page_index]
-        pymupdf = _get_pymupdf()
-        rect = page.rect
-        max_dim = max(1.0, float(rect.width), float(rect.height))
-        # Render at 160 DPI for standard pages, capping giant A0/poster sheets at 2200 px to prevent OOM
-        scale = min(160.0 / 72.0, 2200.0 / max_dim)
-        pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
-        qimg = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format.Format_RGB888).copy()
-        self._base_pixmap = QPixmap.fromImage(qimg)
         self._page_lbl.setText(f"{self._page_index + 1} / {self._page_count}")
         self._prev_btn.setEnabled(self._page_index > 0)
         self._next_btn.setEnabled(self._page_index < self._page_count - 1)
-        self._update_display_pixmap()
+        try:
+            page = self._pdf_doc[self._page_index]
+            pymupdf = _get_pymupdf()
+            rect = page.rect
+            max_dim = max(1.0, float(rect.width), float(rect.height))
+            # Render at 160 DPI for standard pages, capping giant A0/poster sheets at 2200 px to prevent OOM
+            scale = min(160.0 / 72.0, 2200.0 / max_dim)
+            pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
+            qimg = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format.Format_RGB888).copy()
+            self._base_pixmap = QPixmap.fromImage(qimg)
+            self._update_display_pixmap()
+        except Exception as exc:
+            self._base_pixmap = None
+            self._img_lbl.clear()
+            self._img_lbl.setText(f"Не удалось отобразить страницу {self._page_index + 1}:\n{exc}")
 
     def _go_page(self, idx: int) -> None:
         self._render_pdf_page(idx)
@@ -246,9 +255,15 @@ class NativePreviewDialog(QDialog):
         self._update_display_pixmap()
 
     def _step_zoom(self, factor: float) -> None:
+        if self._fit_mode and self._base_pixmap is not None and not self._base_pixmap.isNull():
+            vp = self._scroll.viewport().size()
+            bw = max(1, self._base_pixmap.width())
+            bh = max(1, self._base_pixmap.height())
+            fit_scale = min(max(200, vp.width() - 32) / bw, max(200, vp.height() - 32) / bh)
+            self._zoom = max(0.10, min(3.5, fit_scale))
         self._fit_mode = False
         self._fit_btn.setChecked(False)
-        self._zoom = max(0.25, min(3.5, self._zoom * factor))
+        self._zoom = max(0.10, min(3.5, self._zoom * factor))
         self._update_display_pixmap()
 
     def _update_display_pixmap(self) -> None:
@@ -305,10 +320,12 @@ class NativePreviewDialog(QDialog):
             self._pdf_doc = None
             release_pdf_memory()
         self._base_pixmap = None
+        self._img_lbl.clear()
 
     def done(self, r: int) -> None:
         self._release_resources()
         super().done(r)
+        self.deleteLater()
 
     def closeEvent(self, event) -> None:
         self._release_resources()

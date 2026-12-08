@@ -2,29 +2,35 @@ from __future__ import annotations
 
 import importlib.util
 import shutil
+import threading
 from dataclasses import asdict, dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Dict, Optional
 
+_HEIF_LOCK = threading.Lock()
 _HEIF_REGISTERED = False
 _HEIF_AVAILABLE: Optional[bool] = None
 _AVIF_SAVE_AVAILABLE: Optional[bool] = None
 
 
 def ensure_heif_registered() -> bool:
-    """Lazily register pillow-heif opener once on first image use."""
+    """Lazily register pillow-heif opener once on first image use (thread-safe)."""
     global _HEIF_REGISTERED, _HEIF_AVAILABLE
     if _HEIF_REGISTERED:
         return bool(_HEIF_AVAILABLE)
-    _HEIF_REGISTERED = True
-    try:
-        import pillow_heif
-        pillow_heif.register_heif_opener()
-        _HEIF_AVAILABLE = True
-    except Exception:
-        _HEIF_AVAILABLE = False
-    return bool(_HEIF_AVAILABLE)
+    with _HEIF_LOCK:
+        if _HEIF_REGISTERED:
+            return bool(_HEIF_AVAILABLE)
+        try:
+            import pillow_heif
+
+            pillow_heif.register_heif_opener()
+            _HEIF_AVAILABLE = True
+        except Exception:
+            _HEIF_AVAILABLE = False
+        _HEIF_REGISTERED = True
+        return bool(_HEIF_AVAILABLE)
 
 
 def is_heif_available() -> bool:

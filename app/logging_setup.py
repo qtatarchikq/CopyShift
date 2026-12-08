@@ -29,6 +29,8 @@ _INITIALIZED = False
 _FAULT_HANDLE: Optional[IO[str]] = None
 _ACTIVE_LOG_FILE: Path = LOG_FILE
 _QT_HANDLER_INSTALLED = False
+_HOOKS_INSTALLED = False
+_ORIG_SYS_EXCEPTHOOK = sys.excepthook
 
 # Attach NullHandler by default (PEP 282) so library/test usage never leaks via logging.lastResort
 logging.getLogger("copyshift").addHandler(logging.NullHandler())
@@ -122,8 +124,16 @@ def init_logging(
                     _FAULT_HANDLE = None
                 if crash_path.is_file() and crash_path.stat().st_size > _MAX_CRASH_BYTES:
                     crash_path.write_text("", encoding="utf-8")
-                _FAULT_HANDLE = crash_path.open("a", encoding="utf-8")
-                faulthandler.enable(file=_FAULT_HANDLE, all_threads=True)
+                fh = crash_path.open("a", encoding="utf-8")
+                try:
+                    faulthandler.enable(file=fh, all_threads=True)
+                    _FAULT_HANDLE = fh
+                except Exception:
+                    try:
+                        fh.close()
+                    except Exception:
+                        pass
+                    _FAULT_HANDLE = None
             except Exception:
                 _FAULT_HANDLE = None
 
@@ -146,7 +156,10 @@ def init_logging(
 
 
 def _install_exception_hooks() -> None:
-    prev_sys_hook = sys.excepthook
+    global _HOOKS_INSTALLED
+    if _HOOKS_INSTALLED:
+        return
+    prev_sys_hook = _ORIG_SYS_EXCEPTHOOK
 
     def _sys_hook(exc_type: Any, exc_val: BaseException, exc_tb: Any) -> None:
         if issubclass(exc_type, KeyboardInterrupt):
@@ -177,6 +190,7 @@ def _install_exception_hooks() -> None:
         log.error("Unhandled exception in thread '%s':\n%s", tname, tb_str.rstrip())
 
     threading.excepthook = _thread_hook
+    _HOOKS_INSTALLED = True
 
 
 def install_qt_message_handler() -> None:
@@ -208,8 +222,16 @@ def install_qt_message_handler() -> None:
 
 def shutdown_logging() -> None:
     """Flush and close log & faulthandler file handles cleanly on exit."""
-    global _FAULT_HANDLE, _INITIALIZED
+    global _FAULT_HANDLE, _INITIALIZED, _QT_HANDLER_INSTALLED
     with _INIT_LOCK:
+        if _QT_HANDLER_INSTALLED:
+            try:
+                from PySide6.QtCore import qInstallMessageHandler
+
+                qInstallMessageHandler(None)
+            except Exception:
+                pass
+            _QT_HANDLER_INSTALLED = False
         logger = logging.getLogger("copyshift")
         for h in list(logger.handlers):
             try:
@@ -218,6 +240,7 @@ def shutdown_logging() -> None:
             except Exception:
                 pass
             logger.removeHandler(h)
+        logger.addHandler(logging.NullHandler())
         if _FAULT_HANDLE is not None:
             try:
                 faulthandler.disable()
@@ -267,7 +290,7 @@ def build_diagnostics_report(log_file: Optional[Path] = None, max_log_lines: int
     if src_log.is_file():
         try:
             raw_lines = src_log.read_text(encoding="utf-8", errors="replace").splitlines()
-            tail = raw_lines[-max_log_lines:]
+            tail = raw_lines[-max_log_lines:] if max_log_lines > 0 else []
             lines.append("")
             lines.append(f"--- Last {len(tail)} log lines ({src_log.name}) ---")
             lines.extend(_redact_user_home(ln) for ln in tail)

@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from app.converters.ai_models import AI_MODELS, download_ai_model, verify_file_checksum
+from app.converters.ai_models import AI_MODELS, download_ai_model, resolve_model_id, verify_file_checksum
 
 
 def main() -> int:
@@ -31,7 +31,17 @@ def main() -> int:
 
     dest_dir: Path = args.dest.resolve()
     dest_dir.mkdir(parents=True, exist_ok=True)
-    target_ids = args.models if args.models else list(AI_MODELS.keys())
+    if args.models:
+        resolved: list[str] = []
+        for raw_id in args.models:
+            try:
+                resolved.append(resolve_model_id(raw_id))
+            except ValueError as exc:
+                print(f"[CopyShift Models] ERROR: {exc}", file=sys.stderr)
+                return 2
+        target_ids = list(dict.fromkeys(resolved))
+    else:
+        target_ids = list(AI_MODELS.keys())
 
     print(f"[CopyShift Models] Target folder: {dest_dir}")
     total_mb = sum(float(AI_MODELS[m]["size_mb"]) for m in target_ids)

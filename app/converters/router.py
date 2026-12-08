@@ -44,10 +44,15 @@ def sanitize_filename(name: str, fallback: str = "file") -> str:
     cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", name).strip(" .")
     if not cleaned:
         return fallback
-    stem_check = Path(cleaned).stem.lower()
-    if stem_check in _WIN_RESERVED_NAMES:
+    base_token = cleaned.split(".", 1)[0].strip().lower()
+    if base_token in _WIN_RESERVED_NAMES:
         cleaned = f"_{cleaned}"
-    return cleaned[:140]
+    cleaned = cleaned[:140].strip(" .")
+    if not cleaned:
+        return fallback
+    if cleaned.split(".", 1)[0].strip().lower() in _WIN_RESERVED_NAMES:
+        cleaned = f"_{cleaned}"[:140].strip(" .")
+    return cleaned or fallback
 
 
 def _unique_stem(base_stem: str, used: set[str]) -> str:
@@ -159,9 +164,9 @@ def _convert_any_to_temp_pdf(
         if img is not raw_img:
             raw_img.close()
         img_pdf_opts = (
-            options.model_copy(update={"page_size": "original", "page_margin_mm": 0})
+            options.model_copy(update={"page_size": "original", "page_margin_mm": 0, "pdf_compress": "none"})
             if options.sheet_layout != "single"
-            else options
+            else options.model_copy(update={"pdf_compress": "none"})
         )
         pdf_doc = pymupdf.open()
         try:
@@ -334,6 +339,22 @@ def run_batch_job(
     # Mode B: Convert each file independently in parallel
     used_stems: set[str] = set()
     stems = [_unique_stem(Path(orig_name).stem, used_stems) for _, _, orig_name in files_map]
+    used_output_names: set[str] = set()
+    isolate_items = len(files_map) > 1
+
+    def _claim_unique_out_path(src_file: Path) -> Path:
+        base_name = src_file.name
+        if base_name.lower() not in used_output_names:
+            used_output_names.add(base_name.lower())
+            return job_out_dir / base_name
+        p_stem = src_file.stem
+        p_suf = src_file.suffix
+        n = 2
+        while f"{p_stem}_{n}{p_suf}".lower() in used_output_names:
+            n += 1
+        cand = f"{p_stem}_{n}{p_suf}"
+        used_output_names.add(cand.lower())
+        return job_out_dir / cand
 
     def _run_item(idx: int, fid: str, src_path: Path, orig_name: str, stem: str) -> Tuple[int, List[Path], str, Optional[str], int, bool]:
         if _is_cancelled():
@@ -343,13 +364,35 @@ def run_batch_job(
         with job_lock:
             job.results[idx].status = "processing"
         _emit()
+        stage_dir: Optional[Path] = None
         try:
-            outs, eng = convert_single_file(src_path, orig_name, job_out_dir, stem, item_opts)
+            target_dir = job_out_dir
+            if isolate_items:
+                stage_dir = job_out_dir / f".stage_{idx:04d}"
+                stage_dir.mkdir(parents=True, exist_ok=True)
+                target_dir = stage_dir
+            outs, eng = convert_single_file(src_path, orig_name, target_dir, stem, item_opts)
+            if stage_dir is not None and outs:
+                final_outs: List[Path] = []
+                with job_lock:
+                    for produced in outs:
+                        dest = _claim_unique_out_path(produced)
+                        os.replace(produced, dest)
+                        final_outs.append(dest)
+                outs = final_outs
             ms = int((time.perf_counter() - t0) * 1000)
             return idx, outs, eng, None, ms, False
         except Exception as exc:
             ms = int((time.perf_counter() - t0) * 1000)
             return idx, [], "", humanize_error(exc), ms, False
+        finally:
+            if stage_dir is not None:
+                try:
+                    for rem in stage_dir.iterdir():
+                        rem.unlink(missing_ok=True)
+                    stage_dir.rmdir()
+                except OSError:
+                    pass
 
     all_output_paths: List[Path] = []
 
@@ -384,8 +427,8 @@ def run_batch_job(
                     job.completed_files += 1
             _emit()
 
-    # Create ZIP bundle when there are 2+ output files
-    if len(all_output_paths) >= 2:
+    # Create ZIP bundle when there are 2+ output files and batch was not cancelled
+    if not _is_cancelled() and len(all_output_paths) >= 2:
         zip_path = job_out_dir / f"CopyShift_{job.job_id[:8]}.zip"
         with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
             for p in all_output_paths:
@@ -407,7 +450,7 @@ def run_batch_job(
             job.error = "Конвертация отменена пользователем."
         else:
             final_status = "done" if job.completed_files > 0 else "error"
-    if on_before_finish and job.completed_files > 0:
+    if on_before_finish and final_status != "cancelled" and job.completed_files > 0:
         on_before_finish(job)
     with job_lock:
         job.status = final_status

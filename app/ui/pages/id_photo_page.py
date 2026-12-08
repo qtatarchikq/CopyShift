@@ -100,6 +100,7 @@ class IdPhotoPage(QWidget):
         self._print_thread: Optional[QThread] = None
         self._gost_thread: Optional[QThread] = None
         self._gost_cancel_ev: Optional[threading.Event] = None
+        self._ai_cancel_ev: Optional[threading.Event] = None
         self._pending_gost_retrigger: Optional[bool] = None
 
         # Persisted 1:1 calibration & auto-fit preferences
@@ -563,6 +564,8 @@ class IdPhotoPage(QWidget):
 
         if self._gost_cancel_ev is not None:
             self._gost_cancel_ev.set()
+        if self._ai_cancel_ev is not None:
+            self._ai_cancel_ev.set()
 
         self._src_path = path
         self._nobg_path = None
@@ -1064,27 +1067,40 @@ class IdPhotoPage(QWidget):
             self._btn_auto_gost.setEnabled(False)
             self._ai_hint.setText("ONNX Runtime недоступен в текущей сборке.")
 
+    def _sync_bg_swatch_checks(self) -> None:
+        active_key = self._canvas.bg_color if self._canvas.bg_replace else "orig"
+        for k, btn in self._bg_swatches.items():
+            btn.setChecked(k == active_key)
+
     def _select_bg_swatch(self, key: str, silent: bool = False) -> None:
         if key == "orig":
-            for k, btn in self._bg_swatches.items():
-                btn.setChecked(k == "orig")
             self._canvas.bg_replace = False
+            self._sync_bg_swatch_checks()
             self._canvas.refresh_preview()
             self._refresh_live_gost_hud()
             return
 
         if self._src_path is None:
-            for k, btn in self._bg_swatches.items():
-                btn.setChecked(k == "orig")
+            self._sync_bg_swatch_checks()
             if not silent:
                 self.toast_requested.emit("Сначала выберите портретное фото", "warning")
             return
 
+        cur_model = str(self._cmb_ai_model.currentData() or DEFAULT_BG_MODEL)
+        has_cached = bool(self._nobg_path and self._nobg_path.is_file() and self._nobg_model_id == cur_model)
+        if not has_cached and not silent:
+            if self._ai_busy:
+                self._sync_bg_swatch_checks()
+                return
+            if not is_onnx_available():
+                self._sync_bg_swatch_checks()
+                self.toast_requested.emit("ONNX Runtime недоступен в текущей сборке.", "warning")
+                return
+
         for k, btn in self._bg_swatches.items():
             btn.setChecked(k == key)
         self._canvas.bg_color = key
-        cur_model = str(self._cmb_ai_model.currentData() or DEFAULT_BG_MODEL)
-        if self._nobg_path and self._nobg_path.is_file() and self._nobg_model_id == cur_model:
+        if has_cached:
             self._canvas.bg_replace = True
             self._canvas.refresh_preview()
             self._refresh_live_gost_hud()
@@ -1098,11 +1114,20 @@ class IdPhotoPage(QWidget):
         col = QColorDialog.getColor(QColor(self._canvas.bg_color), self, "Выберите цвет фона")
         if col.isValid():
             hex_c = col.name().upper()
+            cur_model = str(self._cmb_ai_model.currentData() or DEFAULT_BG_MODEL)
+            has_cached = bool(self._nobg_path and self._nobg_path.is_file() and self._nobg_model_id == cur_model)
+            if not has_cached:
+                if self._ai_busy:
+                    self._sync_bg_swatch_checks()
+                    return
+                if not is_onnx_available():
+                    self._sync_bg_swatch_checks()
+                    self.toast_requested.emit("ONNX Runtime недоступен в текущей сборке.", "warning")
+                    return
             for btn in self._bg_swatches.values():
                 btn.setChecked(False)
             self._canvas.bg_color = hex_c
-            cur_model = str(self._cmb_ai_model.currentData() or DEFAULT_BG_MODEL)
-            if self._nobg_path and self._nobg_path.is_file() and self._nobg_model_id == cur_model:
+            if has_cached:
                 self._canvas.bg_replace = True
                 self._canvas.refresh_preview()
                 self._refresh_live_gost_hud()
@@ -1127,8 +1152,10 @@ class IdPhotoPage(QWidget):
         self._ai_progress.setVisible(True)
         self._ai_progress.setValue(10)
 
+        cancel_ev = threading.Event()
+        self._ai_cancel_ev = cancel_ev
         thread = QThread(self)
-        worker = _AiCutoutWorker(self._core, self._src_path, model_id)
+        worker = _AiCutoutWorker(self._core, self._src_path, model_id, cancel_event=cancel_ev)
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
         worker.progress.connect(self._on_ai_progress)
@@ -1157,6 +1184,7 @@ class IdPhotoPage(QWidget):
         self._ai_progress.setVisible(False)
         self._refresh_ai_models_ui()
         if self._src_path != src_path:
+            self._sync_bg_swatch_checks()
             return
         self._nobg_path = rgba_path
         self._nobg_model_id = model_id
@@ -1167,11 +1195,11 @@ class IdPhotoPage(QWidget):
                 rgba_copy = im.convert("RGBA")
             self._canvas.bg_replace = True
             self._canvas.set_ai_rgba(rgba_copy)
-            for k, btn in self._bg_swatches.items():
-                btn.setChecked(k == self._canvas.bg_color)
+            self._sync_bg_swatch_checks()
             self._refresh_live_gost_hud()
             self.toast_requested.emit("Фон успешно вырезан! Теперь можно мгновенно менять цвет фона.", "success")
         except Exception as exc:
+            self._sync_bg_swatch_checks()
             self.toast_requested.emit(f"Ошибка отображения маски: {exc}", "error")
 
     def _on_ai_failed(self, err: str) -> None:
@@ -1179,7 +1207,9 @@ class IdPhotoPage(QWidget):
         self._btn_ai_cut.setEnabled(True)
         self._btn_ai_cut.setText("Вырезать и заменить фон (ИИ)")
         self._ai_progress.setVisible(False)
-        self.toast_requested.emit(err, "error")
+        self._sync_bg_swatch_checks()
+        if err:
+            self.toast_requested.emit(err, "error")
 
     # ==== Build Request ====
     def _build_generate_request(self) -> IdPhotoGenerateRequest:
@@ -1308,6 +1338,8 @@ class IdPhotoPage(QWidget):
     def shutdown(self) -> None:
         if self._gost_cancel_ev is not None:
             self._gost_cancel_ev.set()
+        if self._ai_cancel_ev is not None:
+            self._ai_cancel_ev.set()
         safe_stop_thread(self._gost_thread, timeout_ms=3000)
         safe_stop_thread(self._ai_thread, timeout_ms=3000)
         safe_stop_thread(self._gen_thread, timeout_ms=3000)

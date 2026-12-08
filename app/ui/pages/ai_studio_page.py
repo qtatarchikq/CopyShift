@@ -92,6 +92,7 @@ class AiStudioPage(QWidget):
         self._cancel_event: Optional[threading.Event] = None
         self._worker_thread: Optional[QThread] = None
         self._worker_obj: Optional[_GenericWorker] = None
+        self._pending_on_done: Optional[Callable[[Any], None]] = None
 
         self._bg_color: str = "#FFFFFF"
         self._bg_swatches: Dict[str, QPushButton] = {}
@@ -222,6 +223,7 @@ class AiStudioPage(QWidget):
         self._canvas_stack = QStackedWidget()
         self._ba_canvas = BeforeAfterCanvas(self._palette)
         self._ba_canvas.files_dropped.connect(self.add_paths)
+        self._ba_canvas.zoom_changed.connect(self._on_canvas_zoom_changed)
         self._quad_canvas = ScanQuadCanvas(self._palette)
         self._quad_canvas.files_dropped.connect(self.add_paths)
         self._quad_canvas.corners_changed.connect(self._on_quad_edited)
@@ -862,6 +864,8 @@ class AiStudioPage(QWidget):
                     act_btn.setText("Готова ✓")
                     act_btn.setObjectName("SecondaryBtn")
                     act_btn.setEnabled(False)
+                if self._busy:
+                    act_btn.setEnabled(False)
 
                 rl.addLayout(info_col, 1)
                 rl.addWidget(status_pill, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -1199,7 +1203,10 @@ class AiStudioPage(QWidget):
 
     def _toggle_zoom(self) -> None:
         z = self._ba_canvas.toggle_zoom_100()
-        self._btn_zoom.setText("Вписать" if z else "Лупа 200%")
+        self._on_canvas_zoom_changed(z)
+
+    def _on_canvas_zoom_changed(self, zoomed: bool) -> None:
+        self._btn_zoom.setText("Вписать" if zoomed else "Лупа 200%")
 
     def _update_cta_text(self) -> None:
         n = len(self._files)
@@ -1242,12 +1249,13 @@ class AiStudioPage(QWidget):
         self._prog_bar.setVisible(True)
         self._btn_cancel.setVisible(True)
 
+        self._pending_on_done = on_done
         thread = QThread(self)
         worker = _GenericWorker(fn)
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
         worker.progress.connect(self._on_worker_progress)
-        worker.finished.connect(lambda res: self._on_worker_done(res, on_done))
+        worker.finished.connect(self._on_worker_done)
         worker.failed.connect(self._on_worker_failed)
         worker.cancelled.connect(self._on_worker_cancelled)
         for sig in (worker.finished, worker.failed, worker.cancelled):
@@ -1267,6 +1275,7 @@ class AiStudioPage(QWidget):
     def shutdown(self) -> None:
         if self._cancel_event is not None:
             self._cancel_event.set()
+        self._pending_on_done = None
         safe_stop_thread(self._worker_thread, timeout_ms=4000)
         self._worker_thread = None
         self._worker_obj = None
@@ -1276,6 +1285,7 @@ class AiStudioPage(QWidget):
     def _finish_busy_state(self) -> None:
         self._busy = False
         self._cancel_event = None
+        self._pending_on_done = None
         self._btn_run.setEnabled(True)
         self._btn_detect_corners.setEnabled(True)
         self._prog_lbl.setVisible(False)
@@ -1298,9 +1308,11 @@ class AiStudioPage(QWidget):
         elif st.get("detail"):
             self._prog_lbl.setText(str(st["detail"]))
 
-    def _on_worker_done(self, res: Any, callback: Callable[[Any], None]) -> None:
+    def _on_worker_done(self, res: Any) -> None:
+        cb = self._pending_on_done
         self._finish_busy_state()
-        callback(res)
+        if cb is not None:
+            cb(res)
 
     def _on_worker_failed(self, err: str) -> None:
         self._finish_busy_state()
@@ -1346,6 +1358,7 @@ class AiStudioPage(QWidget):
                 self.toast_requested.emit(f"Углы документа найдены (уверенность {int(conf * 100)}%). Можно поправить мышью.", "success")
             else:
                 self.toast_requested.emit("Чёткие границы листа не обнаружены — выставлена рамка по краям, поправьте углы вручную.", "warning")
+            self.refresh_models_ui()
 
         self._start_worker(_job, _done, "Ищем 4 угла документа (DocAligner)…", cancel_ev=cancel_ev)
 
@@ -1357,6 +1370,7 @@ class AiStudioPage(QWidget):
         paths = list(self._files)
         mode = self._mode
         active_path = self._active_file()
+        scan_auto_persp = self._chk_scan_persp.isChecked()
         cancel_ev = threading.Event()
 
         if mode == "bg":
@@ -1412,7 +1426,7 @@ class AiStudioPage(QWidget):
 
         def _done(res: AiBatchResult) -> None:
             self._last_result = res
-            if mode == "scan" and isinstance(res.extra.get("corners"), dict):
+            if mode == "scan" and scan_auto_persp and isinstance(res.extra.get("corners"), dict):
                 self._corners_map.update(res.extra["corners"])
 
             # Map outputs back to preview cache for active Before/After comparison (including multi-page merged scan PDFs!)

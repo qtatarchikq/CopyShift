@@ -52,7 +52,8 @@ def load_image(src_path: Path, dpi: int = 300) -> Image.Image:
         pdf_doc = pymupdf.open("pdf", pdf_bytes)
         try:
             page = pdf_doc[0]
-            scale = max(1.0, dpi / 72.0)
+            max_dim = max(1.0, float(page.rect.width), float(page.rect.height))
+            scale = max(0.05, min(max(1.0, dpi / 72.0), 8192.0 / max_dim))
             pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=True)
             img = Image.frombytes("RGBA", [pix.width, pix.height], pix.samples)
             del pix
@@ -145,7 +146,7 @@ def flatten_to_rgb(img: Image.Image, bg_color: Tuple[int, int, int] = (255, 255,
             gray8.close()
     if img.mode in ("L", "CMYK", "1"):
         return img.convert("RGB")
-    if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+    if img.mode in ("RGBA", "LA", "PA", "RGBa") or (img.mode == "P" and "transparency" in img.info):
         rgba = img.convert("RGBA")
         try:
             background = Image.new("RGB", rgba.size, bg_color)
@@ -274,7 +275,7 @@ def _resolve_page_rect_pt(
 ) -> Tuple[float, float]:
     if page_size == "original":
         scale = 72.0 / max(72, dpi)
-        return img_w * scale, img_h * scale
+        return max(1.0, img_w * scale), max(1.0, img_h * scale)
 
     w_mm, h_mm = PAGE_SIZES_MM.get(page_size, (210.0, 297.0))
     if page_size in ("a4_auto", "a3_auto", "photo_10x15"):
@@ -301,8 +302,8 @@ def append_image_page_to_pdf(
         page = pdf_doc.new_page(width=page_w, height=page_h)
 
         margin_pt = 0.0 if options.page_size == "original" else options.page_margin_mm * MM_TO_PT
-        avail_w = max(10.0, page_w - 2 * margin_pt)
-        avail_h = max(10.0, page_h - 2 * margin_pt)
+        avail_w = page_w if margin_pt <= 0 else max(1.0, page_w - 2 * margin_pt)
+        avail_h = page_h if margin_pt <= 0 else max(1.0, page_h - 2 * margin_pt)
 
         img_ratio = work_img.width / max(1, work_img.height)
         box_ratio = avail_w / avail_h
@@ -379,6 +380,24 @@ def _clear_image_info_metadata(img: Image.Image) -> None:
         img.info.pop(key, None)
 
 
+def _compatible_icc_profile(icc_bytes: Optional[bytes], mode: str) -> Optional[bytes]:
+    """Return icc_bytes only when its ICC header color space matches output image mode."""
+    if not icc_bytes or len(icc_bytes) < 20:
+        return None
+    space = icc_bytes[16:20]
+    if mode in ("RGB", "RGBA"):
+        return icc_bytes if space == b"RGB " else None
+    if mode == "CMYK":
+        return icc_bytes if space == b"CMYK" else None
+    if mode in ("L", "LA"):
+        return icc_bytes if space == b"GRAY" else None
+    return None
+
+
+def _has_alpha_channel(img: Image.Image) -> bool:
+    return img.mode in ("RGBA", "LA", "PA", "RGBa") or (img.mode == "P" and "transparency" in img.info)
+
+
 def convert_image_file(
     src_path: Path,
     out_dir: Path,
@@ -445,14 +464,20 @@ def convert_image_file(
             if not options.strip_metadata:
                 if exif_bytes:
                     save_kwargs["exif"] = exif_bytes
-                if icc_bytes and out_img.mode != "L":
-                    save_kwargs["icc_profile"] = icc_bytes
+                safe_icc = _compatible_icc_profile(icc_bytes, out_img.mode)
+                if safe_icc:
+                    save_kwargs["icc_profile"] = safe_icc
             out_img.save(out_path, **save_kwargs)
             return [out_path], "Pillow (JPEG)"
 
         if fmt == "png":
             out_path = out_dir / f"{stem}.png"
-            out_img = img.convert("RGB") if img.mode == "CMYK" else img
+            if img.mode in ("1", "L", "LA", "P", "RGB", "RGBA", "I;16", "I;16B"):
+                out_img = img
+            elif img.mode in ("PA", "RGBa"):
+                out_img = img.convert("RGBA")
+            else:
+                out_img = flatten_to_rgb(img)
             if options.strip_metadata:
                 _clear_image_info_metadata(out_img)
             png_kwargs: Dict[str, Any] = {
@@ -464,14 +489,20 @@ def convert_image_file(
             if not options.strip_metadata:
                 if exif_bytes:
                     png_kwargs["exif"] = exif_bytes
-                if icc_bytes and out_img.mode != "L":
-                    png_kwargs["icc_profile"] = icc_bytes
+                safe_icc = _compatible_icc_profile(icc_bytes, out_img.mode)
+                if safe_icc:
+                    png_kwargs["icc_profile"] = safe_icc
             out_img.save(out_path, **png_kwargs)
             return [out_path], "Pillow (PNG)"
 
         if fmt == "webp":
             out_path = out_dir / f"{stem}.webp"
-            out_img = img if img.mode in ("RGB", "RGBA", "L") else flatten_to_rgb(img)
+            if img.mode in ("RGB", "RGBA", "L"):
+                out_img = img
+            elif _has_alpha_channel(img):
+                out_img = img.convert("RGBA")
+            else:
+                out_img = flatten_to_rgb(img)
             if options.strip_metadata:
                 _clear_image_info_metadata(out_img)
             webp_kwargs: Dict[str, Any] = {
@@ -483,14 +514,20 @@ def convert_image_file(
             if not options.strip_metadata:
                 if exif_bytes:
                     webp_kwargs["exif"] = exif_bytes
-                if icc_bytes and out_img.mode != "L":
-                    webp_kwargs["icc_profile"] = icc_bytes
+                safe_icc = _compatible_icc_profile(icc_bytes, out_img.mode)
+                if safe_icc:
+                    webp_kwargs["icc_profile"] = safe_icc
             out_img.save(out_path, **webp_kwargs)
             return [out_path], "Pillow (WebP)"
 
         if fmt == "tiff":
             out_path = out_dir / f"{stem}.tiff"
-            out_img = img if img.mode in ("RGB", "RGBA", "L", "CMYK") else flatten_to_rgb(img)
+            if img.mode in ("RGB", "RGBA", "L", "CMYK"):
+                out_img = img
+            elif _has_alpha_channel(img):
+                out_img = img.convert("RGBA")
+            else:
+                out_img = flatten_to_rgb(img)
             if options.strip_metadata:
                 _clear_image_info_metadata(out_img)
             tiff_kwargs: Dict[str, Any] = {
@@ -501,8 +538,9 @@ def convert_image_file(
             if not options.strip_metadata:
                 if exif_bytes:
                     tiff_kwargs["exif"] = exif_bytes
-                if icc_bytes and out_img.mode != "L":
-                    tiff_kwargs["icc_profile"] = icc_bytes
+                safe_icc = _compatible_icc_profile(icc_bytes, out_img.mode)
+                if safe_icc:
+                    tiff_kwargs["icc_profile"] = safe_icc
             out_img.save(out_path, **tiff_kwargs)
             return [out_path], "Pillow (TIFF)"
 
@@ -514,7 +552,15 @@ def convert_image_file(
 
         if fmt == "ico":
             out_path = out_dir / f"{stem}.ico"
-            out_img = img.convert("RGBA")
+            if img.mode in ("I;16", "I;16B", "I;16L", "I;16N", "I", "F"):
+                norm_rgb = flatten_to_rgb(img)
+                try:
+                    out_img = norm_rgb.convert("RGBA")
+                finally:
+                    if norm_rgb is not img:
+                        norm_rgb.close()
+            else:
+                out_img = img.convert("RGBA")
             # Downscale to max 256px BEFORE squaring to avoid allocating a huge temporary RGBA canvas
             out_img.thumbnail((256, 256), Image.Resampling.LANCZOS)
             side = max(16, max(out_img.width, out_img.height))
@@ -530,15 +576,21 @@ def convert_image_file(
         if fmt == "avif":
             if is_avif_save_available():
                 out_path = out_dir / f"{stem}.avif"
-                out_img = img if img.mode in ("RGB", "RGBA") else flatten_to_rgb(img)
+                if img.mode in ("RGB", "RGBA"):
+                    out_img = img
+                elif _has_alpha_channel(img):
+                    out_img = img.convert("RGBA")
+                else:
+                    out_img = flatten_to_rgb(img)
                 if options.strip_metadata:
                     _clear_image_info_metadata(out_img)
                 avif_kwargs: Dict[str, Any] = {"format": "AVIF", "quality": options.quality}
                 if not options.strip_metadata:
                     if exif_bytes:
                         avif_kwargs["exif"] = exif_bytes
-                    if icc_bytes:
-                        avif_kwargs["icc_profile"] = icc_bytes
+                    safe_icc = _compatible_icc_profile(icc_bytes, out_img.mode)
+                    if safe_icc:
+                        avif_kwargs["icc_profile"] = safe_icc
                 out_img.save(out_path, **avif_kwargs)
                 return [out_path], "Pillow (AVIF)"
             raise ValueError("Кодирование в AVIF недоступно — используйте WebP или JPG.")
@@ -553,8 +605,9 @@ def convert_image_file(
                 if not options.strip_metadata:
                     if exif_bytes:
                         heif_kwargs["exif"] = exif_bytes
-                    if icc_bytes:
-                        heif_kwargs["icc_profile"] = icc_bytes
+                    safe_icc = _compatible_icc_profile(icc_bytes, out_img.mode)
+                    if safe_icc:
+                        heif_kwargs["icc_profile"] = safe_icc
                 out_img.save(out_path, **heif_kwargs)
                 return [out_path], "pillow-heif"
             raise ValueError("Кодирование в HEIC недоступно — установите pillow-heif.")

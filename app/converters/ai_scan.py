@@ -328,7 +328,9 @@ def clean_scan_image(
             lo = float(np.percentile(lum, 2.0))
             hi = float(np.percentile(lum, 86.0))
             if hi - lo < 22.0:
-                hi = min(255.0, lo + 40.0)
+                lo = max(0.0, hi - 40.0)
+                if hi - lo < 22.0:
+                    hi = min(255.0, lo + 40.0)
             stretched = (lum - lo) / max(1.0, hi - lo)
             del lum
             # Push light paper >= 0.85 straight to pure 255 white (saves laser toner!)
@@ -495,4 +497,7 @@ def save_scans_merged_pdf(
         pdf_doc.save(str(out_path), garbage=4, deflate=True)
     finally:
         pdf_doc.close()
+        from app.converters.pdf_tools import release_pdf_memory
+
+        release_pdf_memory()
     return out_path

@@ -24,6 +24,7 @@ from app.converters.ai_models import (
     DEFAULT_FACE_MESH_MODEL,
     get_onnx_session,
 )
+from app.converters.images import flatten_to_rgb
 
 # Verified MediaPipe 478-point Face Landmarker indices
 _LM_FOREHEAD_TOP = 10
@@ -161,7 +162,7 @@ def detect_faces_yunet(
     pad_w = ((det_w - 1) // 32 + 1) * 32
     pad_h = ((det_h - 1) // 32 + 1) * 32
 
-    work = rgb_img if rgb_img.mode == "RGB" else rgb_img.convert("RGB")
+    work = flatten_to_rgb(rgb_img)
     resized = work.resize((det_w, det_h), Image.Resampling.BILINEAR) if (det_w, det_h) != (src_w, src_h) else work
     try:
         arr = np.asarray(resized, dtype=np.float32)  # RGB [0..255]
@@ -284,7 +285,7 @@ def _run_face_mesh_roi(
     e = inv_scale * cos_t
     f = cy - d * half - e * half
 
-    work = rgb_img if rgb_img.mode == "RGB" else rgb_img.convert("RGB")
+    work = flatten_to_rgb(rgb_img)
     crop = work.transform(
         (out_size, out_size),
         Image.Transform.AFFINE,
@@ -657,9 +658,13 @@ def _is_top_border_uniform_light(rgb_img: Optional[Image.Image]) -> bool:
         return False
     strip_h = max(4, min(14, h // 24))
     crop = rgb_img.crop((0, 0, w, strip_h))
+    flat = None
     try:
-        arr = np.asarray(crop.convert("RGB"), dtype=np.float32)
+        flat = flatten_to_rgb(crop)
+        arr = np.asarray(flat, dtype=np.float32)
     finally:
+        if flat is not None and flat is not crop:
+            flat.close()
         crop.close()
     return bool(float(arr.mean()) >= 232.0 and float(arr.std()) <= 15.0)
 
@@ -977,30 +982,45 @@ def solve_gost_framing(
     uniform_bg_safe = _is_top_border_uniform_light(rgb_img)
 
     # 5. Smart edge-gap closure (bottom cut-off OR rotated top/side corner sliver when bg_replace=False):
-    #    If modestly increasing zoom within strict legal [head_min_mm, head_max_mm] & [top_min_mm, top_max_mm]
-    #    closes exposed source borders without violating GOST, do so automatically!
+    #    If modestly increasing zoom within strict legal [head_min_mm, head_max_mm], [top_min_mm, top_max_mm],
+    #    [eye_min_bot, eye_max_bot] & face_width_max_mm closes exposed borders without violating GOST, do so!
     t_gap, s_gap, b_gap = _frame_edge_gaps_mm(sw, sh, w_mm, h_mm, zoom, pan_x, pan_y, fine_angle)
-    need_cover = (b_gap > 0.4) or ((not bg_replace) and (not uniform_bg_safe) and max(t_gap, s_gap) > 0.35)
+    bg_is_safe = bool(bg_replace or uniform_bg_safe)
+    need_cover = (b_gap > 0.4) or ((not bg_is_safe) and max(t_gap, s_gap) > 0.35)
     if need_cover and head_h_px * base_scale_mm * zoom < head_max_mm - 0.15:
         cur_head = head_h_px * base_scale_mm * zoom
-        max_boost = head_max_mm / max(1.0, cur_head)
-        best_state = (max(t_gap, s_gap, b_gap), zoom, pan_x, pan_y)
-        # Try 6 smooth steps up to head_max_mm to find minimal zoom that eliminates corner slivers cleanly
-        for step_i in range(1, 7):
+        max_head_allowed = head_max_mm
+        if fw_max is not None and biometrics.face_width_px > 1.0:
+            max_scale_by_w = (float(fw_max) - 0.15) / biometrics.face_width_px
+            max_head_allowed = min(max_head_allowed, max_scale_by_w * head_h_px)
+        max_boost = max(1.0, max_head_allowed / max(1.0, cur_head))
+        init_score = b_gap if bg_is_safe else max(t_gap, s_gap, b_gap)
+        best_state = (init_score, zoom, pan_x, pan_y)
+        top_candidates = (
+            (target_top_mm, min(top_max_mm, target_top_mm + b_gap * 0.5), top_max_mm, top_min_mm)
+            if bg_is_safe
+            else (target_top_mm, max(top_min_mm, target_top_mm - t_gap * 0.5), top_min_mm, top_max_mm)
+        )
+        # Try 0..6 smooth steps up to legal head/face-width ceiling
+        for step_i in range(0, 7):
             frac = step_i / 6.0
             cand_zoom = max(0.5, min(5.0, zoom * (1.0 + (max_boost - 1.0) * frac)))
             cand_eff = base_scale_mm * cand_zoom
-            # Try ideal top margin and legal top_min_mm (slight upward shift closes top sliver)
-            for cand_top in (target_top_mm, max(top_min_mm, target_top_mm - t_gap * 0.5), top_min_mm):
+            for cand_top in top_candidates:
+                if cand_top < top_min_mm - 1e-6 or cand_top > top_max_mm + 1e-6:
+                    continue
                 cand_cy = cand_top - cand_eff * crown_ry
+                cand_eye_bot = h_mm - (cand_cy + cand_eff * eye_ry)
+                if cand_eye_bot < eye_min_bot - 0.05 or cand_eye_bot > eye_max_bot + 0.05:
+                    continue
                 cand_cx = w_mm / 2.0 - cand_eff * axis_rx
                 cand_px = max(-1.8, min(1.8, cand_cx / w_mm - 0.5))
                 cand_py = max(-1.8, min(1.8, cand_cy / h_mm - 0.5))
                 ct, cs, cb = _frame_edge_gaps_mm(sw, sh, w_mm, h_mm, cand_zoom, cand_px, cand_py, fine_angle)
-                cand_max = max(ct, cs, cb)
-                if cand_max < best_state[0] - 0.05:
-                    best_state = (cand_max, cand_zoom, cand_px, cand_py)
-                    if cand_max <= 0.15:
+                cand_score = cb if bg_is_safe else max(ct, cs, cb)
+                if cand_score < best_state[0] - 0.05:
+                    best_state = (cand_score, cand_zoom, cand_px, cand_py)
+                    if cand_score <= 0.15:
                         break
             if best_state[0] <= 0.15:
                 break

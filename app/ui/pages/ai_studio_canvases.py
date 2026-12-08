@@ -119,6 +119,7 @@ class BeforeAfterCanvas(QWidget):
     """60fps QPainter interactive split-curtain До/После viewport with checkerboard & zoom."""
 
     files_dropped = Signal(list)
+    zoom_changed = Signal(bool)
 
     def __init__(self, palette: ThemePalette, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -156,6 +157,7 @@ class BeforeAfterCanvas(QWidget):
         self._zoom = 1.0
         self._zoom_100 = False
         self._pan = QPointF(0.0, 0.0)
+        self.zoom_changed.emit(False)
         self.update()
 
     def set_after(self, pm: Optional[QPixmap]) -> None:
@@ -178,6 +180,7 @@ class BeforeAfterCanvas(QWidget):
         self._zoom = 1.0
         self._zoom_100 = False
         self._pan = QPointF(0.0, 0.0)
+        self.zoom_changed.emit(False)
         self.update()
 
     def _compute_image_rect(self) -> QRectF:
@@ -369,7 +372,13 @@ class BeforeAfterCanvas(QWidget):
         if self._dragging_pan:
             delta = pos - self._last_pos
             self._last_pos = pos
-            self._pan += delta
+            rect = self._compute_image_rect()
+            max_x = max(0.0, (rect.width() - self.width() + 44.0) / 2.0)
+            max_y = max(0.0, (rect.height() - self.height() + 44.0) / 2.0)
+            self._pan = QPointF(
+                max(-max_x, min(max_x, self._pan.x() + delta.x())),
+                max(-max_y, min(max_y, self._pan.y() + delta.y())),
+            )
             self.update()
             event.accept()
             return
@@ -392,11 +401,16 @@ class BeforeAfterCanvas(QWidget):
         if self._before_pm is None:
             return
         delta = event.angleDelta().y()
+        if delta == 0:
+            return
         factor = 1.12 if delta > 0 else 1.0 / 1.12
         self._zoom = max(1.0, min(5.0, self._zoom * factor))
         if self._zoom <= 1.01:
             self._pan = QPointF(0.0, 0.0)
             self._zoom_100 = False
+        else:
+            self._zoom_100 = True
+        self.zoom_changed.emit(self._zoom_100)
         self.update()
         event.accept()
 
@@ -405,7 +419,7 @@ class BeforeAfterCanvas(QWidget):
             event.acceptProposedAction()
 
     def dropEvent(self, event: QDropEvent) -> None:
-        paths = [Path(u.toLocalFile()) for u in event.mimeData().urls() if u.isLocalFile()]
+        paths = [Path(u.toLocalFile()) for u in event.mimeData().urls() if u.isLocalFile() and u.toLocalFile()]
         if paths:
             self.files_dropped.emit(paths)
             event.acceptProposedAction()
@@ -597,7 +611,7 @@ class ScanQuadCanvas(QWidget):
             event.acceptProposedAction()
 
     def dropEvent(self, event: QDropEvent) -> None:
-        paths = [Path(u.toLocalFile()) for u in event.mimeData().urls() if u.isLocalFile()]
+        paths = [Path(u.toLocalFile()) for u in event.mimeData().urls() if u.isLocalFile() and u.toLocalFile()]
         if paths:
             self.files_dropped.emit(paths)
             event.acceptProposedAction()

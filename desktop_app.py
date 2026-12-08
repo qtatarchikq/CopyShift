@@ -183,27 +183,8 @@ def main() -> None:
                 return
             instance_guard = None
 
-    sweep_stale_temp()
-    init_logging(enable_faulthandler=True, install_hooks=True)
-
-    from PySide6.QtCore import Qt
-    from PySide6.QtWidgets import QApplication
-    from app.ui.main_window import CopyShiftMainWindow
-
-    install_qt_message_handler()
-
-    QApplication.setHighDpiScaleFactorRoundingPolicy(
-        Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
-    )
-    qt_app = QApplication(sys.argv)
-    qt_app.setApplicationName(APP_NAME)
-    qt_app.setApplicationVersion(APP_VERSION)
-    qt_app.setOrganizationName(APP_AUTHOR)
-
-    core = CopyShiftCore()
-    window = CopyShiftMainWindow(core)
-
     ipc_listener: Optional[LocalIPCListener] = None
+    core: Optional[CopyShiftCore] = None
     release_lock = threading.Lock()
     released_state = {"done": False}
 
@@ -220,46 +201,66 @@ def main() -> None:
         if guard_ref is not None:
             guard_ref.release()
 
-    def _safe_emit_ipc(paths: List[Path], focus: bool) -> None:
-        try:
-            window.ipc_ingest_received.emit(paths, focus)
-        except RuntimeError:
-            pass
-
-    def _safe_emit_watch(st, ent) -> None:
-        try:
-            window.watch_event_received.emit(st, ent)
-        except RuntimeError:
-            pass
-
-    def _safe_emit_update(st) -> None:
-        try:
-            window.update_event_received.emit(st)
-        except RuntimeError:
-            pass
-
-    def _safe_emit_exit() -> None:
-        try:
-            window.exit_requested.emit()
-        except RuntimeError:
-            pass
-
-    # Wire background services cleanly into Qt main thread via thread-safe Signals
-    core.watch_service.set_callback(_safe_emit_watch)
-    core.update_service.set_callbacks(
-        on_status_change=_safe_emit_update,
-        on_prepare_exit=_release_single_instance_now,
-        on_request_exit=_safe_emit_exit,
-    )
-
     try:
-        ipc_token = generate_ipc_token()
-        ipc_listener = LocalIPCListener(
-            token=ipc_token,
-            on_ingest=_safe_emit_ipc,
+        sweep_stale_temp()
+        init_logging(enable_faulthandler=True, install_hooks=True)
+
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QApplication
+        from app.ui.main_window import CopyShiftMainWindow
+
+        install_qt_message_handler()
+
+        QApplication.setHighDpiScaleFactorRoundingPolicy(
+            Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
         )
-        ipc_port = ipc_listener.start()
+        qt_app = QApplication(sys.argv)
+        qt_app.setApplicationName(APP_NAME)
+        qt_app.setApplicationVersion(APP_VERSION)
+        qt_app.setOrganizationName(APP_AUTHOR)
+
+        core = CopyShiftCore()
+        window = CopyShiftMainWindow(core)
+
+        def _safe_emit_ipc(paths: List[Path], focus: bool) -> None:
+            try:
+                window.ipc_ingest_received.emit(paths, focus)
+            except RuntimeError:
+                pass
+
+        def _safe_emit_watch(st, ent) -> None:
+            try:
+                window.watch_event_received.emit(st, ent)
+            except RuntimeError:
+                pass
+
+        def _safe_emit_update(st) -> None:
+            try:
+                window.update_event_received.emit(st)
+            except RuntimeError:
+                pass
+
+        def _safe_emit_exit() -> None:
+            try:
+                window.exit_requested.emit()
+            except RuntimeError:
+                pass
+
+        # Wire background services cleanly into Qt main thread via thread-safe Signals
+        core.watch_service.set_callback(_safe_emit_watch)
+        core.update_service.set_callbacks(
+            on_status_change=_safe_emit_update,
+            on_prepare_exit=_release_single_instance_now,
+            on_request_exit=_safe_emit_exit,
+        )
+
         if instance_guard is not None:
+            ipc_token = generate_ipc_token()
+            ipc_listener = LocalIPCListener(
+                token=ipc_token,
+                on_ingest=_safe_emit_ipc,
+            )
+            ipc_port = ipc_listener.start()
             instance_guard.publish(ipc_port, ipc_token)
 
         core.watch_service.start_if_auto_enabled()
@@ -277,7 +278,8 @@ def main() -> None:
         qt_app.exec()
     finally:
         _release_single_instance_now()
-        core.shutdown()
+        if core is not None:
+            core.shutdown()
         _cleanup_temp()
         shutdown_logging()
 

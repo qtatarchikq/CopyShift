@@ -48,11 +48,18 @@ class _AiCutoutWorker(QObject):
     finished = Signal(Path, Path, str)
     failed = Signal(str)
 
-    def __init__(self, core: CopyShiftCore, src_path: Path, model_id: str) -> None:
+    def __init__(
+        self,
+        core: CopyShiftCore,
+        src_path: Path,
+        model_id: str,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> None:
         super().__init__()
         self._core = core
         self._src_path = src_path
         self._model_id = model_id
+        self._cancel_event = cancel_event
 
     def run(self) -> None:
         try:
@@ -60,8 +67,11 @@ class _AiCutoutWorker(QObject):
                 self._src_path,
                 model_id=self._model_id,
                 on_progress=lambda st: self.progress.emit(st),
+                cancel_event=self._cancel_event,
             )
             self.finished.emit(self._src_path, rgba_path, self._model_id)
+        except InterruptedError:
+            self.failed.emit("")
         except Exception as exc:
             self.failed.emit(str(exc))
 
@@ -576,6 +586,8 @@ class IdPhotoCanvasWidget(QWidget):
         if self._display_pm is None:
             return
         delta = event.angleDelta().y()
+        if delta == 0:
+            return
         factor = 1.07 if delta > 0 else 1 / 1.07
         self.zoom = max(0.5, min(5.0, self.zoom * factor))
         self.user_interacted.emit()

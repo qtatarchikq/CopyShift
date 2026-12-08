@@ -58,6 +58,8 @@ def _draw_ruler_qpainter(
     shift_y_mm: float,
     mm_to_x: float,
     mm_to_y: float,
+    sheet_w_mm: float = 101.6,
+    sheet_h_mm: float = 152.4,
 ) -> None:
     col = QColor(65, 76, 92)
     pen = QPen(col, max(1.0, 0.20 * mm_to_x))
@@ -78,7 +80,18 @@ def _draw_ruler_qpainter(
             tx = (shift_x_mm + ruler.x0_mm + i * step_mm) * mm_to_x
             h = (1.8 if i % 2 == 0 else 1.0) * mm_to_y
             painter.drawLine(QPointF(tx, y - h), QPointF(tx, y + h * 0.35))
-        painter.drawText(QPointF(x1 + 2.0 * mm_to_x, y + 0.8 * mm_to_y), ruler.label)
+        text_w = float(painter.fontMetrics().horizontalAdvance(ruler.label))
+        right_bound = (shift_x_mm + sheet_w_mm - 2.0) * mm_to_x
+        left_bound = (shift_x_mm + 2.0) * mm_to_x
+        tx_pos = x1 + 2.0 * mm_to_x
+        ty_pos = y + 0.8 * mm_to_y
+        if tx_pos + text_w > right_bound:
+            sheet_cx = (shift_x_mm + sheet_w_mm / 2.0) * mm_to_x
+            tx_pos = max(left_bound, sheet_cx - text_w / 2.0)
+            ty_pos = y + 2.8 * mm_to_y
+            if ty_pos > (shift_y_mm + sheet_h_mm - 1.2) * mm_to_y:
+                ty_pos = max(2.0 * mm_to_y, y - 2.4 * mm_to_y)
+        painter.drawText(QPointF(tx_pos, ty_pos), ruler.label)
     else:
         x = (shift_x_mm + ruler.x0_mm) * mm_to_x
         y0 = (shift_y_mm + ruler.y0_mm) * mm_to_y
@@ -171,7 +184,16 @@ def print_id_photo_sheet(
         if control_ruler:
             ruler = compute_control_ruler_spec(layout)
             if ruler is not None:
-                _draw_ruler_qpainter(painter, ruler, shift_x, shift_y, mm_to_x, mm_to_y)
+                _draw_ruler_qpainter(
+                    painter,
+                    ruler,
+                    shift_x,
+                    shift_y,
+                    mm_to_x,
+                    mm_to_y,
+                    sheet_w_mm=layout.sheet_w_mm,
+                    sheet_h_mm=layout.sheet_h_mm,
+                )
     finally:
         painter.end()
     return True
@@ -266,7 +288,8 @@ def print_calibration_test_sheet(
 
         # 50×50 mm reference square
         qw, qh = 50.0 * sx, 50.0 * sy
-        qx0, qy0 = (sw - qw) / 2.0, by0 + bh + 10.0
+        gap_box = 6.5 if sh <= 155.0 else 10.0
+        qx0, qy0 = (sw - qw) / 2.0, by0 + bh + gap_box
         painter.setPen(QPen(ink, max(1.2, 0.28 * mm_to_x)))
         painter.drawRect(QRectF(qx0 * mm_to_x, qy0 * mm_to_y, qw * mm_to_x, qh * mm_to_y))
         painter.drawText(QPointF((qx0 + 6.0) * mm_to_x, (qy0 + 8.0) * mm_to_y), "50.0 × 50.0 мм")
@@ -275,7 +298,7 @@ def print_calibration_test_sheet(
         h_nom = 80.0 if sw >= 96.0 else 60.0
         h_len = h_nom * sx
         rx0 = (sw - h_len) / 2.0
-        ry = min(sh - 12.0, qy0 + qh + 12.0)
+        ry = min(sh - 7.5, max(qy0 + qh + 6.0, qy0 + qh + 8.5))
         painter.setPen(QPen(ink, max(1.0, 0.20 * mm_to_x)))
         painter.setFont(f_tick)
         painter.drawLine(QPointF(rx0 * mm_to_x, ry * mm_to_y), QPointF((rx0 + h_len) * mm_to_x, ry * mm_to_y))

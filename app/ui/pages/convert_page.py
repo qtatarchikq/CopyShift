@@ -860,6 +860,7 @@ class ConvertPage(QWidget):
         cols = self._preset_cols
         for idx, preset in enumerate(COPY_CENTER_PRESETS):
             btn = _PresetCardButton(preset, self._palette, self)
+            btn.set_selected(preset["id"] == self._active_preset_id)
             btn.clicked.connect(lambda _c, p=preset: self._apply_preset(p))
             self._preset_buttons[preset["id"]] = btn
             self._presets_grid.addWidget(btn, idx // cols, idx % cols)
@@ -895,8 +896,7 @@ class ConvertPage(QWidget):
 
         self._select_format(str(s.get("target_format") or "pdf"), user_triggered=False)
         self._chk_merge.setChecked(bool(s.get("merge_to_single_pdf", False)))
-        if s.get("merged_filename"):
-            self._edit_merged_name.setText(str(s["merged_filename"]))
+        self._edit_merged_name.setText(str(s.get("merged_filename") or "Документ_печать"))
         self._set_combo_value(self._cmb_dpi, int(s.get("dpi", 300)))
         self._set_combo_value(self._cmb_color, str(s.get("color_mode", "original")))
         self._sld_qual.setValue(int(s.get("quality", 92)))
@@ -966,6 +966,10 @@ class ConvertPage(QWidget):
 
     def _delete_custom_preset(self, preset_id: str) -> None:
         if delete_custom_preset(preset_id):
+            if preset_id == self._active_preset_id:
+                self._active_preset_id = None
+                self._active_preset_name = ""
+                self._sync_ui_state()
             self._rebuild_presets()
             self.toast_requested.emit("Сценарий удалён", "info")
 

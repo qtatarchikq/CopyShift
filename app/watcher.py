@@ -271,16 +271,15 @@ class WatchFolderService:
         cleaned_dir = (watch_dir or "").strip()
         resolved_dir: Optional[Path] = None
 
-        if enabled or cleaned_dir:
-            if enabled:
-                resolved_dir, err = validate_watch_directory(cleaned_dir)
-                if err:
-                    raise ValueError(err)
-            elif cleaned_dir:
-                cand, err = validate_watch_directory(cleaned_dir)
-                if err:
-                    raise ValueError(err)
-                resolved_dir = cand
+        if enabled:
+            resolved_dir, err = validate_watch_directory(cleaned_dir)
+            if err:
+                raise ValueError(err)
+        elif cleaned_dir:
+            try:
+                resolved_dir = Path(cleaned_dir).expanduser().resolve()
+            except OSError:
+                resolved_dir = Path(cleaned_dir)
 
         # Stop previous thread cleanly before updating configuration
         self.stop(persist=False)
@@ -352,18 +351,25 @@ class WatchFolderService:
             recursive = self._recursive
             self._seen = self._snapshot_existing(watch_dir, recursive)
             self._pending.clear()
-            self._stop_event.clear()
+            stop_event = threading.Event()
+            self._stop_event = stop_event
             self._running = True
             self._last_error = ""
-            t = threading.Thread(target=self._run_loop, name="copyshift-watch-folder", daemon=True)
+            t = threading.Thread(
+                target=self._run_loop,
+                args=(stop_event,),
+                name="copyshift-watch-folder",
+                daemon=True,
+            )
             self._thread = t
         t.start()
         self._emit(None)
 
     def stop(self, persist: bool = False) -> None:
-        self._stop_event.set()
         t: Optional[threading.Thread] = None
         with self._lock:
+            stop_event = self._stop_event
+            stop_event.set()
             t = self._thread
             self._thread = None
             self._running = False
@@ -374,8 +380,8 @@ class WatchFolderService:
             cfg["enabled"] = False
             save_watch_config(cfg)
 
-    def _run_loop(self) -> None:
-        while not self._stop_event.is_set():
+    def _run_loop(self, stop_event: threading.Event) -> None:
+        while not stop_event.is_set():
             with self._lock:
                 watch_dir = self._watch_dir
                 recursive = self._recursive
@@ -396,7 +402,7 @@ class WatchFolderService:
             ready_to_process: List[Tuple[Path, Tuple[int, int]]] = []
 
             for p in files:
-                if self._stop_event.is_set():
+                if stop_event.is_set():
                     break
                 try:
                     st = p.stat()
@@ -429,18 +435,19 @@ class WatchFolderService:
                     self._seen.pop(stale, None)
 
             for src_path, _ in ready_to_process:
-                if self._stop_event.is_set():
+                if stop_event.is_set():
                     break
-                self._process_single_file(src_path)
+                self._process_single_file(src_path, stop_event)
 
-            self._stop_event.wait(self._poll_interval)
+            stop_event.wait(self._poll_interval)
 
-    def _process_single_file(self, src_path: Path) -> None:
+    def _process_single_file(self, src_path: Path, stop_event: threading.Event) -> None:
         staging_dir = WORK_DIR / "watch_staging"
         staging_dir.mkdir(parents=True, exist_ok=True)
         stage_id = uuid.uuid4().hex[:10]
-        safe_name = sanitize_filename(src_path.name, f"file.{get_extension(src_path.name) or 'bin'}")
-        staged_path = staging_dir / f"{stage_id}_{safe_name}"
+        ext = get_extension(src_path.name) or "bin"
+        safe_stem = sanitize_filename(src_path.stem, "file")[:80]
+        staged_path = staging_dir / f"{stage_id}_{safe_stem}.{ext}"
 
         try:
             shutil.copy2(src_path, staged_path)
@@ -463,7 +470,7 @@ class WatchFolderService:
                 options=opts,
                 overrides={},
                 on_update=None,
-                cancel_event=self._stop_event,
+                cancel_event=stop_event,
             )
 
             entry: Optional[HistoryEntry] = None
@@ -475,6 +482,8 @@ class WatchFolderService:
                     self._last_file = src_path.name
                     self._last_time = now_str
                     self._last_error = ""
+            elif job.status == "cancelled" or stop_event.is_set():
+                pass
             else:
                 err_msg = (
                     (job.results[0].error if job.results else None)

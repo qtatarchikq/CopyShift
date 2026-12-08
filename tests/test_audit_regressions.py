@@ -1363,6 +1363,207 @@ def test_deep_pass2_audit_fixes() -> None:
     print("  [PASS] Deep Pass-2 audit fixes (lazy Dark Mode sync, dotted save names, BiRefNet sigmoid, poster PDF preview cap, recursive watch exclusions)")
 
 
+def test_pass3_audit_fixes() -> None:
+    """
+    Verify Pass-3 full 50-file codebase audit fixes:
+    1) router.sanitize_filename multi-dot Windows reserved device names & post-truncation strip
+    2) updater.parse_semver pre-release stripping & BOM-safe SHA256SUMS parsing
+    3) ai_models.compute_optimal_onnx_threads eco <= auto <= max on 24c/32t CPUs
+    4) ai_scan.clean_scan_image bw_scanner sparse page stays bright white (no solid black)
+    5) id_photo.render_cropped_id_photo 6000x8000 zoom=0.6 WYSIWYG parity (no 0.05 over-zoom clamp)
+    6) pdf_tools.impose_pdfs_onto_a4_sheets renders 100% of /Rotate 90 pages (no 50% clipping)
+    7) images.flatten_to_rgb PA transparency -> white & float mode 'F' -> PNG save
+    8) ipc.LocalIPCListener.stop() without start() returns immediately (no deadlock)
+    9) watcher.WatchFolderService per-thread stop_event isolation & stop on missing dir
+    10) NativePreviewDialog 2400px raster cap + Dark Mode QMenu/QMessageBox stylesheet rules
+    """
+    import numpy as np
+    import psutil
+    import pymupdf
+    from PIL import Image, ImageDraw
+
+    import app.config as app_config
+    from app.converters.ai_models import compute_optimal_onnx_threads
+    from app.converters.ai_scan import clean_scan_image
+    from app.converters.id_photo import render_cropped_id_photo
+    from app.converters.images import convert_image_file, flatten_to_rgb
+    from app.converters.pdf_tools import impose_pdfs_onto_a4_sheets
+    from app.converters.router import sanitize_filename
+    from app.ipc import LocalIPCListener
+    from app.models import ConversionOptions, IdPhotoGenerateRequest
+    from app.ui.theme import FLUENT_DARK_BLUE, build_stylesheet
+    from app.updater import parse_semver, parse_sha256_for_file
+    from app.watcher import WatchFolderService
+
+    # 1. sanitize_filename Windows reserved names & trailing space/dot after truncation
+    assert sanitize_filename("CON.a.pdf").startswith("_"), f"Reserved name bypassed: {sanitize_filename('CON.a.pdf')}"
+    assert sanitize_filename("NUL.1.2").startswith("_")
+    long_clean = sanitize_filename("a" * 139 + " .pdf")
+    assert not long_clean.endswith((" ", ".")), f"Trailing space/dot after truncation: {long_clean!r}"
+
+    # 2. parse_semver pre-release & BOM-safe SHA256SUMS
+    assert parse_semver("v2.4-rc1") == (2, 4, 0), f"Unexpected semver: {parse_semver('v2.4-rc1')}"
+    digest = "a" * 64
+    assert parse_sha256_for_file("\ufeff" + digest + "  X.exe\n", "X.exe") == digest
+
+    # 3. compute_optimal_onnx_threads on high-core CPUs (24 physical / 32 logical)
+    orig_cpu_count = psutil.cpu_count
+    try:
+        psutil.cpu_count = lambda logical=True: 32 if logical else 24  # type: ignore[assignment]
+        t_eco = compute_optimal_onnx_threads("eco")
+        t_auto = compute_optimal_onnx_threads("auto")
+        t_max = compute_optimal_onnx_threads("max")
+        assert 1 <= t_eco <= t_auto <= t_max, f"Broken thread ordering on 24c/32t: {t_eco}, {t_auto}, {t_max}"
+    finally:
+        psutil.cpu_count = orig_cpu_count  # type: ignore[assignment]
+
+    # 4. bw_scanner on sparse page (<1% ink) stays white instead of collapsing to solid black
+    sparse = Image.new("RGB", (400, 600), (245, 245, 242))
+    draw = ImageDraw.Draw(sparse)
+    draw.rectangle((40, 40, 120, 60), fill=(20, 20, 20))  # ~0.67% dark ink
+    cleaned = clean_scan_image(sparse, mode="bw_scanner", strength=0.85, sharpen=False)
+    try:
+        mean_lum = float(np.asarray(cleaned, dtype=np.float32).mean())
+        assert mean_lum > 200.0, f"Sparse bw_scanner page collapsed to black (mean={mean_lum:.1f})"
+    finally:
+        cleaned.close()
+        sparse.close()
+
+    with tempfile.TemporaryDirectory(prefix="cs_pass3_") as td:
+        root = Path(td)
+
+        # 5. id_photo render_cropped_id_photo 6000x8000 at zoom=0.6 (no 0.05 clamp over-zoom)
+        hi_path = root / "hi_48mp.png"
+        hi_img = Image.new("RGB", (6000, 8000), (255, 255, 255))
+        ImageDraw.Draw(hi_img).rectangle((1000, 2000, 5000, 6000), fill=(20, 20, 20))
+        hi_img.save(hi_path, format="PNG", compress_level=1)
+        hi_img.close()
+        req = IdPhotoGenerateRequest(
+            file_id="hi",
+            preset_id="3x4",
+            zoom=0.6,
+            dpi=300,
+        )
+        cropped = render_cropped_id_photo(hi_path, req)
+        try:
+            arr = np.asarray(cropped)
+            # Expected dark box width = 4000 * (354/6000) * 0.6 ~= 142 px (buggy 0.05 clamp gave 200 px!)
+            mid_row = arr[cropped.height // 2, :, 0]
+            dark_w = int((mid_row < 100).sum())
+            assert 125 <= dark_w <= 160, f"48MP photo over-zoomed (dark_w={dark_w}, expected ~142)"
+        finally:
+            cropped.close()
+
+        # 6. impose_pdfs_onto_a4_sheets on /Rotate 90 source page preserves >90% green area
+        rot_src = root / "rot90.pdf"
+        doc = pymupdf.open()
+        pg = doc.new_page(width=200, height=400)
+        pg.draw_rect(pg.rect, color=(0, 0.8, 0), fill=(0, 0.8, 0))
+        pg.set_rotation(90)
+        doc.save(str(rot_src))
+        doc.close()
+
+        imposed_out = root / "imposed_rot90.pdf"
+        opts = ConversionOptions(
+            target_format="pdf",
+            sheet_layout="passport_a4",
+            fit_mode="contain",
+            repeat_single_on_sheet=False,
+            auto_rotate_layout=False,
+            page_margin_mm=10,
+            sheet_gap_mm=10,
+        )
+        impose_pdfs_onto_a4_sheets([rot_src], imposed_out, opts)
+        imp_doc = pymupdf.open(str(imposed_out))
+        try:
+            pix = imp_doc[0].get_pixmap(dpi=72, alpha=False)
+            rgb = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, 3)
+            # Green pixels have G > 150 and R < 80; top half of A4 should be ~2:1 box (~538x269 pt)
+            green_px = int(((rgb[:, :, 1] > 150) & (rgb[:, :, 0] < 80)).sum())
+            # Expected contain area on A4 (595x842, margin 28.35, gap 28.35): cell ~538.6x378.4 -> 2:1 box = 538.6x269.3 = ~145k px
+            assert green_px > 125_000, f"Rotated PDF clipped in imposition (green_px={green_px}, expected ~145k)"
+        finally:
+            imp_doc.close()
+
+        # 7. PA transparency -> white & float mode 'F' -> PNG save
+        pa_img = Image.new("PA", (20, 20), (0, 0))
+        flat = flatten_to_rgb(pa_img)
+        try:
+            assert flat.getpixel((10, 10)) == (255, 255, 255), f"PA transparent flattened to {flat.getpixel((10, 10))}"
+        finally:
+            flat.close()
+            pa_img.close()
+
+        f_tif = root / "float32.tif"
+        f_img = Image.fromarray(np.full((32, 32), 0.5, dtype=np.float32), mode="F")
+        f_img.save(f_tif, format="TIFF")
+        f_img.close()
+        outs, _eng = convert_image_file(f_tif, root, "float32_out", "png", ConversionOptions(target_format="png"))
+        assert outs and outs[0].is_file()
+
+        # 8. LocalIPCListener.stop() before start() must not deadlock
+        listener = LocalIPCListener("tok_pass3", lambda _p, _f: None)
+        stop_t = threading.Thread(target=listener.stop, daemon=True)
+        stop_t.start()
+        stop_t.join(timeout=2.5)
+        assert not stop_t.is_alive(), "LocalIPCListener.stop() deadlocked when called before start()!"
+
+        # 9. WatchFolderService per-thread stop_event isolation & stop on missing dir
+        orig_s = app_config._SETTINGS_FILE
+        orig_out = app_config._CURRENT_OUTPUT_DIR
+        try:
+            app_config._SETTINGS_FILE = root / "watch_settings.json"
+            out_dir = root / "out_watch"
+            out_dir.mkdir()
+            w_dir = root / "in_watch"
+            w_dir.mkdir()
+            app_config._CURRENT_OUTPUT_DIR = out_dir
+            app_config.OUTPUT_DIR = out_dir
+
+            svc = WatchFolderService(poll_interval=0.2)
+            try:
+                svc.configure(enabled=True, watch_dir=str(w_dir))
+                old_ev = svc._stop_event
+                svc.configure(enabled=True, watch_dir=str(w_dir))
+                new_ev = svc._stop_event
+                assert old_ev is not new_ev, "Watcher reused shared _stop_event across restarts!"
+                assert old_ev.is_set(), "Old watcher stop_event was cleared on restart!"
+                assert not new_ev.is_set(), "New watcher stop_event should be active!"
+                # Disabling with a non-existent folder must succeed cleanly
+                svc.configure(enabled=False, watch_dir=str(root / "disappeared_usb_drive"))
+                assert svc.get_status().running is False
+            finally:
+                svc.stop(persist=False)
+        finally:
+            app_config._SETTINGS_FILE = orig_s
+            app_config._CURRENT_OUTPUT_DIR = orig_out
+            app_config.OUTPUT_DIR = orig_out
+
+        # 10. Offscreen GUI: NativePreviewDialog 2400px raster cap + Dark Mode QMenu/QMessageBox QSS
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        from app.ui.dialogs import NativePreviewDialog
+
+        _app = QApplication.instance() or QApplication(["test_pass3_ui"])
+        big_jpg = root / "big_5000x3000.jpg"
+        Image.new("RGB", (5000, 3000), (40, 120, 210)).save(big_jpg, format="JPEG", quality=70)
+        dlg = NativePreviewDialog(big_jpg)
+        try:
+            assert dlg._base_pixmap is not None and not dlg._base_pixmap.isNull()
+            assert max(dlg._base_pixmap.width(), dlg._base_pixmap.height()) <= 2400, (
+                f"Raster preview not capped at 2400px: {dlg._base_pixmap.size()}"
+            )
+        finally:
+            dlg.accept()
+        _app.processEvents()
+
+        dark_qss = build_stylesheet(FLUENT_DARK_BLUE)
+        assert "QMenu {" in dark_qss, "Dark Mode QMenu styling missing!"
+        assert "QMessageBox QPushButton" in dark_qss, "Dark Mode QMessageBox button styling missing!"
+
+    print("  [PASS] Pass-3 audit fixes (CON.a.pdf, semver/BOM, 24c threads, bw_scanner white, 48MP ID photo, /Rotate 90 impose, PA/F modes, IPC stop, Watcher stop_event, 2400px preview & Dark QMenu)")
+
+
 if __name__ == "__main__":
     print("Running CopyShift v2.3.5 audit regression, 1:1 calibration, Smart GOST & memory-leak tests...")
     test_watcher_seen_pruning_no_leak()
@@ -1383,5 +1584,6 @@ if __name__ == "__main__":
     test_v235_tech_core_hardening()
     test_full_codebase_audit_fixes()
     test_deep_pass2_audit_fixes()
+    test_pass3_audit_fixes()
     test_ai_pipeline_memory_stability()
     print("ALL AUDIT REGRESSION TESTS PASSED!")

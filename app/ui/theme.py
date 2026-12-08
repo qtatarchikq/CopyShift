@@ -995,6 +995,52 @@ QDialog {{
     color: {p.text};
 }}
 
+QMessageBox QPushButton, QDialogButtonBox QPushButton {{
+    background-color: {p.surface};
+    color: {p.text};
+    {ctrl_bevel}
+    border-radius: 6px;
+    padding: 6px 14px;
+    min-width: 72px;
+    font-weight: 600;
+}}
+
+QMessageBox QPushButton:hover, QDialogButtonBox QPushButton:hover {{
+    background-color: {p.tile_hover};
+}}
+
+QMessageBox QPushButton:pressed, QDialogButtonBox QPushButton:pressed {{
+    background-color: {p.tile_bg};
+}}
+
+QMenu {{
+    background-color: {p.card_bg};
+    color: {p.text};
+    border: 1px solid {p.border_strong};
+    border-radius: 8px;
+    padding: 4px;
+}}
+
+QMenu::item {{
+    padding: 6px 18px;
+    border-radius: 4px;
+}}
+
+QMenu::item:selected {{
+    background-color: {p.accent_soft};
+    color: {p.accent_text};
+}}
+
+QMenu::item:disabled {{
+    color: {p.text_muted};
+}}
+
+QMenu::separator {{
+    height: 1px;
+    background: {p.hairline};
+    margin: 4px 6px;
+}}
+
 QToolTip {{
     background-color: {tooltip_bg};
     color: {tooltip_fg};

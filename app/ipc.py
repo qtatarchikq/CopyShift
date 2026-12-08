@@ -169,7 +169,7 @@ class _LocalIPCHandler(socketserver.StreamRequestHandler):
             return
         try:
             self.request.settimeout(3.0)
-            raw = self.rfile.readline(262144)
+            raw = self.rfile.readline(2 * 1024 * 1024)
             if not raw:
                 return
             payload = json.loads(raw.decode("utf-8"))
@@ -184,9 +184,12 @@ class _LocalIPCHandler(socketserver.StreamRequestHandler):
             paths: List[Path] = []
             if isinstance(raw_paths, list):
                 for item in raw_paths[:500]:
-                    p = Path(str(item))
-                    if p.exists():
-                        paths.append(p)
+                    try:
+                        p = Path(str(item))
+                        if p.exists():
+                            paths.append(p)
+                    except (OSError, ValueError):
+                        continue
             focus = bool(payload.get("focus", True))
             try:
                 srv._on_ingest(paths, focus)
@@ -232,13 +235,20 @@ class LocalIPCListener:
         return self.port
 
     def stop(self) -> None:
+        t = self._thread
+        self._thread = None
         try:
-            self._server.shutdown()
-            self._server.server_close()
+            if t is not None:
+                self._server.shutdown()
         except Exception:
             pass
-        if self._thread and self._thread.is_alive():
-            self._thread.join(timeout=1.5)
+        finally:
+            try:
+                self._server.server_close()
+            except Exception:
+                pass
+        if t is not None and t.is_alive():
+            t.join(timeout=1.5)
 
 
 def forward_to_running_instance(

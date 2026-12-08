@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
-from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
 
 from app.converters.ai_bg import composite_on_background, parse_hex_rgb, remove_background_to_rgba
 from app.converters.images import MM_TO_PT, flatten_to_rgb, load_image
@@ -610,7 +610,7 @@ def render_cropped_id_photo(
 
         src_w, src_h = rotated.size
         base_scale = max(out_w / max(1, src_w), out_h / max(1, src_h))
-        eff_scale = max(0.05, base_scale * float(req.zoom))
+        eff_scale = max(1e-5, base_scale * float(req.zoom))
         cx = out_w * (0.5 + float(req.pan_x))
         cy = out_h * (0.5 + float(req.pan_y))
         theta = math.radians(float(req.fine_angle))
@@ -715,6 +715,12 @@ def _draw_control_ruler_pil(
     min_h = max(2, int(round(1.0 * mm_to_px)))
     steps = int(round(ruler.nominal_mm / 5.0))
     step_mm = ruler.drawn_length_mm / max(1, steps)
+    font_px = max(10, int(round(6.5 * dpi / 72.0)))
+    try:
+        font = ImageFont.load_default(size=font_px)
+    except TypeError:
+        font = ImageFont.load_default()
+    canvas_w, canvas_h = draw.im.size
 
     if ruler.orientation == "horizontal":
         x0 = ruler.x0_mm * mm_to_px
@@ -725,6 +731,18 @@ def _draw_control_ruler_pil(
             tx = (ruler.x0_mm + i * step_mm) * mm_to_px
             h = maj_h if (i % 2 == 0) else min_h
             draw.line((tx, y - h, tx, y + h * 0.4), fill=col, width=lw)
+        pil_label = ruler.label.replace("мм", "mm").replace("·", "|")
+        bbox = draw.textbbox((0, 0), pil_label, font=font)
+        tw = float(bbox[2] - bbox[0])
+        th = float(bbox[3] - bbox[1])
+        lx = x1 + 2.2 * mm_to_px
+        ly = y - th * 0.55
+        if lx + tw > canvas_w - 2.0 * mm_to_px:
+            lx = max(2.0 * mm_to_px, (canvas_w - tw) / 2.0)
+            ly = y + maj_h * 0.55
+            if ly + th > canvas_h - 1.0 * mm_to_px:
+                ly = max(1.0 * mm_to_px, y - maj_h - th - 2.0)
+        draw.text((lx, ly), pil_label, fill=col, font=font)
     else:
         x = ruler.x0_mm * mm_to_px
         y0 = ruler.y0_mm * mm_to_px
@@ -734,6 +752,13 @@ def _draw_control_ruler_pil(
             ty = (ruler.y0_mm + i * step_mm) * mm_to_px
             w = maj_h if (i % 2 == 0) else min_h
             draw.line((x - w, ty, x + w * 0.4, ty), fill=col, width=lw)
+        v_label = f"{int(ruler.nominal_mm)}mm"
+        bbox = draw.textbbox((0, 0), v_label, font=font)
+        tw = float(bbox[2] - bbox[0])
+        th = float(bbox[3] - bbox[1])
+        lx = max(2.0, min(canvas_w - tw - 2.0, x - tw * 0.5))
+        ly = min(canvas_h - th - 2.0, y1 + 1.5 * mm_to_px)
+        draw.text((lx, ly), v_label, fill=col, font=font)
 
 
 def _draw_control_ruler_pdf(page: Any, ruler: ControlRulerSpec, pymupdf: Any) -> None:
@@ -754,8 +779,16 @@ def _draw_control_ruler_pdf(page: Any, ruler: ControlRulerSpec, pymupdf: Any) ->
         shape.finish(color=col, width=0.55)
         shape.commit()
         pdf_label = ruler.label.replace("мм", "mm").replace("·", "|")
+        tw = float(pymupdf.get_text_length(pdf_label, fontname="helv", fontsize=6.5))
+        tx_pos = x1 + 2.2 * MM_TO_PT
+        ty_pos = y + 1.8
+        if tx_pos + tw > page.rect.width - 2.0 * MM_TO_PT:
+            tx_pos = max(2.0 * MM_TO_PT, (page.rect.width - tw) / 2.0)
+            ty_pos = y + 2.6 * MM_TO_PT
+            if ty_pos > page.rect.height - 1.5 * MM_TO_PT:
+                ty_pos = max(7.0, y - 2.4 * MM_TO_PT)
         page.insert_text(
-            pymupdf.Point(x1 + 2.2 * MM_TO_PT, y + 1.8),
+            pymupdf.Point(tx_pos, ty_pos),
             pdf_label,
             fontsize=6.5,
             color=col,
@@ -995,7 +1028,8 @@ def generate_calibration_test_pdf(
         sq_w = 50.0 * sx
         sq_h = 50.0 * sy
         qx0 = (sw - sq_w) / 2.0
-        qy0 = by0 + box_h + 10.0
+        gap_box = 6.5 if sh <= 155.0 else 10.0
+        qy0 = by0 + box_h + gap_box
         s2 = page.new_shape()
         s2.draw_rect(pymupdf.Rect(qx0 * MM_TO_PT, qy0 * MM_TO_PT, (qx0 + sq_w) * MM_TO_PT, (qy0 + sq_h) * MM_TO_PT))
         s2.finish(color=ink, width=0.8)
@@ -1012,7 +1046,7 @@ def generate_calibration_test_pdf(
         h_nom = 80.0 if sw >= 96.0 else 60.0
         h_len = h_nom * sx
         rx0 = (sw - h_len) / 2.0
-        ry = min(sh - 12.0, qy0 + sq_h + 12.0)
+        ry = min(sh - 7.5, max(qy0 + sq_h + 6.0, qy0 + sq_h + 8.5))
         sr = page.new_shape()
         sr.draw_line(pymupdf.Point(rx0 * MM_TO_PT, ry * MM_TO_PT), pymupdf.Point((rx0 + h_len) * MM_TO_PT, ry * MM_TO_PT))
         for mm in range(int(h_nom) + 1):

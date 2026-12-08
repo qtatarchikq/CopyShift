@@ -102,12 +102,17 @@ img { max-width: 100%; height: auto; }
 
 def _read_text_smart(path: Path) -> str:
     raw = path.read_bytes()
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        try:
+            return raw.decode("utf-16")
+        except UnicodeDecodeError:
+            pass
     for enc in ("utf-8-sig", "utf-8", "cp1251", "latin-1"):
         try:
             return raw.decode(enc)
         except UnicodeDecodeError:
             continue
-    return raw.decode("utf-8", errors="replace")
+    return raw.decode("utf-8", errors="replace")  # pragma: no cover
 
 
 def _wrap_html(body: str, title: str = "Document") -> str:
@@ -405,6 +410,7 @@ class _OfficeComSessionHost:
         pythoncom.CoInitialize()
         apps: Dict[str, Any] = {}
         pids: Dict[str, Optional[int]] = {}
+        owned: Dict[str, bool] = {}
 
         def _get_or_spawn(kind: str) -> Any:
             existing = apps.get(kind)
@@ -442,41 +448,51 @@ class _OfficeComSessionHost:
                 pass
 
             pid: Optional[int] = None
+            is_owned = False
             try:
                 hwnd = getattr(app_obj, "Hwnd", None) or getattr(app_obj, "HWND", None)
-                pid = _pid_from_hwnd(hwnd)
+                hwnd_pid = _pid_from_hwnd(hwnd)
+                if hwnd_pid is not None and hwnd_pid not in before:
+                    pid = hwnd_pid
+                    is_owned = True
             except Exception:
                 pid = None
-            if pid is None:
+            if not is_owned:
                 after = _snapshot_pids_by_name(exe_name)
                 diff = after - before
                 if len(diff) == 1:
                     pid = next(iter(diff))
+                    is_owned = True
+                elif len(diff) > 1:
+                    is_owned = True
 
             apps[kind] = app_obj
-            pids[kind] = pid
+            pids[kind] = pid if is_owned else None
+            owned[kind] = is_owned
             with self._lock:
-                self._active_pids[kind] = pid
+                self._active_pids[kind] = pid if is_owned else None
             return app_obj
 
         def _close_one(kind: str) -> None:
             app_obj = apps.pop(kind, None)
             pid = pids.pop(kind, None)
+            is_owned = owned.pop(kind, False)
             with self._lock:
                 if self._active_pids.get(kind) == pid:
                     self._active_pids[kind] = None
             if app_obj is not None:
-                try:
-                    if kind == "word":
-                        app_obj.Quit(False)
-                    else:
-                        app_obj.Quit()
-                except Exception:
-                    pass
+                if is_owned:
+                    try:
+                        if kind == "word":
+                            app_obj.Quit(False)
+                        else:
+                            app_obj.Quit()
+                    except Exception:
+                        pass
                 app_obj = None
                 gc.collect()
-            # Ensure our own spawned hidden Office process does not linger as a zombie
-            if pid and psutil.pid_exists(pid):
+            # Ensure ONLY our own spawned hidden Office process does not linger as a zombie
+            if is_owned and pid and psutil.pid_exists(pid):
                 deadline = time.monotonic() + 2.0
                 while time.monotonic() < deadline and psutil.pid_exists(pid):
                     time.sleep(0.08)
@@ -669,25 +685,26 @@ def _docx_to_txt(src_path: Path) -> str:
 def _xlsx_to_html_body(src_path: Path) -> str:
     import openpyxl
 
-    wb = openpyxl.load_workbook(str(src_path), read_only=True, data_only=True)
     sections: List[str] = []
-    try:
-        for sheet in wb.worksheets:
-            html_rows = []
-            for r_idx, row in enumerate(sheet.iter_rows(values_only=True)):
-                tag = "th" if r_idx == 0 else "td"
-                cells = "".join(
-                    f"<{tag}>{html_lib.escape('' if val is None else str(val))}</{tag}>"
-                    for val in row
-                )
-                html_rows.append(f"<tr>{cells}</tr>")
-            if html_rows:
-                sections.append(
-                    f'<div class="sheet-title">{html_lib.escape(sheet.title)}</div>'
-                    f"<table>{''.join(html_rows)}</table>"
-                )
-    finally:
-        wb.close()
+    with src_path.open("rb") as fh:
+        wb = openpyxl.load_workbook(fh, read_only=True, data_only=True)
+        try:
+            for sheet in wb.worksheets:
+                html_rows = []
+                for r_idx, row in enumerate(sheet.iter_rows(values_only=True)):
+                    tag = "th" if r_idx == 0 else "td"
+                    cells = "".join(
+                        f"<{tag}>{html_lib.escape('' if val is None else str(val))}</{tag}>"
+                        for val in row
+                    )
+                    html_rows.append(f"<tr>{cells}</tr>")
+                if html_rows:
+                    sections.append(
+                        f'<div class="sheet-title">{html_lib.escape(sheet.title)}</div>'
+                        f"<table>{''.join(html_rows)}</table>"
+                    )
+        finally:
+            wb.close()
     return "".join(sections) or "<p>(Пустая таблица)</p>"
 
 
@@ -918,20 +935,24 @@ def convert_document_file(
             if src_ext == "xlsx":
                 import openpyxl
 
-                wb = openpyxl.load_workbook(str(src_path), read_only=True, data_only=True)
-                try:
-                    sheet = wb.active or (wb.worksheets[0] if wb.worksheets else None)
-                    if sheet is None:
-                        raise ValueError("В Excel-файле нет ни одного листа.")
-                    with out_path.open("w", encoding="utf-8-sig", newline="") as f:
-                        writer = csv.writer(f, delimiter=";")
-                        for row in sheet.iter_rows(values_only=True):
-                            writer.writerow(["" if v is None else v for v in row])
-                finally:
-                    wb.close()
+                with src_path.open("rb") as fh:
+                    wb = openpyxl.load_workbook(fh, read_only=True, data_only=True)
+                    try:
+                        active = wb.active if hasattr(wb.active, "iter_rows") else None
+                        sheet = active or (wb.worksheets[0] if wb.worksheets else None)
+                        if sheet is None:
+                            raise ValueError("В Excel-файле нет ни одного листа.")
+                        with out_path.open("w", encoding="utf-8-sig", newline="") as f:
+                            writer = csv.writer(f, delimiter=";")
+                            for row in sheet.iter_rows(values_only=True):
+                                writer.writerow(["" if v is None else v for v in row])
+                    finally:
+                        wb.close()
                 return [out_path], "openpyxl (CSV UTF-8)"
             if _ms_excel_convert(src_path, out_path, "csv"):
                 return [out_path], "Microsoft Excel (COM)"
+            if _libreoffice_convert(src_path, out_path, "csv"):
+                return [out_path], "LibreOffice Calc"
             raise RuntimeError("Не удалось экспортировать в CSV.")
 
         if fmt == "xlsx":

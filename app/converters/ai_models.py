@@ -217,6 +217,7 @@ DEFAULT_FACE_MESH_MODEL = "mediapipe_face_mesh"
 
 _SESSION_LOCK = threading.Lock()
 _DOWNLOAD_LOCK = threading.Lock()
+_DOWNLOAD_IO_LOCK = threading.Lock()
 _ACTIVE_SESSION: Any = None
 _ACTIVE_MODEL_ID: Optional[str] = None
 _MICRO_SESSIONS: Dict[str, Any] = {}
@@ -303,12 +304,13 @@ def compute_optimal_onnx_threads(perf_mode: Optional[str] = None) -> int:
     physical = max(1, physical)
     logical = max(physical, logical)
 
+    auto_t = min(8, max(2 if logical >= 2 else 1, physical))
     if mode == "eco":
-        return max(1, physical // 2)
+        return max(1, min(auto_t, physical // 2))
     if mode == "max":
         return min(12, max(physical, logical - 1 if logical > 2 else logical))
     # Default "auto": physical cores (capped at 8 to stay responsive for UI/OS)
-    return min(8, max(2 if logical >= 2 else 1, physical))
+    return auto_t
 
 
 def get_onnx_runtime_info() -> Dict[str, Any]:
@@ -473,20 +475,6 @@ def download_ai_model(
     if not is_trusted_model_url(url):
         raise ValueError("Недоверенный адрес загрузки модели.")
 
-    with _DOWNLOAD_LOCK:
-        if not force and _is_valid_model_file(dest, meta):
-            return dest
-        _DOWNLOAD_STATE.update(
-            {
-                "downloading": True,
-                "model_id": mid,
-                "progress_pct": 0,
-                "downloaded_bytes": 0,
-                "total_bytes": int(meta["size_mb"] * 1024 * 1024),
-                "error": "",
-            }
-        )
-
     def _emit() -> None:
         if on_progress:
             try:
@@ -494,82 +482,113 @@ def download_ai_model(
             except Exception:
                 pass
 
-    _emit()
-    target_dir.mkdir(parents=True, exist_ok=True)
-    part_path = dest.with_name(f"{dest.name}.{os.getpid()}.{threading.get_ident()}.part")
-
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"})
-        last_emit = 0.0
-        with urllib.request.urlopen(req, timeout=45.0) as resp:
-            if not is_trusted_model_url(resp.geturl()):
-                raise ValueError("Перенаправление загрузки модели на недоверенный адрес заблокировано.")
-            total = int(resp.headers.get("Content-Length") or (meta["size_mb"] * 1024 * 1024))
-            downloaded = 0
-            with part_path.open("wb") as out_f:
-                while True:
-                    if cancel_event is not None and cancel_event.is_set():
-                        raise InterruptedError("Загрузка модели отменена пользователем.")
-                    chunk = resp.read(256 * 1024)
-                    if not chunk:
-                        break
-                    out_f.write(chunk)
-                    downloaded += len(chunk)
-                    now = time.monotonic()
-                    if now - last_emit >= 0.18:
-                        last_emit = now
-                        pct = min(99, int((downloaded / max(1, total)) * 100))
-                        with _DOWNLOAD_LOCK:
-                            _DOWNLOAD_STATE.update(
-                                {
-                                    "downloaded_bytes": downloaded,
-                                    "total_bytes": total,
-                                    "progress_pct": pct,
-                                }
-                            )
-                        _emit()
-
-        if not _is_valid_model_file(part_path, meta):
-            raise ValueError("Файл ИИ-модели скачался не полностью.")
-
-        verify_file_checksum(
-            part_path,
-            sha256=meta.get("sha256"),
-            md5=meta.get("md5"),
-        )
-
-        os.replace(part_path, dest)
+    with _DOWNLOAD_IO_LOCK:
+        if not force and _is_valid_model_file(dest, meta):
+            return dest
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("Загрузка модели отменена пользователем.")
         with _DOWNLOAD_LOCK:
             _DOWNLOAD_STATE.update(
                 {
-                    "downloading": False,
-                    "progress_pct": 100,
-                    "downloaded_bytes": dest.stat().st_size,
-                    "total_bytes": dest.stat().st_size,
+                    "downloading": True,
+                    "model_id": mid,
+                    "progress_pct": 0,
+                    "downloaded_bytes": 0,
+                    "total_bytes": int(meta["size_mb"] * 1024 * 1024),
                     "error": "",
                 }
             )
+
         _emit()
-        return dest
-    except InterruptedError:
-        part_path.unlink(missing_ok=True)
-        with _DOWNLOAD_LOCK:
-            _DOWNLOAD_STATE.update({"downloading": False, "error": "Загрузка отменена"})
-        _emit()
-        raise
-    except (urllib.error.URLError, OSError, TimeoutError) as exc:
-        part_path.unlink(missing_ok=True)
-        err_msg = "Не удалось скачать ИИ-модель — проверьте подключение к интернету."
-        with _DOWNLOAD_LOCK:
-            _DOWNLOAD_STATE.update({"downloading": False, "error": err_msg})
-        _emit()
-        raise RuntimeError(err_msg) from exc
-    except Exception as exc:
-        part_path.unlink(missing_ok=True)
-        with _DOWNLOAD_LOCK:
-            _DOWNLOAD_STATE.update({"downloading": False, "error": str(exc)})
-        _emit()
-        raise
+        target_dir.mkdir(parents=True, exist_ok=True)
+        part_path = dest.with_name(f"{dest.name}.{os.getpid()}.{threading.get_ident()}.part")
+
+        try:
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("Загрузка модели отменена пользователем.")
+            req = urllib.request.Request(url, headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"})
+            last_emit = 0.0
+            with urllib.request.urlopen(req, timeout=45.0) as resp:
+                if not is_trusted_model_url(resp.geturl()):
+                    raise ValueError("Перенаправление загрузки модели на недоверенный адрес заблокировано.")
+                total = int(resp.headers.get("Content-Length") or (meta["size_mb"] * 1024 * 1024))
+                downloaded = 0
+                with part_path.open("wb") as out_f:
+                    while True:
+                        if cancel_event is not None and cancel_event.is_set():
+                            raise InterruptedError("Загрузка модели отменена пользователем.")
+                        chunk = resp.read(256 * 1024)
+                        if not chunk:
+                            break
+                        out_f.write(chunk)
+                        downloaded += len(chunk)
+                        now = time.monotonic()
+                        if now - last_emit >= 0.18:
+                            last_emit = now
+                            pct = min(99, int((downloaded / max(1, total)) * 100))
+                            with _DOWNLOAD_LOCK:
+                                _DOWNLOAD_STATE.update(
+                                    {
+                                        "downloaded_bytes": downloaded,
+                                        "total_bytes": total,
+                                        "progress_pct": pct,
+                                    }
+                                )
+                            _emit()
+
+            if not _is_valid_model_file(part_path, meta):
+                raise ValueError("Файл ИИ-модели скачался не полностью.")
+
+            verify_file_checksum(
+                part_path,
+                sha256=meta.get("sha256"),
+                md5=meta.get("md5"),
+            )
+
+            if force:
+                # Evict any cached ORT session holding dest open before replacing on Windows
+                global _ACTIVE_SESSION, _ACTIVE_MODEL_ID
+                with _SESSION_LOCK:
+                    if _ACTIVE_MODEL_ID == mid:
+                        _ACTIVE_SESSION = None
+                        _ACTIVE_MODEL_ID = None
+                        gc.collect()
+                    if mid in _MICRO_SESSIONS:
+                        _MICRO_SESSIONS.pop(mid, None)
+                        gc.collect()
+
+            os.replace(part_path, dest)
+            with _DOWNLOAD_LOCK:
+                _DOWNLOAD_STATE.update(
+                    {
+                        "downloading": False,
+                        "progress_pct": 100,
+                        "downloaded_bytes": dest.stat().st_size,
+                        "total_bytes": dest.stat().st_size,
+                        "error": "",
+                    }
+                )
+            _emit()
+            return dest
+        except InterruptedError:
+            part_path.unlink(missing_ok=True)
+            with _DOWNLOAD_LOCK:
+                _DOWNLOAD_STATE.update({"downloading": False, "error": "Загрузка отменена"})
+            _emit()
+            raise
+        except (urllib.error.URLError, OSError, TimeoutError) as exc:
+            part_path.unlink(missing_ok=True)
+            err_msg = "Не удалось скачать ИИ-модель — проверьте подключение к интернету."
+            with _DOWNLOAD_LOCK:
+                _DOWNLOAD_STATE.update({"downloading": False, "error": err_msg})
+            _emit()
+            raise RuntimeError(err_msg) from exc
+        except Exception as exc:
+            part_path.unlink(missing_ok=True)
+            with _DOWNLOAD_LOCK:
+                _DOWNLOAD_STATE.update({"downloading": False, "error": str(exc)})
+            _emit()
+            raise
 
 
 def get_onnx_session(
@@ -622,9 +641,16 @@ def get_onnx_session(
         sess = None
         if use_dml:
             try:
+                # DirectML requires enable_mem_pattern=False & ORT_SEQUENTIAL or session creation fails
+                dml_opts = ort.SessionOptions()
+                dml_opts.intra_op_num_threads = threads
+                dml_opts.inter_op_num_threads = 1
+                dml_opts.enable_mem_pattern = False
+                dml_opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+                dml_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
                 sess = ort.InferenceSession(
                     str(model_path),
-                    sess_options=sess_opts,
+                    sess_options=dml_opts,
                     providers=["DmlExecutionProvider", "CPUExecutionProvider"],
                 )
             except Exception as exc:

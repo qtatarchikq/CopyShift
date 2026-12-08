@@ -100,7 +100,7 @@ def create_pdf_thumbnail(src_path: Path, thumb_path: Path, max_size: int = 240) 
             page = doc[0]
             rect = page.rect
             scale = min(max_size / max(1.0, rect.width), max_size / max(1.0, rect.height))
-            scale = max(0.2, min(scale, 2.0))
+            scale = max(0.01, min(scale, 2.0))
             pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
             img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
             del pix
@@ -161,7 +161,11 @@ def parse_page_range(spec: str, total_pages: int) -> List[int]:
 
 def _render_page_to_pil(page, dpi: int, color_mode: str, rotation: int) -> Image.Image:
     pymupdf = _get_pymupdf()
-    scale = dpi / 72.0
+    rect = page.rect
+    pw, ph = max(1.0, float(rect.width)), max(1.0, float(rect.height))
+    # Cap rendered pixel area at 64 MP so A4@600DPI & A3@300DPI stay full-res while A0 posters never OOM
+    max_scale = (64_000_000.0 / (pw * ph)) ** 0.5
+    scale = min(dpi / 72.0, max_scale)
     mat = pymupdf.Matrix(scale, scale)
     if color_mode == "grayscale":
         pix = page.get_pixmap(matrix=mat, colorspace=pymupdf.csGRAY, alpha=False)
@@ -581,15 +585,25 @@ def impose_pdfs_onto_a4_sheets(
     cell_w = avail_w / cols
     cell_h = avail_h / rows
 
-    opened_docs = []
+    combined = pymupdf.open()
     merged = pymupdf.open()
     try:
-        page_refs = []
+        # Stream-copy into one in-memory document so Windows 512-FD limit is never hit on large batches
         for p in pdf_paths:
             sub = _open_pdf_checked(p)
-            opened_docs.append(sub)
-            for page_idx in range(len(sub)):
-                page_refs.append((sub, page_idx))
+            try:
+                if len(sub) > 0:
+                    combined.insert_pdf(sub)
+            finally:
+                sub.close()
+
+        # Normalize rotated source pages (/Rotate 90/180/270) so show_pdf_page never clips half the page
+        for pno in range(len(combined)):
+            src_page = combined[pno]
+            if src_page.rotation != 0:
+                src_page.remove_rotation()
+
+        page_refs = [(combined, page_idx) for page_idx in range(len(combined))]
 
         if not page_refs:
             raise ValueError("Нет страниц для раскладки на лист A4.")
@@ -687,11 +701,7 @@ def impose_pdfs_onto_a4_sheets(
             merged.save(str(out_path), garbage=4, deflate=True)
     finally:
         merged.close()
-        for sub in opened_docs:
-            try:
-                sub.close()
-            except Exception:
-                pass
+        combined.close()
     return out_path
 
 

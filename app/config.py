@@ -12,9 +12,7 @@ from typing import Any, Dict, List, Optional, Set
 IS_FROZEN = bool(getattr(sys, "frozen", False))
 BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
 APP_DIR = Path(sys.executable).resolve().parent if IS_FROZEN else Path(__file__).resolve().parent.parent
-BASE_DIR = APP_DIR
 
-STATIC_DIR = (BUNDLE_DIR / "app" / "static") if IS_FROZEN else (Path(__file__).resolve().parent / "static")
 ASSETS_DIR = (BUNDLE_DIR / "assets") if IS_FROZEN else (APP_DIR / "assets")
 
 if IS_FROZEN:
@@ -22,8 +20,6 @@ if IS_FROZEN:
     WORK_DIR = Path(tempfile.gettempdir()) / f"CopyShift_tmp_{os.getpid()}"
 else:
     WORK_DIR = APP_DIR / "workspace_tmp"
-
-UPLOAD_DIR = WORK_DIR / "uploads"
 
 _SETTINGS_DIR = Path(os.environ.get("APPDATA") or Path.home()) / "CopyShift"
 _SETTINGS_FILE = _SETTINGS_DIR / "settings.json"
@@ -121,8 +117,16 @@ def _default_output_dir() -> Path:
         return preferred
     except OSError:
         fallback = Path.home() / "Documents" / "CopyShift"
-        fallback.mkdir(parents=True, exist_ok=True)
-        return fallback
+        try:
+            fallback.mkdir(parents=True, exist_ok=True)
+            return fallback
+        except OSError:
+            tmp_fallback = Path(tempfile.gettempdir()) / "CopyShift_Output"
+            try:
+                tmp_fallback.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                pass
+            return tmp_fallback
 
 
 def _load_saved_output_dir() -> Path:
@@ -201,13 +205,13 @@ def add_custom_preset(preset: Dict[str, Any]) -> Dict[str, Any]:
         existing = data.get("custom_presets")
         if not isinstance(existing, list):
             existing = []
-        if len(existing) >= MAX_CUSTOM_PRESETS:
-            raise ValueError(f"Можно сохранить не более {MAX_CUSTOM_PRESETS} своих сценариев.")
         clean_name = str(preset.get("name") or "").strip()
         if not clean_name:
             raise ValueError("Введите название сценария.")
         pid = str(preset["id"]).strip()
         existing = [it for it in existing if not (isinstance(it, dict) and it.get("id") == pid)]
+        if len(existing) >= MAX_CUSTOM_PRESETS:
+            raise ValueError(f"Можно сохранить не более {MAX_CUSTOM_PRESETS} своих сценариев.")
         entry = {
             "id": pid,
             "name": clean_name[:48],
@@ -218,7 +222,10 @@ def add_custom_preset(preset: Dict[str, Any]) -> Dict[str, Any]:
         }
         existing.append(entry)
         data["custom_presets"] = existing
-        _write_settings_unlocked(data)
+        try:
+            _write_settings_unlocked(data)
+        except OSError as exc:
+            raise ValueError(f"Не удалось сохранить сценарий на диск: {exc}") from exc
         return dict(entry)
 
 
@@ -232,7 +239,10 @@ def delete_custom_preset(preset_id: str) -> bool:
         if len(kept) == len(existing):
             return False
         data["custom_presets"] = kept
-        _write_settings_unlocked(data)
+        try:
+            _write_settings_unlocked(data)
+        except OSError:
+            return False
         return True
 
 

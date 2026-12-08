@@ -94,7 +94,6 @@ class QueuedFile:
     rotation: int = 0
     target_override: Optional[str] = None
     page_range: str = ""
-    nobg_cache: Dict[str, Path] = field(default_factory=dict)
 
 
 @dataclass
@@ -570,13 +569,11 @@ class CopyShiftCore:
             self.queue = reordered
 
     def _cleanup_queued_cache(self, item: QueuedFile) -> None:
-        paths = [item.thumb_path, *item.nobg_cache.values()]
-        for p in paths:
-            if p and p.is_file():
-                try:
-                    p.unlink()
-                except OSError:
-                    pass
+        if item.thumb_path and item.thumb_path.is_file():
+            try:
+                item.thumb_path.unlink()
+            except OSError:
+                pass
 
     def run_conversion(
         self,
@@ -633,6 +630,7 @@ class CopyShiftCore:
         src_path: Path,
         model_id: str = DEFAULT_BG_MODEL,
         on_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> Path:
         """Compute (or retrieve cached) high-resolution RGBA portrait cutout via local ONNX."""
         resolved = src_path.resolve()
@@ -652,7 +650,12 @@ class CopyShiftCore:
 
         raw = load_image(resolved, dpi=300)
         try:
-            rgba = remove_background_to_rgba(raw, model_id=model_id, on_progress=on_progress)
+            rgba = remove_background_to_rgba(
+                raw,
+                model_id=model_id,
+                on_progress=on_progress,
+                cancel_event=cancel_event,
+            )
             try:
                 rgba.save(out_rgba_path, format="PNG", compress_level=3)
             finally:
@@ -665,6 +668,9 @@ class CopyShiftCore:
 
         evicted_paths: List[Path] = []
         with self._lock:
+            prev = self._id_photo_nobg_cache.get(cache_key)
+            if prev is not None and prev != out_rgba_path:
+                evicted_paths.append(prev)
             self._id_photo_nobg_cache[cache_key] = out_rgba_path
             while len(self._id_photo_nobg_cache) > 12:
                 oldest_key = next(iter(self._id_photo_nobg_cache))
@@ -960,7 +966,6 @@ class CopyShiftCore:
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         job_id = f"aiscan_{stamp}_{uuid.uuid4().hex[:5]}"
         job_out_dir = get_output_dir() / job_id
-        job_out_dir.mkdir(parents=True, exist_ok=True)
 
         used_stems: set[str] = set()
         out_paths: List[Path] = []
@@ -970,21 +975,23 @@ class CopyShiftCore:
 
         merged_pdf_doc = None
         merged_pdf_opts = None
-        if merge_into_pdf:
-            from app.converters.images import append_image_page_to_pdf
-            from app.converters.pdf_tools import _get_pymupdf
-
-            merged_pdf_doc = _get_pymupdf().open()
-            merged_pdf_opts = ConversionOptions(
-                target_format="pdf",
-                dpi=300,
-                quality=options.quality,
-                page_size="a4_auto",
-                fit_mode="contain",
-                page_margin_mm=5,
-            )
 
         try:
+            job_out_dir.mkdir(parents=True, exist_ok=True)
+            if merge_into_pdf:
+                from app.converters.images import append_image_page_to_pdf
+                from app.converters.pdf_tools import _get_pymupdf
+
+                merged_pdf_doc = _get_pymupdf().open()
+                merged_pdf_opts = ConversionOptions(
+                    target_format="pdf",
+                    dpi=300,
+                    quality=options.quality,
+                    page_size="a4_auto",
+                    fit_mode="contain",
+                    page_margin_mm=5,
+                )
+
             for idx, src in enumerate(paths):
                 if cancel_event is not None and cancel_event.is_set():
                     raise InterruptedError("Обработка отменена пользователем.")
@@ -1055,6 +1062,7 @@ class CopyShiftCore:
                     merged_pdf_doc.close()
                 except Exception:
                     pass
+            if merge_into_pdf:
                 release_pdf_memory()
 
         if on_progress:

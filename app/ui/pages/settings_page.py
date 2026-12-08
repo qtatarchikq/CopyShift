@@ -426,7 +426,10 @@ class SettingsPage(QWidget):
     def _open_logs_dir(self) -> None:
         log_file = get_active_log_file()
         target = log_file.parent if log_file else LOGS_DIR
-        target.mkdir(parents=True, exist_ok=True)
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
         open_path_in_os(target)
 
     def _copy_diagnostics(self) -> None:

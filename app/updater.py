@@ -47,6 +47,7 @@ _PYINSTALLER_ENV_KEYS = (
 def parse_semver(raw: str) -> Tuple[int, int, int]:
     """Parse version strings like 'v2.0.1', '2.0.1-rc1', '2.0' into a 3-tuple of ints."""
     cleaned = (raw or "").strip().lstrip("vV")
+    cleaned = re.split(r"[-+]", cleaned, maxsplit=1)[0]
     nums = re.findall(r"\d+", cleaned)
     parts = [int(x) for x in nums[:3]]
     while len(parts) < 3:
@@ -239,7 +240,7 @@ def _select_installer_asset(assets: list[Dict[str, Any]]) -> Tuple[Optional[Dict
 def parse_sha256_for_file(text: str, filename: str) -> Optional[str]:
     target = filename.lower()
     for line in (text or "").splitlines():
-        line = line.strip()
+        line = line.lstrip("\ufeff").strip()
         if not line or line.startswith("#"):
             continue
         m = re.match(r"^([0-9a-fA-F]{64})\s+\*?(.+)$", line)
@@ -515,6 +516,15 @@ class GitHubUpdaterService:
                     silent=silent,
                 )
 
+            if not isinstance(data, dict):
+                return self._finish_check(
+                    status="error",
+                    update_available=False,
+                    message="Не удалось разобрать ответ от GitHub.",
+                    checked_at=now_str,
+                    silent=silent,
+                )
+
             tag = str(data.get("tag_name") or "").strip()
             latest_ver = tag.lstrip("vV") or self._current_version
             html_url = str(data.get("html_url") or f"{self._repo_url}/releases")
@@ -526,11 +536,12 @@ class GitHubUpdaterService:
             published_at = str(data.get("published_at") or "")[:10]
             assets = data.get("assets") if isinstance(data.get("assets"), list) else []
 
+            installed = is_installed_app()
             prefer_portable = is_portable_single_exe()
             prefer_delta = should_prefer_delta_update(
                 self._current_version,
                 latest_ver,
-                installed=is_installed_app(),
+                installed=installed,
                 models_complete=has_all_bundled_models(),
             )
             installer_asset, checksum_asset, mode = _select_release_assets(
@@ -538,10 +549,16 @@ class GitHubUpdaterService:
                 prefer_portable=prefer_portable,
                 prefer_delta_update=prefer_delta,
             )
+            if installed and mode == "portable":
+                # Never launch portable CopyShift.exe with Inno Setup flags on an installed app
+                installer_asset = None
 
             has_update = is_newer_version(latest_ver, self._current_version)
             asset_name = str(installer_asset.get("name") or "") if installer_asset else ""
-            asset_size = int(installer_asset.get("size") or 0) if installer_asset else 0
+            try:
+                asset_size = int(installer_asset.get("size") or 0) if installer_asset else 0
+            except (TypeError, ValueError):
+                asset_size = 0
             dl_url = str(installer_asset.get("browser_download_url") or "") if installer_asset else ""
             chk_url = str(checksum_asset.get("browser_download_url") or "") if checksum_asset else ""
 
@@ -618,37 +635,46 @@ class GitHubUpdaterService:
             dl_url = self._download_url
             chk_url = self._checksum_url
             asset_name = self._state.asset_name or f"CopyShift_Setup_{self._state.latest_version}.exe"
+            asset_size = int(self._state.asset_size or 0)
             mode = self._install_mode
             snap = self._state.model_copy(deep=True)
 
         self._emit(snap)
         threading.Thread(
             target=self._download_worker,
-            args=(dl_url, chk_url, asset_name, mode),
+            args=(dl_url, chk_url, asset_name, mode, asset_size),
             name="copyshift-update-download",
             daemon=True,
         ).start()
         return snap
 
-    def _download_worker(self, dl_url: str, chk_url: str, asset_name: str, mode: str) -> None:
-        update_dir = get_updates_dir()
-        update_dir.mkdir(parents=True, exist_ok=True)
-        # Clean stale aborted .part downloads older than 1 hour
-        now_ts = time.time()
-        for old_part in update_dir.glob("*.part"):
-            try:
-                if now_ts - old_part.stat().st_mtime > 3600:
-                    old_part.unlink(missing_ok=True)
-            except OSError:
-                pass
-        safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(asset_name).name)
-        if not safe_name.lower().endswith(".exe"):
-            safe_name += ".exe"
-        nonce = int(time.time())
-        part_path = update_dir / f"{safe_name}.{nonce}.part"
-        final_path = update_dir / safe_name
-
+    def _download_worker(
+        self,
+        dl_url: str,
+        chk_url: str,
+        asset_name: str,
+        mode: str,
+        expected_asset_size: int = 0,
+    ) -> None:
+        part_path: Optional[Path] = None
         try:
+            update_dir = get_updates_dir()
+            update_dir.mkdir(parents=True, exist_ok=True)
+            # Clean stale aborted .part downloads older than 1 hour
+            now_ts = time.time()
+            for old_part in update_dir.glob("*.part"):
+                try:
+                    if now_ts - old_part.stat().st_mtime > 3600:
+                        old_part.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(asset_name).name)
+            if not safe_name.lower().endswith(".exe"):
+                safe_name += ".exe"
+            nonce = int(time.time())
+            part_path = update_dir / f"{safe_name}.{nonce}.part"
+            final_path = update_dir / safe_name
+
             # Strict SHA-256 verification whenever SHA256SUMS.txt is published with the GitHub Release
             expected_sha256: Optional[str] = None
             if chk_url:
@@ -666,7 +692,7 @@ class GitHubUpdaterService:
                         if not is_trusted_github_url(resp.geturl()):
                             raise ValueError("Перенаправление SHA256SUMS.txt на недоверенный адрес.")
                         expected_sha256 = parse_sha256_for_file(
-                            resp.read().decode("utf-8", errors="ignore"),
+                            resp.read().decode("utf-8-sig", errors="ignore"),
                             asset_name,
                         )
                 except Exception as exc:
@@ -685,7 +711,10 @@ class GitHubUpdaterService:
             with urllib.request.urlopen(req, timeout=30.0) as resp:
                 if not is_trusted_github_url(resp.geturl()):
                     raise ValueError("Перенаправление на недоверенный адрес заблокировано.")
-                total = int(resp.headers.get("Content-Length") or self._state.asset_size or 0)
+                try:
+                    total = int(resp.headers.get("Content-Length") or expected_asset_size or 0)
+                except (TypeError, ValueError):
+                    total = int(expected_asset_size or 0)
                 downloaded = 0
                 with part_path.open("wb") as out_f:
                     while True:
@@ -737,16 +766,12 @@ class GitHubUpdaterService:
                 self._state.progress_pct = 100
                 self._state.message = "Обновление скачано! Устанавливаем и перезапускаем CopyShift…"
                 snap = self._state.model_copy(deep=True)
+                prepare_cb = self._on_prepare_exit
+                exit_cb = self._on_request_exit
             self._emit(snap)
 
-            # 1. Release Named Mutex & IPC socket FIRST so the newly launched app never collides!
-            if IS_FROZEN and self._on_prepare_exit:
-                try:
-                    self._on_prepare_exit()
-                except Exception:
-                    pass
-
-            # 2. Spawn detached installer (or portable swap helper) with clean Windows env
+            # 1. Spawn detached installer (or portable swap helper) with clean Windows env FIRST
+            #    so a blocked Popen (e.g. AV) never leaves single-instance IPC/Mutex permanently dead
             clean_env = build_clean_child_env()
             flags = 0
             if os.name == "nt":
@@ -792,10 +817,20 @@ class GitHubUpdaterService:
                     )
                 subprocess.Popen(args, close_fds=True, creationflags=setup_flags, env=clean_env)
 
+            # 2. Release Named Mutex & IPC socket right after installer launches cleanly
+            if IS_FROZEN and prepare_cb is not None:
+                try:
+                    prepare_cb()
+                except Exception:
+                    pass
+
             # 3. Exit old frozen process promptly so Inno Setup / portable swap can overwrite cleanly
-            if IS_FROZEN and self._on_request_exit:
+            if IS_FROZEN and exit_cb is not None:
                 time.sleep(0.25)
-                self._on_request_exit()
+                try:
+                    exit_cb()
+                except Exception:
+                    pass
                 # Watchdog fallback in case a modal dialog prevents normal exit
                 def _force_exit_watchdog() -> None:
                     time.sleep(4.0)
@@ -808,9 +843,11 @@ class GitHubUpdaterService:
                     snap_dev = self._state.model_copy(deep=True)
                 self._emit(snap_dev)
         except InterruptedError:
-            part_path.unlink(missing_ok=True)
+            if part_path is not None:
+                part_path.unlink(missing_ok=True)
         except Exception as exc:
-            part_path.unlink(missing_ok=True)
+            if part_path is not None:
+                part_path.unlink(missing_ok=True)
             with self._lock:
                 self._state.status = "error"
                 self._state.message = f"Не удалось загрузить обновление: {exc}"
