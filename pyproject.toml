@@ -7,6 +7,10 @@ extend-exclude = [".venv", "build", "dist", "models", "workspace_tmp"]
 # pyflakes (unused imports/variables, undefined names), syntax errors, import order.
 select = ["E9", "F", "I"]
 
+[tool.ruff.lint.per-file-ignores]
+# Re-export façade: every imported name is part of the public `app.config` API.
+"app/config.py" = ["F401"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"

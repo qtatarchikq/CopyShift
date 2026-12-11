@@ -25,6 +25,7 @@ app/services.py        CopyShiftCore — чистый Python-фасад: оче�
 app/converters/*       движки: router, images, pdf_tools, documents, id_photo, ai_*
           │
 app/config.py · app/models.py · app/meta.py · app/logging_setup.py · app/history.py · app/capabilities.py
+app/paths.py · app/formats.py · app/settings_store.py · app/presets.py  (составляющие config.py)
 ```
 
 Правило: UI вызывает только `CopyShiftCore`; конвертеры не знают про Qt; конфиг/модели — листья без
@@ -37,7 +38,11 @@ app/config.py · app/models.py · app/meta.py · app/logging_setup.py · app/his
 | Файл | Строк | Ответственность |
 |---|---|---|
 | `app/services.py` | 1211 | `CopyShiftCore` + housekeeping/пути/очистка |
-| `app/config.py` | 626 | пути, хранилище настроек (атомарно + .bak), таблицы форматов, пресеты печати — **4 ответственности в одном модуле** |
+| `app/config.py` | ~150 | фасад: реэкспорт `paths`/`formats`/`settings_store`/`presets` + состояние выходной папки (`OUTPUT_DIR`, `get/set_output_dir`) |
+| `app/paths.py` | 26 | `APP_DIR`, `BUNDLE_DIR`, `ASSETS_DIR`, `WORK_DIR`, `_SETTINGS_DIR` (frozen/исходники) |
+| `app/settings_store.py` | 253 | `settings.json` (атомарно + `.bak` + lock) и типизированные геттеры/сеттеры (тема, Mica, калибровка печати, окно, watch, обновления, AI-режим) |
+| `app/presets.py` | 262 | каталог «Быстрых сценариев» (8 встроенных) + CRUD пользовательских (≤20) |
+| `app/formats.py` | 87 | наборы входных расширений, `OUTPUT_MATRIX`, `FORMAT_LABELS`, `get_extension/get_category/get_allowed_targets` |
 | `app/models.py` | 280 | pydantic-контракты всех операций, `JobStatus`, `OutputArtifact`, `HistoryEntry` |
 | `app/converters/router.py` | 459 | диспетчер конвертаций + `run_batch_job` (батч-пайплайн, merged/DOC/PDF) |
 | `app/converters/documents.py` | 1014 | Office COM в выделенном STA-потоке, LibreOffice, docx/xlsx/pptx |
@@ -90,7 +95,7 @@ app/config.py · app/models.py · app/meta.py · app/logging_setup.py · app/his
 |---|---|
 | `router.run_batch_job` (261 стр., cx 67) | отмена, stage-каталоги, ZIP, merged-режим, `release_pdf_memory` — всё в одной функции |
 | `services.CopyShiftCore.run_conversion` + AI-батчи | 4 параллельные ветки с `on_before_finish`/history |
-| `config.py` | смешаны пути/настройки/форматы/пресеты; правка форматов задевает UI-таблицы |
+| `config.py` (фасад) | реэкспортирует `paths/formats/settings_store/presets`; `settings_store` резолвит `_SETTINGS_FILE` через `app.config` — тесты изолируют настройки заменой `app.config._SETTINGS_FILE`/`_CURRENT_OUTPUT_DIR` |
 | `theme.build_stylesheet` (870 стр.) | единая строка CSS; правка цвета — регрессия по всем страницам (тест на токены есть) |
 | `documents.py` Office COM | 20 `except Exception`, COM-таймауты, зомби-процессы |
 | Дублирование действий с результатом (3 страницы) и QThread-обвязки (9 мест) | правка «в одном месте» → рассинхрон поведения |
