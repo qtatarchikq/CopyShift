@@ -51,6 +51,13 @@ def _child_env() -> dict[str, str]:
     return env
 
 
+def _suite_command(script: Path) -> list[str]:
+    """Command that runs one legacy script, optionally under coverage."""
+    if os.environ.get("COPYSHIFT_COVERAGE") == "1":
+        return [sys.executable, "-m", "coverage", "run", "--parallel-mode", str(script)]
+    return [sys.executable, str(script)]
+
+
 @pytest.mark.parametrize(
     "suite_name",
     [pytest.param(name, id=name, marks=spec["marks"]) for name, spec in SUITES.items()],
@@ -61,7 +68,7 @@ def test_legacy_suite(suite_name: str) -> None:
     assert script.is_file(), f"suite script is missing: {script}"
 
     proc = subprocess.run(
-        [sys.executable, str(script)],
+        _suite_command(script),
         cwd=REPO_ROOT,
         env=_child_env(),
         capture_output=True,

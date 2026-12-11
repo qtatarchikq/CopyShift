@@ -18,3 +18,25 @@ markers = [
     "slow: end-to-end conversion/AI suites (take minutes)",
     "word_com: needs Microsoft Office installed",
 ]
+
+[tool.coverage.run]
+source = ["app"]
+parallel = true
+branch = false
+
+[tool.coverage.report]
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "def __repr__",
+    "raise NotImplementedError",
+]
+
+# Type checking is informational in CI (not a gate yet): it must not fail the
+# build while the PySide6 stubs and legacy dynamic code are still being typed.
+[tool.pyright]
+include = ["app", "desktop_app.py"]
+exclude = ["**/__pycache__", ".venv", "build", "dist", "models", "workspace_tmp"]
+pythonVersion = "3.14"
+typeCheckingMode = "basic"
+reportMissingImports = "warning"

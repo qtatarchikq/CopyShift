@@ -1,6 +1,6 @@
 # CopyShift — карта кода для рефакторинга
 
-> Рабочий документ. Обновлять при изменении структуры. Дата среза: v2.3.7.
+> Рабочий документ. Обновлять при изменении структуры. Дата среза: v2.4.0.
 
 ## 1. Что это
 
@@ -8,7 +8,7 @@ Windows-десктоп (PySide6/Qt 6, «Fluent 2 Blue»), полностью о�
 конвертация фото/PDF/Office-документов, «Фото на документы», ИИ-обработка на локальном ONNX CPU,
 автопапка, история смены, автообновление. Python 3.14, `.venv`.
 
-Масштаб: **51 .py / 27 014 строк** (`app/` ~19 000, `tests/` ~4 500, `scripts/` ~1 700).
+Масштаб: **64 .py / ~25 800 строк** (`app/` ~22 300, `tests/` ~3 400, `scripts/` ~160).
 
 ## 2. Слои и направление зависимостей
 
@@ -25,37 +25,43 @@ app/services.py        CopyShiftCore — чистый Python-фасад: оче�
 app/converters/*       движки: router, images, pdf_tools, documents, id_photo, ai_*
           │
 app/config.py · app/models.py · app/meta.py · app/logging_setup.py · app/history.py · app/capabilities.py
-app/paths.py · app/formats.py · app/settings_store.py · app/presets.py  (составляющие config.py)
+app/paths.py · app/formats.py · app/settings_store.py · app/presets.py · app/disk_checks.py · app/print_layout.py
+app/whats_new.py  (составляющие config.py и независимые утилиты)
 ```
 
 Правило: UI вызывает только `CopyShiftCore`; конвертеры не знают про Qt; конфиг/модели — листья без
 обратных зависимостей. **Единственное известное нарушение:** `app/converters/id_photo.py` тянет приватные
-`_artifact_from_path`, `_encode_url_path`, `sanitize_filename` из `app/converters/router.py`.
-Та же генерация URL зашита в `app/services.py:831`.
+`_artifact_from_path`, `sanitize_filename` из `app/converters/router.py`.
+URL-поля артефактов (`download_url`, `preview_url`, `zip_url`) — **относительные пути** внутри выходной
+папки задания; прежняя генерация `/api/...` удалена (v2.4.0), клиенты склеивают их с `output_dir`.
 
 ## 3. Ключевые файлы
 
 | Файл | Строк | Ответственность |
 |---|---|---|
-| `app/services.py` | 1211 | `CopyShiftCore` + housekeeping/пути/очистка |
-| `app/config.py` | ~150 | фасад: реэкспорт `paths`/`formats`/`settings_store`/`presets` + состояние выходной папки (`OUTPUT_DIR`, `get/set_output_dir`) |
+| `app/services.py` | ~1 100 | `CopyShiftCore` + housekeeping/пути/очистка |
+| `app/config.py` | ~170 | фасад: реэкспорт `paths`/`formats`/`settings_store`/`presets` + состояние выходной папки (`OUTPUT_DIR`, `get/set_output_dir`) и флаги UI (`last_seen_version`, `fat_warning_dismissed`) |
 | `app/paths.py` | 26 | `APP_DIR`, `BUNDLE_DIR`, `ASSETS_DIR`, `WORK_DIR`, `_SETTINGS_DIR` (frozen/исходники) |
 | `app/settings_store.py` | 253 | `settings.json` (атомарно + `.bak` + lock) и типизированные геттеры/сеттеры (тема, Mica, калибровка печати, окно, watch, обновления, AI-режим) |
 | `app/presets.py` | 262 | каталог «Быстрых сценариев» (8 встроенных) + CRUD пользовательских (≤20) |
 | `app/formats.py` | 87 | наборы входных расширений, `OUTPUT_MATRIX`, `FORMAT_LABELS`, `get_extension/get_category/get_allowed_targets` |
 | `app/models.py` | 280 | pydantic-контракты всех операций, `JobStatus`, `OutputArtifact`, `HistoryEntry` |
-| `app/converters/router.py` | 459 | диспетчер конвертаций + `run_batch_job` (батч-пайплайн, merged/DOC/PDF) |
-| `app/converters/documents.py` | 1014 | Office COM в выделенном STA-потоке, LibreOffice, docx/xlsx/pptx |
-| `app/converters/images.py` | 620 | загрузка/трансформации/PDF-страницы, `convert_image_file` (cx 66) |
-| `app/converters/pdf_tools.py` | 754 | страницы, диапазоны, сжатие, склейка, наложение на A4 |
-| `app/converters/id_photo.py` | 1159 | миллиметровая раскладка листов, JPG/PDF-листы, калибровка |
-| `app/converters/ai_*.py` | ~2600 | модели ONNX (реестр/сессии/скачивание), bg, scan, upscale, ГОСТ-лицо |
-| `app/ui/main_window.py` | 615 | безрамочное окно, Mica, ленивая регистрация страниц |
-| `app/ui/theme.py` | 1053 | палитра + `build_stylesheet` (870 строк одной функцией) |
+| `app/converters/router.py` | 474 | диспетчер конвертаций + `run_batch_job` (батч-пайплайн, merged/DOC/PDF) |
+| `app/converters/documents.py` | 1 129 | Office COM в выделенном STA-потоке, автовосстановление COM, LibreOffice, docx/xlsx/pptx |
+| `app/converters/images.py` | 634 | загрузка/трансформации/PDF-страницы, `convert_image_file`, `save_with_target_size` |
+| `app/converters/pdf_tools.py` | 768 | страницы, диапазоны, сжатие, склейка, наложение на A4 |
+| `app/converters/id_photo.py` | 1 159 | миллиметровая раскладка листов, JPG/PDF-листы, калибровка |
+| `app/converters/ai_*.py` | ~2 600 | модели ONNX (реестр/сессии/скачивание), bg, scan, upscale, ГОСТ-лицо |
+| `app/ui/main_window.py` | 601 | безрамочное окно, Mica, таблица фабрик страниц, «Что нового»/FAT-предупреждение при старте |
+| `app/ui/theme.py` | 1 053 | палитра + `build_stylesheet` (870 строк одной функцией) |
 | `app/ui/widgets.py` | 858 | самописные контролы + PIL↔Qt хелперы + `start_worker_thread` |
 | `app/ui/result_actions.py` | 66 | общие действия с результатом: «Сохранить как…» / «Сохранить все в папку» |
-| `app/ui/pages/*` | ~8400 | 7 страниц + переиспользуемые полотна/виджеты |
-| `app/history.py` | 209 | журнал смены (история) |
+| `app/ui/pages/*` | ~8 900 | 8 страниц + переиспользуемые полотна/виджеты |
+| `app/ui/pages/print_page.py` | 366 | «Печать»: N-up/буклет, превью-раскладка, печать и сохранение PDF |
+| `app/history.py` | 244 | журнал смены (история) + фильтрация/подписи записей |
+| `app/disk_checks.py` | 73 | FAT/exFAT-тома (ctypes `GetVolumeInformationW`) для предупреждения о больших файлах |
+| `app/print_layout.py` | 169 | раскладка N-up/буклет, imposition PDF на сетку листа |
+| `app/whats_new.py` | 45 | список «Что нового» по версиям |
 | `app/watcher.py` | 513 | автопапка |
 | `app/updater.py` | 859 | обновления |
 | `app/ipc.py` | 165 | IPC между экземплярами |
@@ -66,8 +72,10 @@ app/paths.py · app/formats.py · app/settings_store.py · app/presets.py  (со
    только `palette`); `_build_ui()`; `apply_theme(palette: ThemePalette)`; `shutdown()`;
    сигнал `toast_requested = Signal(str, str)` + профильные (`history_changed`, `models_changed`,
    `count_changed`, `navigate_requested`, `watch_status_changed`, `theme_changed`, `mica_changed`, …).
-   Регистрация — `MainWindow._ensure_page(page_id)` (стр. 156–222), ленивая, с `apply_theme` после создания.
-   Новый раздел = `NAV_ITEMS`/`UPCOMING_MODULES` + ветка в `_ensure_page`.
+   Регистрация — `MainWindow._PAGE_FACTORIES` (таблица `page_id → factory`, main_window.py:89–98) +
+   `_ensure_page(page_id)`; фабрики связывают сигналы страницы с окном. Ленивость и кэш страниц сохранены.
+   Новый раздел = `NavItemSpec` в `NAV_ITEMS`, метод `_create_<page>`, запись в `_PAGE_FACTORIES`
+   (+ smoke-список в `desktop_app.py`).
 2. **Сервис**: `CopyShiftCore` — единственная точка входа для UI и тестов; поля `queue`, `watch_service`,
    `update_service`; методы возвращают дата-классы из `models.py`.
 3. **Потоки**: тяжёлые операции только в `QThread`/`ThreadPoolExecutor`; UI-поток не блокируется;
@@ -93,13 +101,18 @@ app/paths.py · app/formats.py · app/settings_store.py · app/presets.py  (со
   Для CI и локальных прогонов они обёрнуты в pytest через `tests/test_runner_bridge.py`
   (`pytest -m "not slow"` — только быстрый audit-набор); ruff-гейт задан в `pyproject.toml`,
   dev-зависимости — в `requirements-dev.txt`.
+- **Покрытие и типы:** `coverage` (секции `[tool.coverage]` в `pyproject.toml`). Мост запускает
+  скриптовые наборы под `coverage run --parallel-mode`, если выставлено `COPYSHIFT_COVERAGE=1`;
+  в CI после `pytest` идут `coverage combine / report / xml`. Pyright — информационный шаг
+  (`continue-on-error: true`, `[tool.pyright]`), не является гейтом.
 
 ## 6. Карта рисков (горячие точки)
 
 | Точка | Почему риск |
 |---|---|
-| `router.run_batch_job` (261 стр., cx 67) | отмена, stage-каталоги, ZIP, merged-режим, `release_pdf_memory` — всё в одной функции |
-| `services.CopyShiftCore.run_conversion` + AI-батчи | 4 параллельные ветки с `on_before_finish`/history |
+| `router.run_batch_job` → `_BatchContext` | merged/parallel-ветки, stage-каталоги, ZIP, отмена, `release_pdf_memory` — состояние в классе, но весь конвейер в одном файле |
+| `services.CopyShiftCore.run_conversion` + AI-батчи | run_conversion — тонкая обёртка (~23 строки) над `router.run_batch_job`; риск сместился в AI-батчи (4 ветки с `on_before_finish`/history) |
+| `app/print_layout.py` | порядок страниц буклета и размеры листа: ошибка = неверная печать; покрыто `tests/test_print_layout.py` |
 | `config.py` (фасад) | реэкспортирует `paths/formats/settings_store/presets`; `settings_store` резолвит `_SETTINGS_FILE` через `app.config` — тесты изолируют настройки заменой `app.config._SETTINGS_FILE`/`_CURRENT_OUTPUT_DIR` |
 | `theme.build_stylesheet` (870 стр.) | единая строка CSS; правка цвета — регрессия по всем страницам (тест на токены есть) |
 | `documents.py` Office COM | 20 `except Exception`, COM-таймауты, зомби-процессы |
@@ -117,6 +130,14 @@ $env:QT_QPA_PLATFORM='offscreen'; $env:PYTHONPATH='.'; $env:PYTHONUTF8='1'
 .\.venv\Scripts\python.exe tests\test_conversions.py          # реальные конвертации (Word COM, минуты)
 .\.venv\Scripts\python.exe tests\test_ai_studio.py            # ONNX-пайплайны (минуты)
 .\.venv\Scripts\python.exe scripts\bump_version.py --check    # синхронность версии
+```
+
+Покрытие (локально):
+
+```powershell
+$env:COPYSHIFT_COVERAGE='1'; .\.venv\Scripts\python.exe -m pytest -q   # pytest + coverage скриптовых наборов
+.\.venv\Scripts\python.exe -m coverage combine
+.\.venv\Scripts\python.exe -m coverage report --skip-covered
 ```
 
 Правило: рефакторинг без изменения поведения → тесты зелёные **до и после**; изменение поведения →
@@ -185,3 +206,60 @@ $env:QT_QPA_PLATFORM='offscreen'; $env:PYTHONPATH='.'; $env:PYTHONUTF8='1'
   Декодировано 24 → 6 МП (предпросмотр) и 24 → 0.4 МП (чип/превью очереди).
 - Тест: Test 5f в `tests/test_conversions.py` (качество относительно эталона < 6/255,
   уменьшение растра, сохранение EXIF-ориентации).
+
+## 13. Изменения v2.4.0
+
+- **Навигация и информационные экраны:** раздел «Скоро» (`upcoming_page.py`, `UPCOMING_MODULES`) удалён;
+  `nav` показывает только рабочие разделы. При первом запуске новой версии — диалог «Что нового»
+  (`app/whats_new.py` → `WhatsNewDialog`), факт показа хранится в `settings.json` (`last_seen_version`).
+  При старте — предупреждение, если выходная папка лежит на FAT/exFAT (`app/disk_checks.py`,
+  `volume_filesystem` через ctypes), с чекбоксом «больше не показывать» (`fat_warning_dismissed`).
+- **История:** фильтры над списком — поиск по имени источника с debounce 300 мс, формат, период
+  (последние 24 ч / 7 / 30 дней), источник (все/файлы/папка); счётчик «Показано X из Y», пустые
+  состояния и сброс. Логика — `history.filter_history_entries` / `history_entry_format` (UI без логики).
+- **Размер результата:** `ConversionOptions.target_kb` (0…20480 КБ, 0 = без лимита); UI-селектор
+  200/500/1000/2000 КБ только для JPG/WebP. `images.save_with_target_size` — бинарный поиск качества
+  (35…min(95,quality)) с уменьшением растра, если даже q35 не влезает; применяется в `convert_image_file`
+  и в `pdf_tools._save_rendered_page` для PDF→JPG/WebP.
+- **Превью из очереди:** двойной клик по файлу в очереди открывает `NativePreviewDialog` (независимо
+  от текущего режима конвертации).
+- **Office COM:** при отключении RPC (`0x800706BA` и др.) хост перезапускается один раз
+  (`_office_convert_with_recovery`), затем fallback на LibreOffice; ошибка содержит HRESULT и подсказку.
+- **ИИ-модели:** `ai_models.missing_model_message` — понятное имя, путь и URL загрузки; AI Studio
+  показывает баннер «ИИ-модели не установлены» с кнопкой папки; `get_onnx_session` падает с этим
+  текстом до импорта `onnxruntime`.
+- **Печать:** новый раздел «Печать» (`print_layouts`) — N-up (1/2/4/6/9), буклет (2…12 страниц на
+  лист, дуплекс-порядок), A4/A3/A5, ориентация, поля/зазор/рамки; превью раскладки; печать через
+  `QPrintDialog` и «Сохранить PDF». Раскладка — `app/print_layout.py` (`LayoutSpec`, `plan_sheets`,
+  `impose_pdf`), без Qt.
+- **Артефакты:** `download_url`/`preview_url`/`zip_url` — относительные имена внутри `output_dir`
+  (удалён `_encode_url_path`).
+- **PNG-кодирование:** `optimize=False` также в `ai_bg`/`ai_scan`/`ai_upscale` (самое дорогое —
+  `ai_upscale`).
+
+## 14. CI и покрытие (v2.4.0)
+
+`ci.yml`: Python 3.14 (кэш pip) → `requirements-dev.txt` → `bump_version.py --check` + `compileall`
+→ `fetch_models.py` → `ruff check` → `pytest -q` (скриптовые наборы мост запускает под
+`coverage run --parallel-mode`, т.к. `COPYSHIFT_COVERAGE=1`) + `desktop_app.py --smoke-test`
+→ `coverage combine/report/xml` → pyright (informational, `continue-on-error`).
+Внешний `coverage run -m pytest` не используется: вложенный coverage ломает subprocess-мост
+(`tests/test_runner_bridge.py:82`, child exit ≠ 0). Окружение CI: `PYTHONUTF8=1`, `PYTHONPATH=.`,
+`QT_QPA_PLATFORM=offscreen`, `PYTHONWARNINGS=default::DeprecationWarning:app`.
+
+## 15. Рефакторинги 2.4.0 (без изменения поведения)
+
+- **`router.run_batch_job` → `_BatchContext`:** публичная функция стала тонким оркестратором
+  (~20 строк) над классом состояния одного вызова; вынесены `_prep_part`, `_run_mode_a`,
+  `_run_mode_b`, `_run_item`, `_claim_unique_out_path`, `_on_page_progress`, `_zip_results`,
+  `_remove_empty_output_dir`. Сигнатура, имена файлов, порядок результатов, статусы, progress-события,
+  COM-сессия и ZIP-настройки не менялись (дифференциальная проверка старый/новый код на 6 сценариях).
+  Важно: режимная логика (merged/parallel) исторически живёт в router, а не в services.
+- **`services.CopyShiftCore.run_conversion`:** оркестрация вынесена в `_new_conversion_job`,
+  `_build_batch_inputs`, `_make_history_recorder`; сам метод — обёртка над `router.run_batch_job`.
+  Очередь, статусы, `cancel_event`, progress-reporter, сигнатуры не изменились.
+- **`MainWindow`:** ленивая регистрация страниц через `_PAGE_FACTORIES` и 8 методов `_create_*`
+  (convert, id_photo, ai_tools, watch, history, print_layouts, help, settings); `_ensure_page` — кэш +
+  фабрика + `apply_theme`; неизвестный `page_id` → `None` (без fallback-страницы).
+- **Контрольная точка:** после рефакторингов полный `pytest` (все наборы) + `smoke` + `ruff` зелёные;
+  поведение подтверждено сравнением сериализованных `JobStatus` до/после.
