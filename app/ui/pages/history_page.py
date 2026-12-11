@@ -205,12 +205,16 @@ class HistoryPage(QWidget):
             if (entry.primary_artifact and entry.primary_exists)
             else None
         )
+        all_files = self._entry_files(entry)
 
         btn_open = QPushButton("Открыть")
         btn_open.setObjectName("SecondaryBtn")
         btn_open.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_open.setEnabled(primary_path is not None)
-        if primary_path:
+        btn_open.setEnabled(primary_path is not None or bool(all_files))
+        if len(all_files) > 1:
+            btn_open.setToolTip(f"Открыть папку со всеми {len(all_files)} файлами результата")
+            btn_open.clicked.connect(lambda _c, d=entry.output_dir: open_path_in_os(d))
+        elif primary_path:
             btn_open.clicked.connect(lambda _c, p=primary_path: open_path_in_os(p))
 
         can_preview = primary_path is not None and primary_path.suffix.lower().lstrip(".") in _PREVIEWABLE_SUFFIXES
@@ -226,11 +230,15 @@ class HistoryPage(QWidget):
         btn_save = QPushButton("Сохранить…")
         btn_save.setObjectName("SecondaryBtn")
         btn_save.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_save.setEnabled(primary_path is not None)
-        if primary_path:
+        btn_save.setEnabled(primary_path is not None or bool(all_files))
+        if len(all_files) > 1:
+            btn_save.setToolTip(f"Сохранить все {len(all_files)} файлов в выбранную папку")
+            btn_save.clicked.connect(lambda _c, files=all_files: self._save_all_as(files))
+        elif primary_path:
             btn_save.clicked.connect(lambda _c, p=primary_path: self._save_as(p))
 
-        btn_dir = QPushButton("Папка")
+        btn_dir = QPushButton("Открыть папку")
+        btn_dir.setToolTip("Показать файлы результата в Проводнике")
         btn_dir.setObjectName("GhostBtn")
         btn_dir.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_dir.setEnabled(entry.folder_exists)
@@ -248,6 +256,38 @@ class HistoryPage(QWidget):
             row.addWidget(w)
 
         return card
+
+    def _entry_files(self, entry: HistoryEntry) -> List[Path]:
+        """All result files of a history entry (every page of every input, plus the ZIP bundle)."""
+        if not entry.folder_exists or not entry.output_dir:
+            return []
+        try:
+            root = Path(entry.output_dir)
+            return sorted(p for p in root.iterdir() if p.is_file() and not p.name.startswith("."))
+        except OSError:
+            return []
+
+    def _save_all_as(self, files: List[Path]) -> None:
+        dest = QFileDialog.getExistingDirectory(
+            self,
+            f"Сохранить все {len(files)} файлов в папку",
+            str(get_output_dir()),
+        )
+        if not dest:
+            return
+        target = Path(dest)
+        saved = 0
+        failed = 0
+        for p in files:
+            try:
+                copy_artifact_to_dest(p, target / p.name)
+                saved += 1
+            except OSError:
+                failed += 1
+        if failed:
+            self.toast_requested.emit(f"Сохранено {saved} файл(ов), ошибок: {failed}", "warning")
+        else:
+            self.toast_requested.emit(f"Сохранено файлов: {saved}", "success")
 
     def _save_as(self, src: Path) -> None:
         ext = src.suffix.lstrip(".")

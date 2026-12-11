@@ -3,9 +3,12 @@ from __future__ import annotations
 import gc
 import io
 import math
+import os
 import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from PIL import Image
 
@@ -18,6 +21,11 @@ from app.models import ConversionOptions
 
 _MUPDF_CONFIGURED = False
 _XML_ILLEGAL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+
+# Rendering a page is memory-hungry (A4@300 DPI ≈ 26 MB per bitmap), so the number
+# of pages encoded at the same time is capped process-wide even when several files
+# are converted in parallel by the router.
+_PAGE_SLOTS = threading.BoundedSemaphore(max(2, min(8, (os.cpu_count() or 4) // 2)))
 
 
 def _get_pymupdf():
@@ -186,12 +194,131 @@ def _render_page_to_pil(page, dpi: int, color_mode: str, rotation: int) -> Image
     return img
 
 
+def _page_encode_workers(total: int) -> int:
+    """How many pages of one document to render/encode concurrently."""
+    if total < 2:
+        return 1
+    cpu = os.cpu_count() or 4
+    return max(1, min(total, 8, max(2, cpu // 2)))
+
+
+def _save_rendered_page(
+    img: Image.Image,
+    out_path: Path,
+    fmt: str,
+    options: ConversionOptions,
+    dpi_tuple: Tuple[int, int],
+) -> None:
+    """Encode one rendered page to disk using the per-format settings."""
+    save_img: Optional[Image.Image] = None
+    try:
+        if fmt == "jpg":
+            save_img = img if img.mode == "L" else flatten_to_rgb(img)
+            jpg_kwargs: Dict[str, Any] = {
+                "format": "JPEG",
+                "quality": options.quality,
+                "optimize": True,
+                "progressive": False,
+                "dpi": dpi_tuple,
+            }
+            if options.quality >= 90 and save_img.mode == "RGB":
+                jpg_kwargs["subsampling"] = 0
+            save_img.save(out_path, **jpg_kwargs)
+        elif fmt == "png":
+            # ``optimize=True`` is a brute-force filter search: ~4-5x slower for the
+            # same output size, so rely on the zlib level alone.
+            img.save(out_path, format="PNG", optimize=False, compress_level=6, dpi=dpi_tuple)
+        elif fmt == "webp":
+            img.save(
+                out_path,
+                format="WEBP",
+                quality=options.quality,
+                method=3,
+                lossless=(options.quality == 100),
+            )
+        elif fmt == "tiff":
+            img.save(out_path, format="TIFF", compression="tiff_deflate", dpi=dpi_tuple)
+        else:
+            raise ValueError(f"Неподдерживаемый формат вывода для PDF: {fmt}")
+    finally:
+        if save_img is not None and save_img is not img:
+            save_img.close()
+
+
+def _render_page_chunk(
+    chunk: List[Tuple[int, Path]],
+    src_path: Path,
+    fmt: str,
+    options: ConversionOptions,
+    dpi_tuple: Tuple[int, int],
+    shared_doc: Any = None,
+    report_page: Optional[Callable[[], None]] = None,
+) -> None:
+    """Render and encode ``(page_index, out_path)`` pairs, reusing an open document when given."""
+    doc = shared_doc if shared_doc is not None else _get_pymupdf().open(str(src_path))
+    try:
+        for idx, out_path in chunk:
+            with _PAGE_SLOTS:
+                img = _render_page_to_pil(doc[idx], options.dpi, options.color_mode, options.rotation)
+                try:
+                    _save_rendered_page(img, out_path, fmt, options, dpi_tuple)
+                finally:
+                    img.close()
+            if report_page is not None:
+                report_page()
+    finally:
+        if shared_doc is None:
+            doc.close()
+
+
+def _render_pages(
+    src_path: Path,
+    entries: List[Tuple[int, Path]],
+    fmt: str,
+    options: ConversionOptions,
+    dpi_tuple: Tuple[int, int],
+    workers: int,
+    shared_doc: Any = None,
+    on_page: Optional[Callable[[int, int], None]] = None,
+) -> None:
+    """Render pages serially or spread across threads; output files keep their page order."""
+    total = len(entries)
+    report_page: Optional[Callable[[], None]] = None
+    if on_page is not None:
+        counter = {"done": 0}
+        counter_lock = threading.Lock()
+
+        def _report_page() -> None:
+            with counter_lock:
+                counter["done"] += 1
+                done_now = counter["done"]
+            on_page(done_now, total)
+
+        report_page = _report_page
+
+    if workers <= 1 or total < 2:
+        _render_page_chunk(
+            entries, src_path, fmt, options, dpi_tuple, shared_doc=shared_doc, report_page=report_page
+        )
+        return
+    chunks = [entries[i::workers] for i in range(workers)]
+    chunks = [c for c in chunks if c]
+    with ThreadPoolExecutor(max_workers=len(chunks), thread_name_prefix="copyshift-pdfpage") as pool:
+        futures = [
+            pool.submit(_render_page_chunk, chunk, src_path, fmt, options, dpi_tuple, None, report_page)
+            for chunk in chunks
+        ]
+        for fut in futures:
+            fut.result()
+
+
 def pdf_to_images(
     src_path: Path,
     out_dir: Path,
     stem: str,
     target_format: str,
     options: ConversionOptions,
+    on_page: Optional[Callable[[int, int], None]] = None,
 ) -> Tuple[List[Path], str]:
     fmt = target_format.lower().lstrip(".")
     if fmt == "jpeg":
@@ -208,8 +335,10 @@ def pdf_to_images(
         if fmt == "tiff" and options.multipage_tiff and total > 1:
             frames: List[Image.Image] = []
             try:
-                for idx in indices:
+                for done, idx in enumerate(indices, start=1):
                     frames.append(_render_page_to_pil(doc[idx], options.dpi, options.color_mode, options.rotation))
+                    if on_page is not None:
+                        on_page(done, total)
                 out_path = out_dir / f"{stem}.tiff"
                 frames[0].save(
                     out_path,
@@ -225,45 +354,21 @@ def pdf_to_images(
                     f.close()
 
         pad = max(2, len(str(len(doc))))
-        for idx in indices:
-            img = _render_page_to_pil(doc[idx], options.dpi, options.color_mode, options.rotation)
-            suffix = f"_p{idx + 1:0{pad}d}" if total > 1 else ""
-            out_path = out_dir / f"{stem}{suffix}.{fmt}"
-            save_img: Optional[Image.Image] = None
-
-            try:
-                if fmt == "jpg":
-                    save_img = img if img.mode == "L" else flatten_to_rgb(img)
-                    jpg_kwargs: Dict[str, Any] = {
-                        "format": "JPEG",
-                        "quality": options.quality,
-                        "optimize": True,
-                        "progressive": False,
-                        "dpi": dpi_tuple,
-                    }
-                    if options.quality >= 90 and save_img.mode == "RGB":
-                        jpg_kwargs["subsampling"] = 0
-                    save_img.save(out_path, **jpg_kwargs)
-                elif fmt == "png":
-                    img.save(out_path, format="PNG", optimize=True, compress_level=6, dpi=dpi_tuple)
-                elif fmt == "webp":
-                    img.save(
-                        out_path,
-                        format="WEBP",
-                        quality=options.quality,
-                        method=4,
-                        lossless=(options.quality == 100),
-                    )
-                elif fmt == "tiff":
-                    img.save(out_path, format="TIFF", compression="tiff_deflate", dpi=dpi_tuple)
-                else:
-                    raise ValueError(f"Неподдерживаемый формат вывода для PDF: {fmt}")
-            finally:
-                if save_img is not None and save_img is not img:
-                    save_img.close()
-                img.close()
-
-            outputs.append(out_path)
+        total = len(indices)
+        out_paths: List[Path] = [
+            out_dir / f"{stem}{f'_p{idx + 1:0{pad}d}' if total > 1 else ''}.{fmt}" for idx in indices
+        ]
+        _render_pages(
+            src_path,
+            list(zip(indices, out_paths)),
+            fmt,
+            options,
+            dpi_tuple,
+            _page_encode_workers(total),
+            shared_doc=doc,
+            on_page=on_page,
+        )
+        outputs.extend(out_paths)
     finally:
         doc.close()
 
@@ -740,10 +845,11 @@ def convert_pdf_file(
     stem: str,
     target_format: str,
     options: ConversionOptions,
+    on_page: Optional[Callable[[int, int], None]] = None,
 ) -> Tuple[List[Path], str]:
     fmt = target_format.lower().lstrip(".")
     if fmt in ("jpg", "jpeg", "png", "webp", "tiff"):
-        return pdf_to_images(src_path, out_dir, stem, fmt, options)
+        return pdf_to_images(src_path, out_dir, stem, fmt, options, on_page=on_page)
     if fmt == "pdf":
         return pdf_to_pdf(src_path, out_dir, stem, options)
     if fmt == "txt":

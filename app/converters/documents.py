@@ -16,7 +16,7 @@ import threading
 import time
 from concurrent.futures import Future, TimeoutError as FutureTimeoutError
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 import psutil
 
@@ -335,9 +335,12 @@ class _OfficeComSessionHost:
         if stop_q is not None:
             done_evt = threading.Event()
             stop_q.put(("__STOP__", done_evt))
-            done_evt.wait(timeout=6.0)
+            if stop_t is not None and not stop_t.is_alive():
+                done_evt.set()
+            if not done_evt.wait(timeout=4.0):
+                _LOG.debug("Office COM host did not acknowledge stop within 4s; continuing join")
         if stop_t is not None and stop_t.is_alive():
-            stop_t.join(timeout=2.0)
+            stop_t.join(timeout=1.0)
 
     def run_task(
         self,
@@ -399,9 +402,11 @@ class _OfficeComSessionHost:
         if stop_q is not None:
             done_evt = threading.Event()
             stop_q.put(("__STOP__", done_evt))
-            done_evt.wait(timeout=5.0)
+            if stop_t is not None and not stop_t.is_alive():
+                done_evt.set()
+            done_evt.wait(timeout=4.0)
         if stop_t is not None and stop_t.is_alive():
-            stop_t.join(timeout=1.5)
+            stop_t.join(timeout=1.0)
 
     def _sta_loop(self, q: queue.Queue[Any]) -> None:
         import pythoncom
@@ -493,7 +498,7 @@ class _OfficeComSessionHost:
                 gc.collect()
             # Ensure ONLY our own spawned hidden Office process does not linger as a zombie
             if is_owned and pid and psutil.pid_exists(pid):
-                deadline = time.monotonic() + 2.0
+                deadline = time.monotonic() + 1.0
                 while time.monotonic() < deadline and psutil.pid_exists(pid):
                     time.sleep(0.08)
                 if psutil.pid_exists(pid):
@@ -504,9 +509,16 @@ class _OfficeComSessionHost:
                 item = q.get()
                 if item[0] == "__STOP__":
                     evt: threading.Event = item[1]
-                    for k in list(apps.keys()):
-                        _close_one(k)
-                    evt.set()
+                    try:
+                        for k in list(apps.keys()):
+                            try:
+                                _close_one(k)
+                            except BaseException:
+                                apps.pop(k, None)
+                    finally:
+                        # Always acknowledge: a raising Quit/CoUninitialize must never leave
+                        # release_batch() waiting for its full timeout.
+                        evt.set()
                     break
 
                 kind, src_path, out_path, target_ext, fit_width, fut = item
@@ -529,9 +541,17 @@ class _OfficeComSessionHost:
                     fut.set_result(ok)
         finally:
             for k in list(apps.keys()):
-                _close_one(k)
+                try:
+                    _close_one(k)
+                except BaseException:
+                    apps.pop(k, None)
             gc.collect()
-            pythoncom.CoUninitialize()
+            try:
+                pythoncom.CoUninitialize()
+            except BaseException as exc:
+                # Word may already be gone by now (RPC_E_DISCONNECTED / 0x800706ba); the
+                # STA thread is disposable, so log it instead of crashing the process.
+                _LOG.debug("COM uninitialize during Office host teardown failed: %s", exc)
 
 
 _OFFICE_COM_HOST = _OfficeComSessionHost()
@@ -857,6 +877,7 @@ def convert_document_file(
     stem: str,
     target_format: str,
     options: ConversionOptions,
+    on_page: Optional[Callable[[int, int], None]] = None,
 ) -> Tuple[List[Path], str]:
     """Convert Word/Excel/PowerPoint/Text/HTML/MD files to target_format."""
     src_ext = src_path.suffix.lower().lstrip(".")
@@ -888,7 +909,7 @@ def convert_document_file(
         with tempfile.TemporaryDirectory(prefix="copyshift_docimg_", ignore_cleanup_errors=True) as tmpdir:
             raw_pdf = Path(tmpdir) / f"{stem}.pdf"
             engine = document_to_pdf(src_path, raw_pdf, options)
-            outs, img_eng = pdf_to_images(raw_pdf, out_dir, stem, fmt, options)
+            outs, img_eng = pdf_to_images(raw_pdf, out_dir, stem, fmt, options, on_page=on_page)
             return outs, f"{engine} → {img_eng}"
 
     # Word conversions

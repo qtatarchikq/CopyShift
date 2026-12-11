@@ -32,6 +32,12 @@ MAX_WORKERS = min(4, max(2, os.cpu_count() or 2))
 
 PREVIEWABLE_EXTS = {"jpg", "jpeg", "png", "webp", "gif", "bmp", "svg", "pdf"}
 
+# Formats that are already compressed: store them in the batch ZIP instead of deflating.
+_ALREADY_COMPRESSED_EXTENSIONS = {
+    ".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic", ".heif", ".avif",
+    ".zip", ".7z", ".rar", ".gz", ".mp4", ".mov", ".avi", ".mkv", ".mp3", ".m4a",
+}
+
 
 _WIN_RESERVED_NAMES = {
     "con", "prn", "aux", "nul",
@@ -128,6 +134,7 @@ def convert_single_file(
     out_dir: Path,
     stem: str,
     options: ConversionOptions,
+    on_page: Optional[Callable[[int, int], None]] = None,
 ) -> Tuple[List[Path], str]:
     ext = get_extension(original_name)
     target = options.target_format.lower().lstrip(".")
@@ -135,9 +142,9 @@ def convert_single_file(
     if ext in IMAGE_INPUTS:
         return convert_image_file(src_path, out_dir, stem, target, options)
     if ext in PDF_INPUTS:
-        return convert_pdf_file(src_path, out_dir, stem, target, options)
+        return convert_pdf_file(src_path, out_dir, stem, target, options, on_page=on_page)
     if ext in DOC_INPUTS:
-        return convert_document_file(src_path, out_dir, stem, target, options)
+        return convert_document_file(src_path, out_dir, stem, target, options, on_page=on_page)
 
     raise ValueError(f"Неизвестный или неподдерживаемый тип файла: .{ext}")
 
@@ -356,6 +363,19 @@ def run_batch_job(
         used_output_names.add(cand.lower())
         return job_out_dir / cand
 
+    _page_emit_at = {"t": 0.0}
+
+    def _on_page_progress(idx: int, orig_name: str, done: int, total: int) -> None:
+        """Page-level progress from converters (called from worker threads)."""
+        now = time.perf_counter()
+        with job_lock:
+            job.current_file = orig_name
+            job.page_done = done
+            job.page_total = total
+        if done >= total or now - _page_emit_at["t"] >= 0.25:
+            _page_emit_at["t"] = now
+            _emit()
+
     def _run_item(idx: int, fid: str, src_path: Path, orig_name: str, stem: str) -> Tuple[int, List[Path], str, Optional[str], int, bool]:
         if _is_cancelled():
             return idx, [], "", None, 0, True
@@ -363,6 +383,9 @@ def run_batch_job(
         item_opts = _merge_options(options, overrides.get(fid))
         with job_lock:
             job.results[idx].status = "processing"
+            job.current_file = orig_name
+            job.page_done = 0
+            job.page_total = 0
         _emit()
         stage_dir: Optional[Path] = None
         try:
@@ -371,7 +394,14 @@ def run_batch_job(
                 stage_dir = job_out_dir / f".stage_{idx:04d}"
                 stage_dir.mkdir(parents=True, exist_ok=True)
                 target_dir = stage_dir
-            outs, eng = convert_single_file(src_path, orig_name, target_dir, stem, item_opts)
+            outs, eng = convert_single_file(
+                src_path,
+                orig_name,
+                target_dir,
+                stem,
+                item_opts,
+                on_page=lambda done, total: _on_page_progress(idx, orig_name, done, total),
+            )
             if stage_dir is not None and outs:
                 final_outs: List[Path] = []
                 with job_lock:
@@ -430,9 +460,14 @@ def run_batch_job(
     # Create ZIP bundle when there are 2+ output files and batch was not cancelled
     if not _is_cancelled() and len(all_output_paths) >= 2:
         zip_path = job_out_dir / f"CopyShift_{job.job_id[:8]}.zip"
-        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        with zipfile.ZipFile(zip_path, "w") as zf:
             for p in all_output_paths:
-                zf.write(p, arcname=p.name)
+                # JPEG/PNG pages are already compressed: deflating them again costs seconds
+                # on 30-page jobs and saves nothing.
+                if p.suffix.lower() in _ALREADY_COMPRESSED_EXTENSIONS:
+                    zf.write(p, arcname=p.name, compress_type=zipfile.ZIP_STORED)
+                else:
+                    zf.write(p, arcname=p.name, compress_type=zipfile.ZIP_DEFLATED, compresslevel=6)
         with job_lock:
             job.zip_url = f"/api/jobs/{quote(job.job_id, safe='')}/download/{_encode_url_path(zip_path.name)}"
 

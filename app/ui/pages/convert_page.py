@@ -381,9 +381,9 @@ class ConvertPage(QWidget):
         # 1. Presets header + responsive 4x2 / 2x4 symmetric tonal tiles
         pres_hdr = QHBoxLayout()
         pres_hdr.setSpacing(8)
-        pres_title = QLabel("Быстрые задачи")
+        pres_title = QLabel("Быстрые сценарии")
         pres_title.setObjectName("SectionTitle")
-        self._pres_hint = QLabel("нажмите для настройки")
+        self._pres_hint = QLabel("нажмите, чтобы настроить")
         self._pres_hint.setObjectName("MutedLabel")
         self._pres_hint.setMinimumWidth(0)
         self._pres_hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -504,19 +504,20 @@ class ConvertPage(QWidget):
         self._q_drag_hint = QLabel("перетаскивайте для порядка")
         self._q_drag_hint.setObjectName("MutedLabel")
 
-        btn_add_more = QPushButton("+ Файлы")
+        btn_add_more = QPushButton("+ Добавить файлы")
         btn_add_more.setObjectName("SecondaryBtn")
         btn_add_more.setStyleSheet("padding: 4px 8px; font-size: 12px;")
         btn_add_more.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_add_more.clicked.connect(self._choose_files)
 
-        btn_add_dir = QPushButton("+ Папка")
+        btn_add_dir = QPushButton("+ Добавить папку")
         btn_add_dir.setObjectName("SecondaryBtn")
         btn_add_dir.setStyleSheet("padding: 4px 8px; font-size: 12px;")
         btn_add_dir.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_add_dir.clicked.connect(self._choose_folder)
 
-        btn_clear_q = QPushButton("Очистить")
+        btn_clear_q = QPushButton("Очистить очередь")
+        btn_clear_q.setToolTip("Убрать все файлы из очереди конвертации")
         btn_clear_q.setObjectName("GhostBtn")
         btn_clear_q.setStyleSheet("padding: 4px 7px; font-size: 12px;")
         btn_clear_q.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -583,7 +584,8 @@ class ConvertPage(QWidget):
 
         self._res_actions_row = QHBoxLayout()
         self._res_actions_row.setSpacing(8)
-        self._btn_res_open = QPushButton("Открыть / Печать")
+        self._btn_res_open = QPushButton("Открыть")
+        self._btn_res_open.setToolTip("Открыть результат в программе по умолчанию")
         self._btn_res_open.setObjectName("SuccessBtn")
         self._btn_res_open.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_res_open.clicked.connect(self._open_last_primary)
@@ -593,12 +595,14 @@ class ConvertPage(QWidget):
         self._btn_res_preview.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_res_preview.clicked.connect(self._preview_last_primary)
 
-        self._btn_res_save = QPushButton("Сохранить на флешку…")
+        self._btn_res_save = QPushButton("Сохранить…")
+        self._btn_res_save.setToolTip("Скопировать результат на флешку или в выбранную папку")
         self._btn_res_save.setObjectName("SecondaryBtn")
         self._btn_res_save.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_res_save.clicked.connect(self._save_last_primary)
 
-        self._btn_res_folder = QPushButton("Папка")
+        self._btn_res_folder = QPushButton("Открыть папку")
+        self._btn_res_folder.setToolTip("Показать папку с результатами в Проводнике")
         self._btn_res_folder.setObjectName("GhostBtn")
         self._btn_res_folder.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_res_folder.clicked.connect(self._open_last_folder)
@@ -1270,9 +1274,20 @@ class ConvertPage(QWidget):
     def _on_job_progress(self, snap: JobStatus) -> None:
         done = snap.completed_files + snap.failed_files
         total = max(1, snap.total_files)
-        pct = min(98, int((done / total) * 100))
+        in_file = 0.0
+        if snap.page_total > 0:
+            in_file = min(1.0, snap.page_done / snap.page_total)
+        pct = min(98, int(((done + in_file) / total) * 100))
         self._progress_bar.setValue(pct)
-        self._res_title.setText(f"Обработано {done} из {total}…")
+        file_no = min(done + 1, total)
+        if snap.page_total > 1:
+            self._res_title.setText(
+                f"Файл {file_no} из {total} · страница {snap.page_done} из {snap.page_total}"
+            )
+        elif snap.current_file:
+            self._res_title.setText(f"Файл {file_no} из {total} · {snap.current_file}")
+        else:
+            self._res_title.setText(f"Обработано {done} из {total}…")
 
     def _on_job_finished(self, job: JobStatus, _entry: Optional[HistoryEntry]) -> None:
         self._busy = False
@@ -1305,8 +1320,11 @@ class ConvertPage(QWidget):
                 self._set_result_actions_visible(False)
             self.toast_requested.emit("Конвертация остановлена пользователем.", "info")
         elif job.completed_files > 0 and primary and primary.is_file():
+            artifacts = self._get_last_artifacts()
+            extra = max(0, len(artifacts) - 1)
+            suffix = f" + ещё {extra} файл(ов)" if extra else ""
             if job.failed_files > 0:
-                title_txt = f"Готово {job.completed_files}/{job.total_files} (ошибок: {job.failed_files}): {primary.name}"
+                title_txt = f"Готово {job.completed_files}/{job.total_files} (ошибок: {job.failed_files}): {primary.name}{suffix}"
                 self._res_badge.setText(f"{sec:.1f} с · ошибок: {job.failed_files}")
                 self._res_badge.setObjectName("PillWarning")
                 self.toast_requested.emit(
@@ -1314,16 +1332,26 @@ class ConvertPage(QWidget):
                     "warning",
                 )
             else:
-                title_txt = f"Готово: {primary.name}"
+                title_txt = f"Готово: {primary.name}{suffix}"
                 try:
-                    p_size = format_bytes(primary.stat().st_size)
+                    total_size = sum(p.stat().st_size for p in artifacts) if artifacts else primary.stat().st_size
+                    p_size = format_bytes(total_size)
                 except OSError:
                     p_size = "—"
-                self._res_badge.setText(f"{sec:.1f} с · {p_size}")
+                if extra:
+                    self._res_badge.setText(f"{sec:.1f} с · {len(artifacts)} файл(ов) · {p_size}")
+                else:
+                    self._res_badge.setText(f"{sec:.1f} с · {p_size}")
                 self._res_badge.setObjectName("PillSuccess")
                 self.toast_requested.emit(f"Конвертация завершена за {sec:.1f} с", "success")
             self._res_title.setText(title_txt)
-            self._res_title.setToolTip(title_txt)
+            tooltip = title_txt
+            if extra:
+                names = ", ".join(p.name for p in artifacts[:15])
+                if len(artifacts) > 15:
+                    names += f", … (всего {len(artifacts)})"
+                tooltip = f"{title_txt}\n{names}"
+            self._res_title.setToolTip(tooltip)
             self._set_result_actions_visible(True)
             can_prev = primary.suffix.lower().lstrip(".") in (IMAGE_INPUTS | PDF_INPUTS)
             self._btn_res_preview.setVisible(can_prev)
@@ -1358,21 +1386,35 @@ class ConvertPage(QWidget):
             b.setVisible(visible)
 
     def _get_last_primary_path(self) -> Optional[Path]:
-        if not self._last_job or not self._last_job.output_dir:
-            return None
-        if self._last_job.merged_output:
-            return resolve_artifact_path(self._last_job.output_dir, self._last_job.merged_output.rel_path)
-        for res in self._last_job.results:
-            if res.outputs:
-                p = resolve_artifact_path(self._last_job.output_dir, res.outputs[0].rel_path)
-                if p:
-                    return p
-        return None
+        artifacts = self._get_last_artifacts()
+        return artifacts[0] if artifacts else None
+
+    def _get_last_artifacts(self) -> List[Path]:
+        """All output files of the last job, in page order (a merged output counts as one)."""
+        job = self._last_job
+        if not job or not job.output_dir:
+            return []
+        if job.merged_output:
+            p = resolve_artifact_path(job.output_dir, job.merged_output.rel_path)
+            return [p] if p else []
+        artifacts: List[Path] = []
+        for res in job.results:
+            for art in res.outputs or ():
+                p = resolve_artifact_path(job.output_dir, art.rel_path)
+                if p is not None:
+                    artifacts.append(p)
+        return artifacts
 
     def _open_last_primary(self) -> None:
-        p = self._get_last_primary_path()
-        if p:
-            open_path_in_os(p)
+        artifacts = self._get_last_artifacts()
+        if not artifacts:
+            return
+        # A document yields one file per page: open the folder so the user sees every
+        # page instead of only the first one.
+        if len(artifacts) > 1 and self._last_job and self._last_job.output_dir:
+            open_path_in_os(self._last_job.output_dir)
+            return
+        open_path_in_os(artifacts[0])
 
     def _preview_last_primary(self) -> None:
         p = self._get_last_primary_path()
@@ -1381,9 +1423,13 @@ class ConvertPage(QWidget):
             dlg.exec()
 
     def _save_last_primary(self) -> None:
-        p = self._get_last_primary_path()
-        if not p:
+        artifacts = self._get_last_artifacts()
+        if not artifacts:
             return
+        if len(artifacts) > 1:
+            self._save_all_artifacts(artifacts)
+            return
+        p = artifacts[0]
         ext = p.suffix.lstrip(".")
         filt = f"Файл .{ext.upper()} (*.{ext});;Все файлы (*.*)" if ext else "Все файлы (*.*)"
         dest, _ = QFileDialog.getSaveFileName(self, "Сохранить файл на флешку или диск", str(get_output_dir() / p.name), filt)
@@ -1394,12 +1440,35 @@ class ConvertPage(QWidget):
             except OSError as exc:
                 self.toast_requested.emit(f"Не удалось сохранить: {exc}", "error")
 
+    def _save_all_artifacts(self, artifacts: List[Path]) -> None:
+        """Copy every result file (all pages of every input) into a user-chosen folder."""
+        job = self._last_job
+        default_dir = job.output_dir if job and job.output_dir else str(get_output_dir())
+        dest_dir = QFileDialog.getExistingDirectory(self, "Сохранить все файлы в папку", default_dir)
+        if not dest_dir:
+            return
+        target = Path(dest_dir)
+        saved = 0
+        failed = 0
+        for p in artifacts:
+            try:
+                copy_artifact_to_dest(p, target / p.name)
+                saved += 1
+            except OSError:
+                failed += 1
+        if failed:
+            self.toast_requested.emit(f"Сохранено {saved} файл(ов), ошибок: {failed}", "warning")
+        else:
+            self.toast_requested.emit(f"Сохранено файлов: {saved}", "success")
+
     def _open_last_folder(self) -> None:
+        job = self._last_job
+        if job and job.output_dir:
+            reveal_in_explorer(job.output_dir)
+            return
         p = self._get_last_primary_path()
         if p:
             reveal_in_explorer(p)
-        elif self._last_job and self._last_job.output_dir:
-            open_path_in_os(self._last_job.output_dir)
 
     def _reflow_responsive(self) -> None:
         lw = self._left_wrap.width()

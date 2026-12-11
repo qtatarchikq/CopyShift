@@ -8,6 +8,7 @@ import shutil
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import docx
@@ -25,10 +26,10 @@ from app.converters.documents import convert_document_file
 from app.converters.id_photo import compute_id_sheet_layout, generate_id_photo_bundle, render_cropped_id_photo
 from app.converters.images import MM_TO_PT, convert_image_file
 from app.converters.pdf_tools import convert_pdf_file, parse_page_range, release_pdf_memory
-from app.converters.router import run_batch_job, sanitize_filename
+from app.converters.router import convert_single_file, run_batch_job, sanitize_filename
 from app.ipc import LocalIPCListener, SingleInstanceGuard, forward_to_running_instance, generate_ipc_token
 from app.meta import APP_AUTHOR, APP_VERSION
-from app.models import ConversionOptions, IdPhotoGenerateRequest, JobStatus, UpdateStatus
+from app.models import ConversionOptions, FileConversionResult, IdPhotoGenerateRequest, JobStatus, OutputArtifact, UpdateStatus
 from app.services import CopyShiftCore, expand_local_paths, resolve_job_dir
 from app.updater import (
     GitHubUpdaterService,
@@ -203,6 +204,122 @@ def main() -> None:
         outs, eng = convert_pdf_file(fx["pdf"], out, "pdf_txt", "txt", ConversionOptions(target_format="txt"))
         assert "CopyShift Test Document" in outs[0].read_text(encoding="utf-8")
         print(f"  [OK] PDF -> TXT ({outs[0].stat().st_size:>7d} B) via {eng}")
+
+        # Test 5b: Multi-page PDF -> PNG/JPG keeps every page in order (parallel page pipeline)
+        multi_pdf = tmp / "многостраничный.pdf"
+        with pymupdf.open() as src_doc:
+            for page_no in range(7):
+                page = src_doc.new_page(width=595, height=842)
+                page.insert_text((60, 90), f"Страница {page_no + 1}", fontsize=28)
+                page.insert_text((60, 130), "CopyShift multi-page pipeline check", fontsize=12)
+            src_doc.save(str(multi_pdf))
+
+        outs, eng = convert_pdf_file(multi_pdf, out, "multi_png", "png", ConversionOptions(target_format="png", dpi=150))
+        assert [p.name for p in outs] == [f"multi_png_p{i:02d}.png" for i in range(1, 8)], [p.name for p in outs]
+        page_sizes = []
+        for p in outs:
+            assert p.stat().st_size > 500
+            with Image.open(p) as im:
+                page_sizes.append(im.size)
+        assert len(set(page_sizes)) == 1 and page_sizes[0][0] > 500
+        print(f"  [OK] 7-page PDF -> PNG x{len(outs)} ({sum(p.stat().st_size for p in outs):>7d} B, order kept) via {eng}")
+
+        outs, eng = convert_pdf_file(multi_pdf, out, "multi_jpg", "jpg", ConversionOptions(target_format="jpg", dpi=150))
+        assert len(outs) == 7, f"expected 7 JPG pages, got {len(outs)}"
+        print(f"  [OK] 7-page PDF -> JPG x{len(outs)} via {eng}")
+
+        outs, eng = convert_pdf_file(
+            multi_pdf, out, "multi_range", "png", ConversionOptions(target_format="png", dpi=150, page_range="2-3")
+        )
+        assert [p.name for p in outs] == ["multi_range_p02.png", "multi_range_p03.png"], [p.name for p in outs]
+        print(f"  [OK] Page range 2-3 -> PNG x{len(outs)} ({', '.join(p.name for p in outs)})")
+
+        # Three documents encoded at once (the router runs files in parallel) must not mix pages
+        parallel_dir = out / "parallel_pages"
+        parallel_dir.mkdir(exist_ok=True)
+
+        def _pdf_to_png(stem: str):
+            return convert_pdf_file(
+                multi_pdf, parallel_dir, stem, "png", ConversionOptions(target_format="png", dpi=120)
+            )
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            concurrent_results = list(pool.map(_pdf_to_png, ["par0", "par1", "par2"]))
+        assert all(len(res_outs) == 7 for res_outs, _ in concurrent_results)
+        assert all(res_outs[0].name.endswith("_p01.png") for res_outs, _ in concurrent_results)
+        print(f"  [OK] 3 PDFs × 7 pages converted concurrently ({sum(len(o) for o, _ in concurrent_results)} files)")
+
+        # Test 5c: DOCX -> JPG produces one file per page (Word COM when installed)
+        if caps.ms_word:
+            multi_docx = tmp / "печать_многостраничная.docx"
+            wdoc_multi = docx.Document()
+            for page_no in range(3):
+                wdoc_multi.add_heading(f"Часть {page_no + 1}", level=1)
+                wdoc_multi.add_paragraph("Проверка многостраничной конвертации CopyShift в JPG. " * 30)
+                if page_no < 2:
+                    wdoc_multi.add_page_break()
+            wdoc_multi.save(str(multi_docx))
+            t0 = time.perf_counter()
+            outs, eng = convert_document_file(
+                multi_docx, out, "multi_docx_jpg", "jpg", ConversionOptions(target_format="jpg", dpi=120)
+            )
+            docx_ms = int((time.perf_counter() - t0) * 1000)
+            assert len(outs) >= 3, f"DOCX -> JPG must keep every page, got {len(outs)}: {outs}"
+            assert len({p.name for p in outs}) == len(outs)
+            assert all(p.stat().st_size > 500 for p in outs)
+            print(f"  [OK] DOCX -> JPG x{len(outs)} ({docx_ms:>4d} ms) via {eng}")
+        else:
+            print("  [SKIP] DOCX -> JPG multi-page check (Microsoft Word/COM not available)")
+
+        # Test 5d: per-page progress callback (drives the UI progress bar)
+        page_events: list[tuple[int, int]] = []
+        outs, eng = convert_pdf_file(
+            multi_pdf,
+            out,
+            "progress_png",
+            "png",
+            ConversionOptions(target_format="png", dpi=120),
+            on_page=lambda done, total: page_events.append((done, total)),
+        )
+        assert len(page_events) == 7, page_events
+        assert page_events[-1] == (7, 7), page_events
+        assert [done for done, _ in page_events] == list(range(1, 8)), page_events
+
+        router_events: list[tuple[int, int]] = []
+        router_outs, _ = convert_single_file(
+            multi_pdf,
+            multi_pdf.name,
+            out,
+            "progress_router",
+            ConversionOptions(target_format="png", dpi=120),
+            on_page=lambda done, total: router_events.append((done, total)),
+        )
+        assert len(router_events) == 7 and router_events[-1] == (7, 7), router_events
+        assert len(router_outs) == 7
+        print(
+            f"  [OK] Page progress callbacks: {len(page_events)} direct page calls + "
+            f"{len(router_events)} through the router"
+        )
+
+        # Test 5e: repeated conversions must not grow RSS (no leaks in the page pipeline)
+        release_pdf_memory()
+        proc = psutil.Process()
+        rss_samples: list[float] = []
+        for iter_no in range(6):
+            convert_pdf_file(
+                multi_pdf, out, f"rss_{iter_no}", "png", ConversionOptions(target_format="png", dpi=120)
+            )
+            release_pdf_memory()
+            rss_samples.append(proc.memory_info().rss / (1024 * 1024))
+        rss_growth = max(rss_samples[2:]) - rss_samples[1]
+        assert rss_growth < 25.0, (
+            f"RSS grew {rss_growth:.1f} MB over 6 repeated PDF->PNG runs, possible leak: "
+            f"{[round(v, 1) for v in rss_samples]}"
+        )
+        print(
+            f"  [OK] RSS stable over 6 PDF->PNG runs "
+            f"({', '.join(f'{v:.1f}' for v in rss_samples)} MB, +{rss_growth:.1f} MB)"
+        )
 
         # Test 6: Office docs -> PDF + CSV <-> XLSX + MD -> PDF/DOCX
         for key in ("docx", "xlsx", "pptx", "csv", "md"):
@@ -737,6 +854,48 @@ def main() -> None:
                 win.navigate_to("convert")
                 win.convert_page._apply_preset(app_config.COPY_CENTER_PRESETS[0])
                 assert win.convert_page.build_options().sheet_layout == "passport_a4"
+
+                # Multi-page results must be surfaced in full on the result card, not only page 1
+                multi_out_dir = out / "ui_multi_out"
+                multi_out_dir.mkdir(exist_ok=True)
+                multi_artifacts = []
+                for page_no in range(1, 4):
+                    fpath = multi_out_dir / f"документ_p{page_no:02d}.jpg"
+                    fpath.write_bytes(b"\xff\xd8\xff\xe0" + bytes(64))
+                    multi_artifacts.append(
+                        OutputArtifact(
+                            name=fpath.name,
+                            rel_path=fpath.name,
+                            size_bytes=fpath.stat().st_size,
+                            ext="jpg",
+                            download_url=f"/api/jobs/ui_multi/download/{fpath.name}",
+                        )
+                    )
+                ui_job = JobStatus(
+                    job_id="ui_multi",
+                    status="done",
+                    output_dir=str(multi_out_dir),
+                    total_files=1,
+                    completed_files=1,
+                    results=[
+                        FileConversionResult(
+                            file_id="f1",
+                            original_name="документ.docx",
+                            status="done",
+                            target_format="jpg",
+                            outputs=multi_artifacts,
+                        )
+                    ],
+                )
+                win.convert_page._last_job = ui_job
+                listed = win.convert_page._get_last_artifacts()
+                assert [p.name for p in listed] == [a.name for a in multi_artifacts], [p.name for p in listed]
+                win.convert_page._on_job_finished(ui_job, None)
+                assert "ещё 2" in win.convert_page._res_title.text()
+                assert "3" in win.convert_page._res_badge.text()
+                assert "документ_p02.jpg" in win.convert_page._res_title.toolTip()
+                win.convert_page._last_job = None
+                print("  [OK] Result card exposes all per-page artifacts (title, badge, tooltip)")
                 win.navigate_to("id_photo")
                 win.id_photo_page.load_photo(portrait_path)
                 assert win.id_photo_page._canvas.effective_dpi() >= 250

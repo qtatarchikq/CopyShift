@@ -482,7 +482,9 @@ def convert_image_file(
                 _clear_image_info_metadata(out_img)
             png_kwargs: Dict[str, Any] = {
                 "format": "PNG",
-                "optimize": True,
+                # ``optimize=True`` brute-forces row filters: ~4-5x slower for the same
+                # file size on large pages, so rely on the zlib level alone.
+                "optimize": False,
                 "compress_level": 6,
                 "dpi": dpi_tuple,
             }

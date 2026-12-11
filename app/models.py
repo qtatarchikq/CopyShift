@@ -94,6 +94,10 @@ class JobStatus(BaseModel):
     results: List[FileConversionResult] = Field(default_factory=list)
     merged_output: Optional[OutputArtifact] = None
     error: Optional[str] = None
+    # Page-level progress of the file that is currently being converted (for long documents).
+    current_file: str = ""
+    page_done: int = 0
+    page_total: int = 0
 
 
 class CustomPresetCreate(BaseModel):
