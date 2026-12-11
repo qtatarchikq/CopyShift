@@ -259,6 +259,12 @@ class SettingsPage(QWidget):
         self._btn_install_upd.setVisible(False)
         self._btn_install_upd.clicked.connect(self._install_update)
 
+        self._btn_cancel_upd = QPushButton("Отменить загрузку")
+        self._btn_cancel_upd.setObjectName("GhostBtn")
+        self._btn_cancel_upd.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_cancel_upd.setVisible(False)
+        self._btn_cancel_upd.clicked.connect(self._cancel_update)
+
         self._btn_open_rel = QPushButton("Страница релизов")
         self._btn_open_rel.setObjectName("GhostBtn")
         self._btn_open_rel.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -266,6 +272,7 @@ class SettingsPage(QWidget):
 
         ub_row.addWidget(self._btn_check_upd)
         ub_row.addWidget(self._btn_install_upd)
+        ub_row.addWidget(self._btn_cancel_upd)
         ub_row.addWidget(self._btn_open_rel)
         ub_row.addStretch(1)
         ul.addLayout(ub_row)
@@ -529,15 +536,21 @@ class SettingsPage(QWidget):
         self._btn_check_upd.setEnabled(False)
         try:
             self._core.update_service.start_download_and_install()
-        except ValueError as exc:
+        except Exception as exc:
             self._btn_install_upd.setEnabled(True)
             self._btn_check_upd.setEnabled(True)
-            self.toast_requested.emit(str(exc), "error")
+            self.toast_requested.emit(str(exc) or "Не удалось запустить обновление.", "error")
+
+    def _cancel_update(self) -> None:
+        svc = getattr(self._core, "update_service", None)
+        if svc is not None:
+            svc.cancel_download()
 
     def sync_update_status(self, st: UpdateStatus) -> None:
         is_busy = st.status in ("checking", "downloading", "installing")
         self._btn_check_upd.setEnabled(not is_busy)
         self._btn_check_upd.setText("Проверяем…" if st.status == "checking" else "Проверить сейчас")
+        self._btn_cancel_upd.setVisible(st.status == "downloading")
 
         msg = st.message or "CopyShift работает полностью локально. Проверка обновлений идёт напрямую через GitHub Releases."
         if st.checked_at and st.status in ("up_to_date", "available", "offline", "error"):

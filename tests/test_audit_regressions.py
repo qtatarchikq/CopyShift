@@ -1209,11 +1209,13 @@ def test_full_codebase_audit_fixes() -> None:
         finally:
             rd.close()
 
-        # 4. Updater delta selection: patch bump => True, minor/major bump => False
+        # 4. Updater delta selection: same-major bump => True (delta never touches models), cross-major => False
         assert should_prefer_delta_update("2.3.5", "2.3.6", installed=True, models_complete=True) is True
-        assert should_prefer_delta_update("2.3.5", "2.4.0", installed=True, models_complete=True) is False
+        assert should_prefer_delta_update("2.3.6", "2.4.0", installed=True, models_complete=True) is True
         assert should_prefer_delta_update("2.3.5", "3.0.0", installed=True, models_complete=True) is False
         assert should_prefer_delta_update("2.3.5", "2.3.6", installed=True, models_complete=False) is False
+        assert should_prefer_delta_update("2.3.5", "2.4.0", installed=True, models_complete=False) is False
+        assert should_prefer_delta_update("2.3.5", "2.4.0", installed=False, models_complete=True) is False
 
         # 5. SegmentedControl automatic minimumSizeHint + lazy WatchPage session feed seeding
         os.environ["QT_QPA_PLATFORM"] = "offscreen"

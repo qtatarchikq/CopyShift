@@ -175,15 +175,17 @@ def should_prefer_delta_update(
     models_complete: bool,
 ) -> bool:
     """
-    Use the lightweight model-less delta updater only for same-minor patch releases
-    (e.g. 2.3.5 -> 2.3.6) where the bundled ONNX model manifest is unchanged.
-    Minor/major upgrades (e.g. 2.3.5 -> 2.4.0) always download the full Setup installer.
+    Use the lightweight model-less delta updater when moving to a newer release of the
+    same major line (e.g. 2.3.6 -> 2.4.0) inside an installed copy with a complete model
+    set: the delta installer in `installer/CopyShift.iss` never touches bundled models,
+    so only program files are replaced.
+    Cross-major upgrades always download the full Setup installer.
     """
     if not (installed and models_complete):
         return False
     cur = parse_semver(current_version)
     lat = parse_semver(latest_version)
-    return cur[:2] == lat[:2] and lat > cur
+    return cur[0] == lat[0] and lat > cur
 
 
 def _select_release_assets(
@@ -263,6 +265,17 @@ def _compute_sha256(path: Path) -> str:
     return h.hexdigest().lower()
 
 
+def is_dir_writable(directory: Path) -> bool:
+    """Return True when a probe file can be created inside *directory* (silent update preflight)."""
+    try:
+        probe = Path(directory) / f".copyshift-write-probe-{os.getpid()}"
+        probe.write_bytes(b"x")
+        probe.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+
+
 def build_clean_child_env(base_env: Optional[Dict[str, str]] = None) -> Dict[str, str]:
     """
     Strip PyInstaller / Qt runtime environment variables before launching an updater or
@@ -303,7 +316,6 @@ def build_setup_install_args(
         "/SUPPRESSMSGBOXES",
         "/NORESTART",
         "/CLOSEAPPLICATIONS",
-        "/RESTARTAPPLICATIONS",
         "/AUTORESTART=1",
     ]
     if install_dir is not None:
@@ -377,6 +389,7 @@ class GitHubUpdaterService:
         self._install_mode: str = "setup"  # "setup" | "portable"
         self._checking = False
         self._downloading = False
+        self._cancel_download = threading.Event()
 
         prefs = get_update_prefs()
         self._state = UpdateStatus(
@@ -435,6 +448,7 @@ class GitHubUpdaterService:
     def shutdown(self) -> None:
         """Cancel pending startup check delay and detach UI callbacks cleanly on app exit."""
         self._shutdown_event.set()
+        self._cancel_download.set()
         self._on_status_change = None
         self._on_request_exit = None
         self._on_prepare_exit = None
@@ -617,6 +631,16 @@ class GitHubUpdaterService:
         self._emit(snap)
         return snap
 
+    def cancel_download(self) -> UpdateStatus:
+        """Abort an in-flight download; the worker restores the "available" state for retry."""
+        with self._lock:
+            if self._downloading:
+                self._cancel_download.set()
+                self._state.message = "Отменяем загрузку обновления…"
+            snap = self._state.model_copy(deep=True)
+        self._emit(snap)
+        return snap
+
     def start_download_and_install(self) -> UpdateStatus:
         with self._lock:
             if self._downloading:
@@ -627,6 +651,7 @@ class GitHubUpdaterService:
                 raise ValueError("Недоверенный URL загрузки обновления.")
 
             self._downloading = True
+            self._cancel_download.clear()
             self._state.status = "downloading"
             self._state.downloaded_bytes = 0
             self._state.total_bytes = self._state.asset_size
@@ -718,6 +743,8 @@ class GitHubUpdaterService:
                 downloaded = 0
                 with part_path.open("wb") as out_f:
                     while True:
+                        if self._cancel_download.is_set():
+                            raise InterruptedError("Загрузка обновления отменена.")
                         if self._shutdown_event.is_set():
                             raise InterruptedError("Загрузка обновления прервана при закрытии программы.")
                         chunk = resp.read(128 * 1024)
@@ -808,6 +835,10 @@ class GitHubUpdaterService:
                 )
             else:
                 install_dir = APP_DIR if is_installed_app() else None
+                if install_dir is not None and not is_dir_writable(install_dir):
+                    raise ValueError(
+                        "Нет прав на запись в папку установки — скачайте установщик со страницы релизов вручную."
+                    )
                 args = build_setup_install_args(final_path, install_dir=install_dir)
                 setup_flags = 0
                 if os.name == "nt":
@@ -842,9 +873,18 @@ class GitHubUpdaterService:
                     self._state.message = "Установщик запущен! После завершения он автоматически откроет CopyShift."
                     snap_dev = self._state.model_copy(deep=True)
                 self._emit(snap_dev)
-        except InterruptedError:
+        except InterruptedError as exc:
             if part_path is not None:
                 part_path.unlink(missing_ok=True)
+            # Never leave the settings card stuck in "downloading": restore a retryable state.
+            with self._lock:
+                if self._download_url:
+                    self._state.status = "available"
+                    self._state.downloaded_bytes = 0
+                    self._state.progress_pct = 0
+                    self._state.message = str(exc) or "Загрузка обновления отменена."
+                snap = self._state.model_copy(deep=True)
+            self._emit(snap)
         except Exception as exc:
             if part_path is not None:
                 part_path.unlink(missing_ok=True)

@@ -41,6 +41,7 @@ from app.updater import (
     _select_release_assets,
     build_clean_child_env,
     build_setup_install_args,
+    is_dir_writable,
     is_installed_app,
     is_newer_version,
     is_portable_single_exe,
@@ -816,8 +817,15 @@ def main() -> None:
             assert "_MEIPASS2" not in clean_env and "QT_PLUGIN_PATH" not in clean_env and clean_env["KEEP"] == "1"
 
             setup_args = build_setup_install_args(tmp / "Setup.exe", install_dir=fake_inst_dir)
-            assert "/SILENT" in setup_args and "/AUTORESTART=1" in setup_args and "/RESTARTAPPLICATIONS" in setup_args
+            assert "/SILENT" in setup_args and "/AUTORESTART=1" in setup_args
+            assert "/RESTARTAPPLICATIONS" not in setup_args  # one relaunch only, via [Run] --after-update
             assert f"/DIR={fake_inst_dir}" in setup_args
+
+            assert is_dir_writable(fake_inst_dir) is True
+            assert is_dir_writable(tmp / "missing_dir") is False
+
+            idle_svc = GitHubUpdaterService(current_version="2.4.0")
+            assert idle_svc.cancel_download().status == "idle"  # no in-flight download, nothing to cancel
 
             ps_swap = _build_portable_swap_script(12345, tmp / "new.exe", tmp / "Папка" / "CopyShift.exe")
             assert "--after-update" in ps_swap and "Папка" in ps_swap
