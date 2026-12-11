@@ -1,6 +1,6 @@
 ﻿#define MyAppName "CopyShift"
 #ifndef MyAppVersion
-  #define MyAppVersion "2.3.8"
+  #define MyAppVersion "2.4.0"
 #endif
 #ifndef IncludeModels
   #define IncludeModels "1"
