@@ -16,7 +16,7 @@ import openpyxl
 import pptx
 import psutil
 import pymupdf
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw, ImageOps, ImageStat
 
 import app.config as app_config
 import app.converters.ai_bg as ai_bg
@@ -24,7 +24,7 @@ import app.history as app_history
 from app.converters.capabilities import detect_capabilities, ensure_heif_registered
 from app.converters.documents import convert_document_file
 from app.converters.id_photo import compute_id_sheet_layout
-from app.converters.images import MM_TO_PT, convert_image_file
+from app.converters.images import MM_TO_PT, convert_image_file, create_image_thumbnail, flatten_to_rgb, load_image
 from app.converters.pdf_tools import convert_pdf_file, parse_page_range, release_pdf_memory
 from app.converters.router import convert_single_file, run_batch_job, sanitize_filename
 from app.ipc import LocalIPCListener, SingleInstanceGuard, forward_to_running_instance, generate_ipc_token
@@ -270,6 +270,61 @@ def main() -> None:
             print(f"  [OK] DOCX -> JPG x{len(outs)} ({docx_ms:>4d} ms) via {eng}")
         else:
             print("  [SKIP] DOCX -> JPG multi-page check (Microsoft Word/COM not available)")
+
+        # Test 5f: JPEG previews decode through libjpeg draft scaling (fast, quality kept)
+        big_jpeg = tmp / "фото_превью_12мп.jpg"
+        base = Image.linear_gradient("L").resize((4000, 3000))
+        noisy = Image.merge("RGB", (base, ImageOps.invert(base), Image.effect_noise((4000, 3000), 24)))
+        try:
+            noisy.save(big_jpeg, format="JPEG", quality=88)
+        finally:
+            noisy.close()
+            base.close()
+
+        thumb_fast = tmp / "draft_thumb.jpg"
+        thumb_ref = tmp / "draft_thumb_ref.jpg"
+        t0 = time.perf_counter()
+        assert create_image_thumbnail(big_jpeg, thumb_fast, max_size=240)
+        fast_ms = (time.perf_counter() - t0) * 1000
+
+        # Reference thumbnail via a full-resolution decode and the same LANCZOS resize.
+        ref_img = load_image(big_jpeg, dpi=150)
+        try:
+            ref_rgb = flatten_to_rgb(ref_img)
+            try:
+                ref_rgb.thumbnail((240, 240), Image.Resampling.LANCZOS)
+                ref_rgb.save(thumb_ref, format="JPEG", quality=82, optimize=True)
+            finally:
+                if ref_rgb is not ref_img:
+                    ref_rgb.close()
+        finally:
+            ref_img.close()
+
+        with Image.open(thumb_fast) as fast_thumb, Image.open(thumb_ref) as ref_thumb:
+            assert max(fast_thumb.size) <= 240, fast_thumb.size
+            assert abs(fast_thumb.size[0] - ref_thumb.size[0]) <= 1
+            assert abs(fast_thumb.size[1] - ref_thumb.size[1]) <= 1
+            diff = ImageStat.Stat(ImageChops.difference(fast_thumb.convert("RGB"), ref_thumb.convert("RGB"))).mean
+            mean_diff = sum(diff) / 3.0
+        assert mean_diff < 6.0, f"draft thumbnail drifted from reference: {mean_diff:.2f}"
+
+        # Draft decode must return a smaller raster that still covers the requested side.
+        with load_image(big_jpeg, dpi=150, max_side=800) as preview:
+            assert max(preview.size) >= 800
+            assert preview.size != (4000, 3000), f"draft did not reduce decode: {preview.size}"
+
+        # EXIF orientation is applied after draft scaling.
+        rotated_jpeg = tmp / "фото_превью_поворот.jpg"
+        exif = Image.Exif()
+        exif[274] = 6
+        plain = Image.new("RGB", (1200, 800), "white")
+        try:
+            plain.save(rotated_jpeg, format="JPEG", exif=exif.tobytes())
+        finally:
+            plain.close()
+        with load_image(rotated_jpeg, dpi=150, max_side=600) as oriented:
+            assert oriented.size[1] > oriented.size[0], f"EXIF orientation lost with draft: {oriented.size}"
+        print(f"  [OK] JPEG 12 MP preview via draft ({fast_ms:>5.1f} ms, quality Δ={mean_diff:.2f}, EXIF kept)")
 
         # Test 5d: per-page progress callback (drives the UI progress bar)
         page_events: list[tuple[int, int]] = []

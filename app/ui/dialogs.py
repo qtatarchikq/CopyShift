@@ -211,7 +211,9 @@ class NativePreviewDialog(QDialog):
                 self._next_btn.setVisible(show_nav)
                 self._render_pdf_page(0)
             else:
-                img = load_image(self._path, dpi=150)
+                # Cap preview raster dimensions at 2400 px so zooming to 3.5x never allocates
+                # multi-GB pixmaps; JPEG draft decode makes this cheap for 12–48 MP photos.
+                img = load_image(self._path, dpi=150, max_side=2400)
                 try:
                     # Cap preview raster dimensions at 2400 px so zooming to 3.5x never allocates multi-GB pixmaps
                     if max(img.size) > 2400:

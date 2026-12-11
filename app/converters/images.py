@@ -28,8 +28,13 @@ RESIZE_TARGETS = {
 }
 
 
-def load_image(src_path: Path, dpi: int = 300) -> Image.Image:
-    """Load any supported raster or SVG image with automatic EXIF orientation fix and minimal RAM."""
+def load_image(src_path: Path, dpi: int = 300, *, max_side: Optional[int] = None) -> Image.Image:
+    """Load any supported raster or SVG image with automatic EXIF orientation fix and minimal RAM.
+
+    With `max_side`, JPEG sources are decoded through Pillow's `draft()` mode: libjpeg's DCT
+    scaling (1/2, 1/4, 1/8) is applied before decoding, so a 24 MP photo that is only needed at
+    preview size is never decoded pixel-for-pixel. Non-JPEG formats are unaffected.
+    """
     ext = src_path.suffix.lower().lstrip(".")
     if ext in ("heic", "heif"):
         ensure_heif_registered()
@@ -62,6 +67,14 @@ def load_image(src_path: Path, dpi: int = 300) -> Image.Image:
             pdf_doc.close()
 
     with Image.open(src_path) as raw:
+        if max_side is not None and ext in ("jpg", "jpeg"):
+            # draft() only reduces when BOTH decoded dimensions cover the requested size, so
+            # ask for the actual frame scaled to `max_side` (not a square): a landscape photo
+            # then still decodes at 1/2 instead of falling back to full resolution. EXIF
+            # transpose runs afterwards.
+            w, h = raw.size
+            ratio = min(1.0, max_side / float(max(w, h, 1)))
+            raw.draft("RGB", (max(1, int(w * ratio)), max(1, int(h * ratio))))
         raw.load()
         transposed = ImageOps.exif_transpose(raw)
         # Avoid allocating a redundant copy if exif_transpose already created a new image
@@ -108,7 +121,7 @@ def create_image_thumbnail(src_path: Path, thumb_path: Path, max_size: int = 240
     img: Optional[Image.Image] = None
     rgb: Optional[Image.Image] = None
     try:
-        img = load_image(src_path, dpi=150)
+        img = load_image(src_path, dpi=150, max_side=max_size)
         rgb = flatten_to_rgb(img)
         rgb.thumbnail((max_size, max_size), Image.Resampling.LANCZOS)
         rgb.save(thumb_path, format="JPEG", quality=82, optimize=True)

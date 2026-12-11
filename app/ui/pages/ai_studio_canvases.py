@@ -5,7 +5,7 @@ import math
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from PIL import Image, ImageOps
+from PIL import Image
 from PySide6.QtCore import QObject, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (
     QColor,
@@ -55,7 +55,7 @@ def _render_result_preview_pixmap(path: Path, max_side: int = 1600, page_index: 
             finally:
                 doc.close()
 
-        im = load_image(path, dpi=300)
+        im = load_image(path, dpi=300, max_side=max_side)
         try:
             if max(im.size) > max_side:
                 im.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
@@ -68,27 +68,15 @@ def _render_result_preview_pixmap(path: Path, max_side: int = 1600, page_index: 
 
 def _make_thumb_pixmap(path: Path, size: int = 44) -> QPixmap:
     try:
-        ext = path.suffix.lower().lstrip(".")
-        if ext in ("jpg", "jpeg"):
-            # Fast subsampled JPEG decode via draft() avoids decoding full 12MP images just for a 36px chip
-            with Image.open(path) as im:
-                im.draft("RGB", (size * 2, size * 2))
-                im.load()
-                oriented = ImageOps.exif_transpose(im)
-                try:
-                    oriented.thumbnail((size * 2, size * 2), Image.Resampling.BILINEAR)
-                    pm = pil_to_qpixmap(oriented)
-                finally:
-                    if oriented is not im:
-                        oriented.close()
-            return pm.scaled(size, size, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
-        im = load_image(path, dpi=150)
+        # JPEG chips decode through load_image(max_side=...) → libjpeg draft scaling, so a
+        # 44 px chip never decodes a full 12 MP photo.
+        im = load_image(path, dpi=150, max_side=size * 2)
         try:
             im.thumbnail((size * 2, size * 2), Image.Resampling.BILINEAR)
             pm = pil_to_qpixmap(im)
-            return pm.scaled(size, size, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
         finally:
             im.close()
+        return pm.scaled(size, size, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
     except Exception:
         pm = QPixmap(size, size)
         pm.fill(QColor("#CBD5E1"))
