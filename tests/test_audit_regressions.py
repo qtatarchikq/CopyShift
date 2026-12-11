@@ -29,7 +29,7 @@ from app.converters.images import append_image_page_to_pdf, probe_image
 from app.converters.pdf_tools import parse_page_range, pdf_to_docx, release_pdf_memory
 from app.converters.router import run_batch_job
 from app.ipc import LocalIPCListener, generate_ipc_token
-from app.models import AiBgBatchOptions, AiUpscaleOptions, ConversionOptions, HistoryEntry, JobStatus, OutputArtifact
+from app.models import AiBgBatchOptions, ConversionOptions, HistoryEntry, JobStatus, OutputArtifact
 from app.services import CopyShiftCore, expand_local_paths
 from app.watcher import WatchFolderService
 
@@ -173,6 +173,7 @@ def test_preview_dialog_unlocks_pdf_and_ai_studio_cache() -> None:
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     os.environ["COPYSHIFT_DISABLE_AUTO_UPDATE"] = "1"
     from PySide6.QtWidgets import QApplication
+
     from app.ui.dialogs import NativePreviewDialog
     from app.ui.main_window import CopyShiftMainWindow
 
@@ -256,7 +257,9 @@ def test_ai_pipeline_memory_stability() -> None:
 
 def test_fluent_blue_theme_and_navigation_view() -> None:
     import re
+
     from PySide6.QtWidgets import QApplication
+
     from app.config import get_mica_enabled, get_theme, set_mica_enabled, set_theme
     from app.ui.main_window import CopyShiftMainWindow, resolve_effective_theme
     from app.ui.sidebar import COMPACT_WIDTH, EXPANDED_WIDTH
@@ -431,6 +434,7 @@ def test_ui_v22_polish_regressions() -> None:
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     os.environ["COPYSHIFT_DISABLE_AUTO_UPDATE"] = "1"
     from PySide6.QtWidgets import QApplication, QPushButton
+
     from app.ui.dialogs import NativePreviewDialog
     from app.ui.main_window import CopyShiftMainWindow
 
@@ -532,6 +536,7 @@ def test_id_photo_paper_formats_calibration_and_clean_cuts() -> None:
     """Verify 4x6/10x15/13x18/A4 sheet sizes, 3.6->3.5 calibration, exterior cut marks, 50mm ruler & QPrinter 1:1."""
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     from PySide6.QtWidgets import QApplication
+
     from app.converters.id_photo import (
         compute_control_ruler_spec,
         compute_exterior_cut_segments_mm,
@@ -639,7 +644,9 @@ def test_id_photo_paper_formats_calibration_and_clean_cuts() -> None:
 def test_smart_gost_autofit_solver_crown_and_onnx() -> None:
     """Verify YuNet + MediaPipe 478-pt FaceMesh ONNX runtime, hair crown fusion & GOST/ICAO solver precision."""
     import math as _m
+
     import numpy as np
+
     from app.converters.ai_face_gost import (
         FaceBiometrics,
         _estimate_crown_from_alpha,
@@ -758,6 +765,7 @@ def test_smart_gost_autofit_solver_crown_and_onnx() -> None:
     # 4. Calibration dialog & persisted settings isolation check
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     from PySide6.QtWidgets import QApplication
+
     from app.ui.dialogs import PrinterCalibrationDialog
 
     _app = QApplication.instance() or QApplication(["test_cal_dlg"])
@@ -786,6 +794,7 @@ def test_smart_gost_autofit_solver_crown_and_onnx() -> None:
 def test_startup_housekeeping_and_old_orders_cleanup() -> None:
     """Verify startup auto-housekeeping (updates, obsolete models, dead-PID temp) & safe >7-day manual cleanup."""
     import psutil
+
     from app.converters.ai_models import cleanup_obsolete_models
     from app.services import (
         CopyShiftCore,
@@ -926,6 +935,7 @@ def test_startup_housekeeping_and_old_orders_cleanup() -> None:
         # 5. SettingsPage storage summary UI state (isolated settings.json)
         os.environ["QT_QPA_PLATFORM"] = "offscreen"
         from PySide6.QtWidgets import QApplication
+
         from app.ui.pages.settings_page import SettingsPage
         from app.ui.theme import get_palette
 
@@ -1046,6 +1056,7 @@ def test_v235_tech_core_hardening() -> None:
             # 6. Lazy page construction on CopyShiftMainWindow
             os.environ["QT_QPA_PLATFORM"] = "offscreen"
             from PySide6.QtWidgets import QApplication
+
             from app.ui.main_window import CopyShiftMainWindow
 
             _app = QApplication.instance() or QApplication(["test_lazy_win"])
@@ -1090,10 +1101,11 @@ def test_full_codebase_audit_fixes() -> None:
     4) Delta updater only preferred on same-minor patch releases (2.3.5->2.3.6 vs 2.3.5->2.4.0)
     5) SegmentedControl natural minimumSizeHint & lazy WatchPage pre-open feed seeding
     """
+    import pymupdf
+    from PIL import Image
+
     import app.config as app_config
     import app.history as app_history
-    from PIL import Image
-    import pymupdf
     from app.converters.id_photo import generate_id_photo_bundle
     from app.converters.images import convert_image_file, flatten_to_rgb
     from app.converters.pdf_tools import pdf_to_pdf
@@ -1202,6 +1214,7 @@ def test_full_codebase_audit_fixes() -> None:
         # 5. SegmentedControl automatic minimumSizeHint + lazy WatchPage session feed seeding
         os.environ["QT_QPA_PLATFORM"] = "offscreen"
         from PySide6.QtWidgets import QApplication
+
         from app.ui.main_window import CopyShiftMainWindow
         from app.ui.widgets import SegmentedControl
 
@@ -1266,6 +1279,7 @@ def test_deep_pass2_audit_fixes() -> None:
     """
     import numpy as np
     import pymupdf
+
     import app.config as app_config
     import app.history as app_history
     from app.converters.ai_bg import _postprocess_bg_mask
@@ -1307,6 +1321,7 @@ def test_deep_pass2_audit_fixes() -> None:
         # 4. Giant A0/poster PDF preview cap + Lazy Dark Mode propagation on all lazy pages
         os.environ["QT_QPA_PLATFORM"] = "offscreen"
         from PySide6.QtWidgets import QApplication
+
         from app.ui.dialogs import NativePreviewDialog
         from app.ui.main_window import CopyShiftMainWindow
 
@@ -1542,6 +1557,7 @@ def test_pass3_audit_fixes() -> None:
         # 10. Offscreen GUI: NativePreviewDialog 2400px raster cap + Dark Mode QMenu/QMessageBox QSS
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PySide6.QtWidgets import QApplication
+
         from app.ui.dialogs import NativePreviewDialog
 
         _app = QApplication.instance() or QApplication(["test_pass3_ui"])

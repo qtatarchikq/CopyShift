@@ -2,11 +2,9 @@
 from __future__ import annotations
 
 import gc
-import io
 import os
 import shutil
 import tempfile
-import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Dict, List
@@ -20,7 +18,7 @@ from PIL import Image, ImageDraw
 import app.config as app_config
 import app.history as app_history
 from app.models import ConversionOptions, IdPhotoGenerateRequest
-from app.services import CopyShiftCore, THUMBS_DIR
+from app.services import THUMBS_DIR, CopyShiftCore
 
 
 def _rss_mb() -> float:

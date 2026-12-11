@@ -39,7 +39,6 @@ from app.converters.ai_models import (
 from app.converters.ai_scan import (
     clean_scan_image,
     detect_document_corners,
-    order_quad_points,
     warp_document_perspective,
 )
 from app.converters.ai_upscale import upscale_image_ai
@@ -307,6 +306,7 @@ def test_native_ai_studio_ui() -> None:
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     os.environ["COPYSHIFT_DISABLE_AUTO_UPDATE"] = "1"
     from PySide6.QtWidgets import QApplication
+
     from app.ui.main_window import CopyShiftMainWindow
 
     app = QApplication.instance() or QApplication(["test_ai_studio"])

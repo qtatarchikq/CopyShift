@@ -1,0 +1,16 @@
+[tool.ruff]
+target-version = "py314"
+line-length = 160
+extend-exclude = [".venv", "build", "dist", "models", "workspace_tmp"]
+
+[tool.ruff.lint]
+# pyflakes (unused imports/variables, undefined names), syntax errors, import order.
+select = ["E9", "F", "I"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+markers = [
+    "slow: end-to-end conversion/AI suites (take minutes)",
+    "word_com: needs Microsoft Office installed",
+]

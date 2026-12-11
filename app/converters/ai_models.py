@@ -14,7 +14,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import psutil
 
-from app.config import APP_DIR, BUNDLE_DIR, _SETTINGS_DIR, get_ai_perf_mode
+from app.config import _SETTINGS_DIR, APP_DIR, BUNDLE_DIR, get_ai_perf_mode
 from app.logging_setup import get_logger
 from app.meta import APP_NAME, APP_VERSION
 

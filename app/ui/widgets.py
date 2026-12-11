@@ -39,9 +39,9 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from shiboken6 import isValid as qt_is_valid
 
 from app.ui.icons import svg_pixmap
-from shiboken6 import isValid as qt_is_valid
 
 
 def clear_layout(layout: QLayout) -> None:

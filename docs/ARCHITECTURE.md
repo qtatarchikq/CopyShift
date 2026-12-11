@@ -80,6 +80,9 @@ app/config.py · app/models.py · app/meta.py · app/logging_setup.py · app/his
 - ONNX Runtime CPU, модели в `models/` (9 шт., реестр `ai_models.py`), скачивание с allowlist URL + checksum.
 - Тесты — скрипты `python tests/test_*.py` (не pytest), требуют
   `QT_QPA_PLATFORM=offscreen`, `PYTHONPATH=.`, **`PYTHONUTF8=1`** (иначе cp1251-консоль падает на «×»).
+  Для CI и локальных прогонов они обёрнуты в pytest через `tests/test_runner_bridge.py`
+  (`pytest -m "not slow"` — только быстрый audit-набор); ruff-гейт задан в `pyproject.toml`,
+  dev-зависимости — в `requirements-dev.txt`.
 
 ## 6. Карта рисков (горячие точки)
 
@@ -96,6 +99,9 @@ app/config.py · app/models.py · app/meta.py · app/logging_setup.py · app/his
 
 ```powershell
 $env:QT_QPA_PLATFORM='offscreen'; $env:PYTHONPATH='.'; $env:PYTHONUTF8='1'
+.\.venv\Scripts\ruff.exe check app tests scripts desktop_app.py   # линтер (E9/F/I), ~1 c
+.\.venv\Scripts\python.exe -m pytest -m "not slow"                # audit-набор через pytest, ~1 мин
+.\.venv\Scripts\python.exe -m pytest                              # все 3 набора, минуты
 .\.venv\Scripts\python.exe desktop_app.py --smoke-test        # ~2 c, JSON-отчёт окружения
 .\.venv\Scripts\python.exe tests\test_audit_regressions.py    # 21 тест, «ALL AUDIT REGRESSION TESTS PASSED»
 .\.venv\Scripts\python.exe tests\test_conversions.py          # реальные конвертации (Word COM, минуты)

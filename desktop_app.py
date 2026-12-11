@@ -103,6 +103,7 @@ def _run_smoke_test() -> None:
     os.environ["COPYSHIFT_DISABLE_AUTO_UPDATE"] = "1"
 
     from PySide6.QtWidgets import QApplication
+
     from app.ui.main_window import CopyShiftMainWindow
 
     sweep_stale_temp()
@@ -207,6 +208,7 @@ def main() -> None:
 
         from PySide6.QtCore import Qt
         from PySide6.QtWidgets import QApplication
+
         from app.ui.main_window import CopyShiftMainWindow
 
         install_qt_message_handler()

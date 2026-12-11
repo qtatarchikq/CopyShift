@@ -15,6 +15,7 @@ jobs:
       PYTHONPATH: "."
       QT_QPA_PLATFORM: "offscreen"
       COPYSHIFT_DISABLE_AUTO_UPDATE: "1"
+      PYTHONWARNINGS: "default::DeprecationWarning:app"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -29,7 +30,7 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          pip install -r requirements-dev.txt
 
       - name: Verify version metadata sync & Python bytecode compilation
         shell: pwsh
@@ -44,14 +45,16 @@ jobs:
         run: |
           python scripts/fetch_models.py
 
+      - name: Lint with ruff
+        shell: pwsh
+        run: |
+          ruff check app tests scripts desktop_app.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Run full regression, AI studio & conversion test suites
         shell: pwsh
         run: |
-          python -W "default::DeprecationWarning:app" tests/test_audit_regressions.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -W "default::DeprecationWarning:app" tests/test_ai_studio.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -W "default::DeprecationWarning:app" tests/test_conversions.py
+          python -m pytest -q
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python desktop_app.py --smoke-test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

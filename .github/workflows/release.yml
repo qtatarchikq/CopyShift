@@ -20,6 +20,7 @@ jobs:
     env:
       PYTHONUTF8: "1"
       PYTHONIOENCODING: "utf-8"
+      PYTHONWARNINGS: "default::DeprecationWarning:app"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -34,7 +35,13 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          pip install -r requirements-dev.txt
+
+      - name: Lint with ruff
+        shell: pwsh
+        run: |
+          ruff check app tests scripts desktop_app.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Read APP_VERSION & verify version metadata sync
         id: meta
@@ -63,11 +70,8 @@ jobs:
           $env:PYTHONPATH = "."
           $env:QT_QPA_PLATFORM = "offscreen"
           $env:COPYSHIFT_DISABLE_AUTO_UPDATE = "1"
-          python -W "default::DeprecationWarning:app" tests/test_audit_regressions.py
+          python -m pytest -q
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -W "default::DeprecationWarning:app" tests/test_ai_studio.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -W "default::DeprecationWarning:app" tests/test_conversions.py
 
       - name: Build executables with PyInstaller
         shell: pwsh

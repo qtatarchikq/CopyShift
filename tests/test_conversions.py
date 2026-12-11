@@ -19,11 +19,11 @@ import pymupdf
 from PIL import Image, ImageDraw
 
 import app.config as app_config
-import app.history as app_history
 import app.converters.ai_bg as ai_bg
+import app.history as app_history
 from app.converters.capabilities import detect_capabilities, ensure_heif_registered
 from app.converters.documents import convert_document_file
-from app.converters.id_photo import compute_id_sheet_layout, generate_id_photo_bundle, render_cropped_id_photo
+from app.converters.id_photo import compute_id_sheet_layout
 from app.converters.images import MM_TO_PT, convert_image_file
 from app.converters.pdf_tools import convert_pdf_file, parse_page_range, release_pdf_memory
 from app.converters.router import convert_single_file, run_batch_job, sanitize_filename
@@ -860,6 +860,7 @@ def main() -> None:
             # Test 23: Native PySide6 UI offscreen smoke test (all 8 tabs, themes, preset & ID photo canvas)
             os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
             from PySide6.QtWidgets import QApplication
+
             from app.ui.main_window import CopyShiftMainWindow
 
             ui_core = CopyShiftCore()
