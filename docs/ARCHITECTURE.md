@@ -1,6 +1,6 @@
 # CopyShift — карта кода для рефакторинга
 
-> Рабочий документ. Обновлять при изменении структуры. Дата среза: v2.4.0 (2026-12-11).
+> Рабочий документ. Обновлять при изменении структуры. Дата среза: v2.4.1 (2026-12-11).
 
 ## 1. Что это
 
@@ -63,7 +63,7 @@ URL-поля артефактов (`download_url`, `preview_url`, `zip_url`) —
 | `app/print_layout.py` | 169 | раскладка N-up/буклет, imposition PDF на сетку листа |
 | `app/whats_new.py` | 45 | список «Что нового» по версиям |
 | `app/watcher.py` | 513 | автопапка |
-| `app/updater.py` | 859 | обновления |
+| `app/updater.py` | 898 | обновления |
 | `app/ipc.py` | 165 | IPC между экземплярами |
 
 ## 4. Контракты, которые нельзя ломать
@@ -263,3 +263,19 @@ $env:COPYSHIFT_COVERAGE='1'; .\.venv\Scripts\python.exe -m pytest -q   # pytest 
   фабрика + `apply_theme`; неизвестный `page_id` → `None` (без fallback-страницы).
 - **Контрольная точка:** после рефакторингов полный `pytest` (все наборы) + `smoke` + `ruff` зелёные;
   поведение подтверждено сравнением сериализованных `JobStatus` до/после.
+
+## 16. Исправления 2.4.1 (апдейтер)
+
+- **Отмена загрузки:** `GitHubUpdaterService.cancel_download()` выставляет `_cancel_download`,
+  петля скачивания поднимает `InterruptedError`; обработчик удаляет `.part`, сбрасывает прогресс и
+  возвращает состояние `available` — повтор доступен, карточка не залипает в «Загрузка».
+- **Delta внутри мажорной линии:** `should_prefer_delta_update` разрешает `CopyShift_Update_*.exe`
+  при `installed and models_complete` и совпадении мажорной версии (`cur[0] == lat[0]`);
+  `installer/CopyShift.iss` при `IncludeModels=0` не трогает `models/` (`[InstallDelete]` — только
+  `{app}\_internal`), поэтому модели переживают delta-обновление.
+- **Один перезапуск:** из `build_setup_install_args` убран `/RESTARTAPPLICATIONS`; перезапуск — только
+  `/AUTORESTART=1` + `[Run] --after-update`.
+- **Preflight прав:** `is_dir_writable()` проверяет запись в папку установки до `Popen`; при отказе —
+  понятная ошибка вместо молчаливого провала тихой установки Inno.
+- **Тесты:** `tests/test_conversions.py` (Test 20: аргументы установки, preflight, cancel на idle) и
+  `tests/test_audit_regressions.py` (политика delta: внутри мажора / кросс-мажор / неполные модели).
