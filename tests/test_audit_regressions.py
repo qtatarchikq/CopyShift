@@ -18,8 +18,12 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from _isolation import isolate_settings
+
 import app.config as app_config
 import app.history as app_history
+
+isolate_settings()
 from app.converters.ai_bg import remove_background_to_rgba
 from app.converters.ai_models import release_ai_session
 from app.converters.ai_scan import clean_scan_image, warp_document_perspective

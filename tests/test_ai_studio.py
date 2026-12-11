@@ -16,8 +16,12 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from _isolation import isolate_settings
+
 import app.config as app_config
 import app.history as app_history
+
+isolate_settings()
 from app.converters.ai_bg import (
     DEFAULT_BG_MODEL,
     composite_on_background,

@@ -13,10 +13,13 @@ import docx
 import openpyxl
 import psutil
 import pymupdf
+from _isolation import isolate_settings
 from PIL import Image, ImageDraw
 
 import app.config as app_config
 import app.history as app_history
+
+isolate_settings()
 from app.models import ConversionOptions, IdPhotoGenerateRequest
 from app.services import THUMBS_DIR, CopyShiftCore
 

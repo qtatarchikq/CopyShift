@@ -16,10 +16,13 @@ import openpyxl
 import pptx
 import psutil
 import pymupdf
+from _isolation import isolate_settings
 from PIL import Image, ImageChops, ImageDraw, ImageOps, ImageStat
 
 import app.config as app_config
 import app.converters.ai_bg as ai_bg
+
+isolate_settings()
 import app.history as app_history
 from app.converters.capabilities import detect_capabilities, ensure_heif_registered
 from app.converters.documents import convert_document_file
