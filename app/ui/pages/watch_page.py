@@ -362,7 +362,8 @@ class WatchPage(QWidget):
             if primary_path:
                 btn_open.clicked.connect(lambda _c, p=primary_path: open_path_in_os(p))
 
-            btn_dir = QPushButton("Папка")
+            btn_dir = QPushButton("Открыть папку")
+            btn_dir.setToolTip("Показать файлы результата в Проводнике")
             btn_dir.setObjectName("GhostBtn")
             btn_dir.setCursor(Qt.CursorShape.PointingHandCursor)
             btn_dir.setEnabled(bool(entry.output_dir))
