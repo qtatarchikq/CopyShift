@@ -30,7 +30,7 @@ from app.converters.router import convert_single_file, run_batch_job, sanitize_f
 from app.ipc import LocalIPCListener, SingleInstanceGuard, forward_to_running_instance, generate_ipc_token
 from app.meta import APP_AUTHOR, APP_VERSION
 from app.models import ConversionOptions, FileConversionResult, IdPhotoGenerateRequest, JobStatus, OutputArtifact, UpdateStatus
-from app.services import CopyShiftCore, expand_local_paths, resolve_job_dir
+from app.services import CopyShiftCore, expand_local_paths, ingest_probe_workers, resolve_job_dir
 from app.updater import (
     GitHubUpdaterService,
     _build_portable_swap_script,
@@ -507,6 +507,30 @@ def main() -> None:
         finally:
             core.shutdown()
         print("  [OK] Native CopyShiftCore zero-copy ingest, skip, reorder & cleanup verified")
+
+        # Test 15b: large batch ingest probes previews in parallel but keeps the drop order
+        batch_dir = tmp / "batch_ingest"
+        batch_dir.mkdir(exist_ok=True)
+        for idx in range(60):
+            name = f"batch_{idx:03d}.{'png' if idx % 2 else 'jpg'}"
+            Image.new("RGB", (640, 480), (idx * 4 % 255, 120, 200)).save(batch_dir / name)
+        core_batch = CopyShiftCore()
+        try:
+            t_batch = time.perf_counter()
+            batch_added, batch_skipped = core_batch.ingest_paths([batch_dir])
+            batch_ms = int((time.perf_counter() - t_batch) * 1000)
+            expected_order, _ = expand_local_paths([batch_dir])
+            assert batch_skipped == 0 and len(batch_added) == 60, (len(batch_added), batch_skipped)
+            assert [q.path for q in batch_added] == expected_order, "parallel ingest must keep the drop order"
+            assert [q.path for q in core_batch.get_queue()] == expected_order
+            assert all(q.thumb_path is not None and q.thumb_path.is_file() for q in batch_added)
+            assert ingest_probe_workers(1) == 1 and ingest_probe_workers(60) >= 2
+            print(
+                f"  [OK] Parallel ingest of {len(batch_added)} files in {batch_ms:>4d} ms, "
+                f"order kept, thumbnails: {sum(1 for q in batch_added if q.thumb_path)}"
+            )
+        finally:
+            core_batch.shutdown()
 
         # Test 16: Atomic settings.json + Custom Presets CRUD + Theme persistence + Zero-HTTP JSON-TCP IPC
         orig_settings_file = app_config._SETTINGS_FILE

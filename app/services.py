@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -316,6 +317,13 @@ def cleanup_old_output_jobs(
     return deleted, freed
 
 
+def ingest_probe_workers(count: int) -> int:
+    """Threads used to probe incoming files: stat + thumbnail/decoder + PDF page count are I/O bound."""
+    if count <= 1:
+        return 1
+    return max(2, min(8, min(count, os.cpu_count() or 4)))
+
+
 def get_dynamic_output_matrix() -> Dict[str, List[str]]:
     matrix = {k: list(v) for k, v in OUTPUT_MATRIX.items()}
     if not is_avif_save_available() and "avif" in matrix["image"]:
@@ -517,15 +525,29 @@ class CopyShiftCore:
         self._id_photo_nobg_cache: Dict[Tuple[str, str], Path] = {}
 
     def ingest_paths(self, paths: Sequence[Path | str]) -> Tuple[List[QueuedFile], int]:
-        """Probe and append local files/folders to the conversion queue."""
+        """Probe and append local files/folders to the conversion queue.
+
+        Previews (thumbnails, PDF page counts) are the expensive part of adding a large batch,
+        so they are probed in parallel while the queue order stays exactly the drop/pick order.
+        """
         found_paths, skipped = expand_local_paths(paths)
         added: List[QueuedFile] = []
-        for p in found_paths:
-            try:
-                qf = probe_local_file(p)
-                added.append(qf)
-            except Exception:
-                skipped += 1
+        if found_paths:
+            workers = ingest_probe_workers(len(found_paths))
+            if workers <= 1:
+                for p in found_paths:
+                    try:
+                        added.append(probe_local_file(p))
+                    except Exception:
+                        skipped += 1
+            else:
+                with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="copyshift-ingest") as pool:
+                    futures = [pool.submit(probe_local_file, p) for p in found_paths]
+                    for fut in futures:
+                        try:
+                            added.append(fut.result())
+                        except Exception:
+                            skipped += 1
         with self._lock:
             self.queue.extend(added)
         return added, skipped

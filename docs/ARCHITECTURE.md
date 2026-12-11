@@ -132,3 +132,11 @@ $env:QT_QPA_PLATFORM='offscreen'; $env:PYTHONPATH='.'; $env:PYTHONUTF8='1'
 - **Тесты:** `tests/test_conversions.py` — Test 5d (callback прогресса напрямую и через router),
   Test 5e (RSS стабилен на 6 повторах PDF→PNG), Test 5c (DOCX→JPG по страницам), Test 23 (карточка
   показывает все страницы).
+
+## 10. Изменения v2.3.8
+
+- **Параллельный ингест партий:** `CopyShiftCore.ingest_paths` пробует файлы (stat, размеры, превью,
+  число страниц PDF) в пуле потоков (`ingest_probe_workers`: до 8, `cpu`-зависимо), но очередь
+  сохраняет порядок перетаскивания/выбора — результаты собираются в порядке отправки.
+  Замер: 120 файлов (80 JPG + 20 PDF + 20 PNG) — 1124 мс последовательно → **360 мс** (×3.1),
+  порядок и 120/120 превью сохранены; Test 15b в `tests/test_conversions.py`.
