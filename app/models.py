@@ -8,6 +8,8 @@ from pydantic import BaseModel, Field
 class ConversionOptions(BaseModel):
     target_format: str = "pdf"
     quality: int = Field(default=92, ge=10, le=100)
+    # 0 disables the limit; useful for e-mail/upload caps (200/500/1000/2000 KB).
+    target_kb: int = Field(default=0, ge=0, le=20480)
     dpi: int = Field(default=300, ge=72, le=600)
     color_mode: Literal["original", "grayscale", "bw_scan"] = "original"
     rotation: Literal[0, 90, 180, 270] = 0

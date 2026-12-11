@@ -537,6 +537,7 @@ class ConvertPage(QWidget):
         self._queue_list.setDefaultDropAction(Qt.DropAction.MoveAction)
         self._queue_list.setSelectionMode(QListWidget.SelectionMode.SingleSelection)
         self._queue_list.model().rowsMoved.connect(self._on_queue_reordered)
+        self._queue_list.itemDoubleClicked.connect(self._preview_queue_item)
 
         q_lay.addLayout(q_hdr)
         q_lay.addWidget(self._queue_list, 1)
@@ -741,6 +742,23 @@ class ConvertPage(QWidget):
         self._chk_strip_meta = ToggleSwitch("Удалить метаданные (EXIF / PDF)", checked=False)
         self._chk_strip_meta.toggled.connect(self._on_option_changed)
         q_lay_in.addWidget(self._chk_strip_meta)
+
+        self._kb_row_w = QWidget()
+        kb_h = QHBoxLayout(self._kb_row_w)
+        kb_h.setContentsMargins(0, 0, 0, 0)
+        kb_h.addWidget(QLabel("Размер файла:"))
+        self._cmb_target_kb = QComboBox()
+        for val, lbl in (
+            (0, "Без ограничения"),
+            (200, "≤ 200 КБ (почта)"),
+            (500, "≤ 500 КБ"),
+            (1000, "≤ 1 МБ"),
+            (2000, "≤ 2 МБ"),
+        ):
+            self._cmb_target_kb.addItem(lbl, val)
+        self._cmb_target_kb.currentIndexChanged.connect(self._on_option_changed)
+        kb_h.addWidget(self._cmb_target_kb, 1)
+        q_lay_in.addWidget(self._kb_row_w)
         body_lay.addWidget(self._sec_quality)
 
         # Section 2: Print Sheet & PDF
@@ -1003,6 +1021,7 @@ class ConvertPage(QWidget):
         self._edit_merged_name.setVisible(is_pdf and (self._chk_merge.isChecked() or layout_val != "single"))
         self._sec_quality.setVisible(is_pdf or is_img)
         self._qual_row_w.setVisible(is_lossy)
+        self._kb_row_w.setVisible(fmt in ("jpg", "webp"))
         self._sec_pdf.setVisible(is_pdf)
         self._sec_img.setVisible(is_img)
         sec_keys = {k for k, _ in SECONDARY_FORMATS}
@@ -1013,9 +1032,14 @@ class ConvertPage(QWidget):
         col_txt = col_map.get(str(self._cmb_color.currentData()), "Цветной")
         qual = self._sld_qual.value()
         self._lbl_qual.setText(f"Качество: {qual}%")
+        target_kb = int(self._cmb_target_kb.currentData() or 0)
+        size_hint = ""
+        if target_kb and fmt in ("jpg", "webp"):
+            size_hint = f" · ≤ {target_kb} КБ" if target_kb < 1024 else f" · ≤ {target_kb // 1024} МБ"
         q_sum = (
             f"{dpi} DPI · {col_txt}"
             + (f" · {qual}%" if is_lossy else "")
+            + size_hint
             + (" · без мета" if self._chk_strip_meta.isChecked() else "")
         )
         self._sec_quality.set_summary(q_sum)
@@ -1061,6 +1085,7 @@ class ConvertPage(QWidget):
         return ConversionOptions(
             target_format=self._target_format,
             quality=int(self._sld_qual.value()),
+            target_kb=int(self._cmb_target_kb.currentData() or 0),
             dpi=int(self._cmb_dpi.currentData() or 300),
             color_mode=str(self._cmb_color.currentData() or "original"),  # type: ignore[arg-type]
             rotation=int(self._cmb_rotation.currentData() or 0),  # type: ignore[arg-type]
@@ -1202,6 +1227,19 @@ class ConvertPage(QWidget):
         qf = self._core.get_file(file_id)
         if qf and qf.path.is_file():
             self.open_id_photo_requested.emit(qf.path)
+
+    def _preview_queue_item(self, item: QListWidgetItem) -> None:
+        """Double-click on a queued file opens its native preview."""
+        file_id = item.data(Qt.ItemDataRole.UserRole)
+        qf = self._core.get_file(str(file_id)) if file_id else None
+        if not qf or not qf.path.is_file():
+            self.toast_requested.emit("Файл не найден на диске", "warning")
+            return
+        try:
+            dlg = NativePreviewDialog(qf.path, parent=self)
+            dlg.show()
+        except Exception:
+            open_path_in_os(qf.path)
 
     # ==== Conversion Execution ====
     def _start_conversion(self) -> None:

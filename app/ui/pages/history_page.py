@@ -4,8 +4,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import List, Optional
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -19,7 +20,13 @@ from PySide6.QtWidgets import (
 )
 
 from app.config import IMAGE_INPUTS, PDF_INPUTS
-from app.history import clear_history, delete_history_entry, list_history
+from app.history import (
+    clear_history,
+    delete_history_entry,
+    filter_history_entries,
+    history_entry_format,
+    list_history,
+)
 from app.models import HistoryEntry
 from app.services import (
     format_bytes,
@@ -82,13 +89,20 @@ class HistoryPage(QWidget):
         hdr.addWidget(self._btn_clear)
         root.addLayout(hdr)
 
-        # Filter bar
+        # Filter bar: free-text search + source segment
         flt = QHBoxLayout()
         flt.setSpacing(10)
         self._search = QLineEdit()
-        self._search.setPlaceholderText("Поиск по названию файла или сценарию…")
+        self._search.setPlaceholderText("Поиск по названию или пресету…")
         self._search.setClearButtonEnabled(True)
-        self._search.textChanged.connect(self._render_entries)
+        self._search.setToolTip("Ищет по названию заказа, подписи пресета и источнику")
+
+        # Debounce typing so long journals are not re-rendered on every keystroke.
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(300)
+        self._search_timer.timeout.connect(self._render_entries)
+        self._search.textChanged.connect(self._on_search_changed)
 
         self._seg_source = SegmentedControl(
             [("all", "Все заказы"), ("manual", "Вручную"), ("watch", "Автопапка")],
@@ -100,6 +114,53 @@ class HistoryPage(QWidget):
         flt.addWidget(self._search, 1)
         flt.addWidget(self._seg_source)
         root.addLayout(flt)
+
+        # Secondary filter row: status / format / period / reset / live counter
+        flt2 = QHBoxLayout()
+        flt2.setSpacing(8)
+
+        self._cmb_status = QComboBox()
+        for key, label in (("all", "Все"), ("success", "Успешные"), ("errors", "С ошибками")):
+            self._cmb_status.addItem(label, key)
+        self._cmb_status.setMinimumWidth(118)
+        self._cmb_status.setToolTip("Показать только успешные заказы или заказы с ошибками")
+        self._cmb_status.currentIndexChanged.connect(self._render_entries)
+
+        self._cmb_format = QComboBox()
+        self._cmb_format.addItem("Все", "all")
+        self._cmb_format.setMinimumWidth(96)
+        self._cmb_format.setToolTip("Фильтр по формату основного файла результата")
+        self._cmb_format.currentIndexChanged.connect(self._render_entries)
+
+        self._cmb_period = QComboBox()
+        for key, label in ((0, "Все"), (1, "Сегодня"), (7, "7 дней"), (30, "30 дней")):
+            self._cmb_period.addItem(label, key)
+        self._cmb_period.setMinimumWidth(100)
+        self._cmb_period.setToolTip("Показать заказы за последние N дней")
+        self._cmb_period.currentIndexChanged.connect(self._render_entries)
+
+        for lbl_text, cmb in (
+            ("Статус:", self._cmb_status),
+            ("Формат:", self._cmb_format),
+            ("Период:", self._cmb_period),
+        ):
+            lbl = QLabel(lbl_text)
+            lbl.setObjectName("FieldLabel")
+            flt2.addWidget(lbl)
+            flt2.addWidget(cmb)
+
+        self._btn_reset = QPushButton("Сбросить")
+        self._btn_reset.setObjectName("SecondaryBtn")
+        self._btn_reset.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_reset.setToolTip("Сбросить поиск и все фильтры истории")
+        self._btn_reset.clicked.connect(self._reset_filters)
+        flt2.addWidget(self._btn_reset)
+
+        self._lbl_count = QLabel("Показано 0 из 0")
+        self._lbl_count.setObjectName("MutedLabel")
+        flt2.addStretch(1)
+        flt2.addWidget(self._lbl_count)
+        root.addLayout(flt2)
 
         # Scrollable cards list
         scroll = QScrollArea()
@@ -115,32 +176,66 @@ class HistoryPage(QWidget):
         self._entries = list_history()
         self.count_changed.emit(len(self._entries))
         self._btn_clear.setEnabled(bool(self._entries))
+        self._rebuild_format_filter()
+        self._render_entries()
+
+    def _on_search_changed(self, _text: str) -> None:
+        self._search_timer.start()
+
+    def _rebuild_format_filter(self) -> None:
+        """Sync the «Формат» combo with the extensions present in loaded history."""
+        current = self._cmb_format.currentData() or "all"
+        formats = sorted({ext for ext in map(history_entry_format, self._entries) if ext})
+        self._cmb_format.blockSignals(True)
+        try:
+            self._cmb_format.clear()
+            self._cmb_format.addItem("Все", "all")
+            for ext in formats:
+                self._cmb_format.addItem(ext.upper(), ext)
+            idx = self._cmb_format.findData(current)
+            self._cmb_format.setCurrentIndex(idx if idx >= 0 else 0)
+        finally:
+            self._cmb_format.blockSignals(False)
+
+    def _reset_filters(self) -> None:
+        """Clear the search box and every history filter, then re-render once."""
+        self._search_timer.stop()
+        self._search.blockSignals(True)
+        self._search.clear()
+        self._search.blockSignals(False)
+        self._seg_source.set_value("all")
+        for cmb in (self._cmb_status, self._cmb_format, self._cmb_period):
+            cmb.blockSignals(True)
+            cmb.setCurrentIndex(0)
+            cmb.blockSignals(False)
         self._render_entries()
 
     def _render_entries(self) -> None:
+        self._search_timer.stop()
         clear_layout(self._list_lay)
 
-        query = self._search.text().strip().lower()
+        filtered = filter_history_entries(
+            self._entries,
+            query=self._search.text(),
+            status=self._cmb_status.currentData() or "all",
+            fmt=self._cmb_format.currentData() or "all",
+            days=int(self._cmb_period.currentData() or 0),
+        )
         src_filter = self._seg_source.value()
+        if src_filter != "all":
+            filtered = [e for e in filtered if e.source == src_filter]
 
-        filtered: List[HistoryEntry] = []
-        for e in self._entries:
-            if src_filter != "all" and e.source != src_filter:
-                continue
-            if query:
-                hay = f"{e.title} {e.preset_label} {e.timestamp}".lower()
-                if query not in hay:
-                    continue
-            filtered.append(e)
+        self._lbl_count.setText(f"Показано {len(filtered)} из {len(self._entries)}")
 
         if not filtered:
             empty = QLabel(
-                "История заказов пока пуста — завершённые конвертации и листы фото появятся здесь."
+                "История пуста — завершённые конвертации, фото на документы и задачи ИИ-студии появятся здесь."
                 if not self._entries
-                else "По вашему фильтру ничего не найдено."
+                else "Ничего не найдено — измените запрос или нажмите «Сбросить»."
             )
             empty.setObjectName("MutedLabel")
             empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            empty.setWordWrap(True)
             empty.setStyleSheet("padding: 36px;")
             self._list_lay.addWidget(empty)
             self._list_lay.addStretch(1)

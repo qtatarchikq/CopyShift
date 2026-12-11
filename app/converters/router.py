@@ -9,7 +9,6 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
-from urllib.parse import quote
 
 from app.config import DOC_INPUTS, IMAGE_INPUTS, PDF_INPUTS, get_extension, get_output_dir
 from app.converters.documents import convert_document_file, document_to_pdf, office_com_batch_session
@@ -74,23 +73,16 @@ def _unique_stem(base_stem: str, used: set[str]) -> str:
     return candidate
 
 
-def _encode_url_path(rel_posix: str) -> str:
-    return "/".join(quote(seg, safe="") for seg in rel_posix.split("/"))
-
-
 def _artifact_from_path(path: Path, job_id: str, job_out_dir: Path) -> OutputArtifact:
     rel = path.relative_to(job_out_dir).as_posix()
-    encoded_rel = _encode_url_path(rel)
     ext = path.suffix.lower().lstrip(".")
-    dl_url = f"/api/jobs/{quote(job_id, safe='')}/download/{encoded_rel}"
-    preview_url = f"/api/jobs/{quote(job_id, safe='')}/preview/{encoded_rel}" if ext in PREVIEWABLE_EXTS else None
     return OutputArtifact(
         name=path.name,
         rel_path=rel,
         size_bytes=path.stat().st_size if path.is_file() else 0,
         ext=ext,
-        download_url=dl_url,
-        preview_url=preview_url,
+        download_url=rel,
+        preview_url=rel if ext in PREVIEWABLE_EXTS else None,
     )
 
 
@@ -202,83 +194,136 @@ def _convert_any_to_temp_pdf(
     raise ValueError(f"Файл .{ext} нельзя добавить в объединённый PDF.")
 
 
-def run_batch_job(
-    job: JobStatus,
-    files_map: List[Tuple[str, Path, str]],
-    options: ConversionOptions,
-    overrides: Dict[str, FileOverride],
-    on_update: Optional[Callable[[JobStatus], None]] = None,
-    on_before_finish: Optional[Callable[[JobStatus], None]] = None,
-    cancel_event: Optional[threading.Event] = None,
-) -> JobStatus:
-    """
-    Execute a conversion batch in parallel (or unified PDF merge mode) with Office COM reuse
-    and cooperative cancellation via `cancel_event`.
-    Updates `job` in-place and invokes `on_update` after state transitions.
-    """
-    started = time.perf_counter()
-    job_lock = threading.Lock()
-    job_out_dir = get_output_dir() / job.job_id
-    job_out_dir.mkdir(parents=True, exist_ok=True)
+def _remove_empty_output_dir(job_out_dir: Path) -> None:
+    try:
+        if job_out_dir.is_dir() and not any(job_out_dir.iterdir()):
+            job_out_dir.rmdir()
+    except OSError:
+        pass
 
-    def _is_cancelled() -> bool:
-        return bool(cancel_event is not None and cancel_event.is_set())
 
-    def _emit() -> None:
-        if on_update:
-            with job_lock:
-                snapshot = job.model_copy(deep=True)
-            on_update(snapshot)
-
+def _zip_results(job: JobStatus, job_out_dir: Path, job_lock, all_output_paths: List[Path]) -> None:
+    zip_path = job_out_dir / f"CopyShift_{job.job_id[:8]}.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        for p in all_output_paths:
+            # JPEG/PNG pages are already compressed: deflating them again costs seconds
+            # on 30-page jobs and saves nothing.
+            if p.suffix.lower() in _ALREADY_COMPRESSED_EXTENSIONS:
+                zf.write(p, arcname=p.name, compress_type=zipfile.ZIP_STORED)
+            else:
+                zf.write(p, arcname=p.name, compress_type=zipfile.ZIP_DEFLATED, compresslevel=6)
     with job_lock:
-        job.status = "running"
-        job.output_dir = str(job_out_dir)
-        job.total_files = len(files_map)
-        job.merged_mode = bool(
-            (options.merge_to_single_pdf or options.sheet_layout != "single")
-            and options.target_format.lower() == "pdf"
-        )
-        job.results = [
-            FileConversionResult(
-                file_id=fid,
-                original_name=orig_name,
-                status="pending",
-                target_format=_merge_options(options, overrides.get(fid)).target_format.lower(),
-                original_size=src_path.stat().st_size if src_path.is_file() else 0,
-            )
-            for fid, src_path, orig_name in files_map
-        ]
-    _emit()
+        job.zip_url = zip_path.name
 
-    # Mode A: Merge everything (images, PDFs, Office docs!) into one ordered PDF
-    if job.merged_mode:
+
+class _BatchContext:
+    """Mutable state and helpers for a single `run_batch_job` invocation (no global state)."""
+
+    def __init__(
+        self,
+        job: JobStatus,
+        files_map: List[Tuple[str, Path, str]],
+        options: ConversionOptions,
+        overrides: Dict[str, FileOverride],
+        on_update: Optional[Callable[[JobStatus], None]],
+        cancel_event: Optional[threading.Event],
+    ) -> None:
+        self.job = job
+        self.files_map = files_map
+        self.options = options
+        self.overrides = overrides
+        self.on_update = on_update
+        self.cancel_event = cancel_event
+        self.started = time.perf_counter()
+        self.lock = threading.Lock()
+        self.job_out_dir = get_output_dir() / job.job_id
+        self._used_output_names: set[str] = set()
+        self._last_page_emit = 0.0
+
+    def _is_cancelled(self) -> bool:
+        return bool(self.cancel_event is not None and self.cancel_event.is_set())
+
+    def _emit(self) -> None:
+        if self.on_update:
+            with self.lock:
+                snapshot = self.job.model_copy(deep=True)
+            self.on_update(snapshot)
+
+    def start(self) -> None:
+        self.job_out_dir.mkdir(parents=True, exist_ok=True)
+        with self.lock:
+            self.job.status = "running"
+            self.job.output_dir = str(self.job_out_dir)
+            self.job.total_files = len(self.files_map)
+            self.job.merged_mode = bool(
+                (self.options.merge_to_single_pdf or self.options.sheet_layout != "single")
+                and self.options.target_format.lower() == "pdf"
+            )
+            self.job.results = [
+                FileConversionResult(
+                    file_id=fid,
+                    original_name=orig_name,
+                    status="pending",
+                    target_format=_merge_options(self.options, self.overrides.get(fid)).target_format.lower(),
+                    original_size=src_path.stat().st_size if src_path.is_file() else 0,
+                )
+                for fid, src_path, orig_name in self.files_map
+            ]
+        self._emit()
+
+    def finish(self, on_before_finish: Optional[Callable[[JobStatus], None]]) -> None:
+        with self.lock:
+            self.job.total_duration_ms = int((time.perf_counter() - self.started) * 1000)
+            if self.job.merged_mode:
+                final_status = self.job.status if self.job.status in ("error", "cancelled") else "done"
+            elif self._is_cancelled():
+                final_status = "cancelled"
+                self.job.error = "Конвертация отменена пользователем."
+            else:
+                final_status = "done" if self.job.completed_files > 0 else "error"
+        if on_before_finish and final_status != "cancelled":
+            if self.job.merged_mode or self.job.completed_files > 0:
+                on_before_finish(self.job)
+        with self.lock:
+            self.job.status = final_status
+        self._emit()
+
+    def _prep_part(
+        self,
+        tmp_path: Path,
+        idx: int,
+        fid: str,
+        src_path: Path,
+        orig_name: str,
+    ) -> Tuple[int, Optional[Path], str, Optional[str], int, bool]:
+        if self._is_cancelled():
+            return idx, None, "", None, 0, True
+        t0 = time.perf_counter()
+        item_opts = _merge_options(self.options, self.overrides.get(fid))
+        with self.lock:
+            self.job.results[idx].status = "processing"
+        self._emit()
+        try:
+            part_pdf, eng = _convert_any_to_temp_pdf(src_path, orig_name, tmp_path, idx, item_opts)
+            ms = int((time.perf_counter() - t0) * 1000)
+            return idx, part_pdf, eng, None, ms, False
+        except Exception as exc:
+            ms = int((time.perf_counter() - t0) * 1000)
+            return idx, None, "", humanize_error(exc), ms, False
+
+    def _run_mode_a(self) -> None:
+        # Mode A: Merge everything (images, PDFs, Office docs!) into one ordered PDF
         with office_com_batch_session(), tempfile.TemporaryDirectory(prefix="copyshift_merge_", ignore_cleanup_errors=True) as tmpdir:
             tmp_path = Path(tmpdir)
             ordered_parts: Dict[int, Path] = {}
 
-            def _prep_part(idx: int, fid: str, src_path: Path, orig_name: str) -> Tuple[int, Optional[Path], str, Optional[str], int, bool]:
-                if _is_cancelled():
-                    return idx, None, "", None, 0, True
-                t0 = time.perf_counter()
-                item_opts = _merge_options(options, overrides.get(fid))
-                with job_lock:
-                    job.results[idx].status = "processing"
-                _emit()
-                try:
-                    part_pdf, eng = _convert_any_to_temp_pdf(src_path, orig_name, tmp_path, idx, item_opts)
-                    ms = int((time.perf_counter() - t0) * 1000)
-                    return idx, part_pdf, eng, None, ms, False
-                except Exception as exc:
-                    ms = int((time.perf_counter() - t0) * 1000)
-                    return idx, None, "", humanize_error(exc), ms, False
-
             with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
                 futs = [
-                    pool.submit(_prep_part, idx, fid, src_path, orig_name)
-                    for idx, (fid, src_path, orig_name) in enumerate(files_map)
+                    pool.submit(self._prep_part, tmp_path, idx, fid, src_path, orig_name)
+                    for idx, (fid, src_path, orig_name) in enumerate(self.files_map)
                 ]
                 for fut in as_completed(futs):
-                    if _is_cancelled():
+                    if self._is_cancelled():
                         for rem in futs:
                             rem.cancel()
                     if fut.cancelled():
@@ -286,112 +331,99 @@ def run_batch_job(
                     idx, part_pdf, eng, err, ms, was_cancelled = fut.result()
                     if was_cancelled:
                         continue
-                    with job_lock:
-                        res = job.results[idx]
+                    with self.lock:
+                        res = self.job.results[idx]
                         res.duration_ms = ms
                         res.engine = eng
                         if err or part_pdf is None:
                             res.status = "error"
                             res.error = err or "Ошибка подготовки страницы"
-                            job.failed_files += 1
+                            self.job.failed_files += 1
                         else:
                             res.status = "done"
                             res.output_size = part_pdf.stat().st_size
                             ordered_parts[idx] = part_pdf
-                            job.completed_files += 1
-                    _emit()
+                            self.job.completed_files += 1
+                    self._emit()
 
-            if _is_cancelled():
-                with job_lock:
-                    job.error = "Конвертация отменена пользователем."
-                    job.status = "cancelled"
+            if self._is_cancelled():
+                with self.lock:
+                    self.job.error = "Конвертация отменена пользователем."
+                    self.job.status = "cancelled"
             else:
                 parts_in_order = [ordered_parts[i] for i in sorted(ordered_parts.keys())]
                 if parts_in_order:
-                    merged_stem = sanitize_filename(options.merged_filename or "CopyShift_Merged", "CopyShift_Merged")
+                    merged_stem = sanitize_filename(self.options.merged_filename or "CopyShift_Merged", "CopyShift_Merged")
                     if merged_stem.lower().endswith(".pdf"):
                         merged_stem = merged_stem[:-4]
-                    merged_path = job_out_dir / f"{merged_stem}.pdf"
+                    merged_path = self.job_out_dir / f"{merged_stem}.pdf"
                     try:
-                        merge_pdf_files(parts_in_order, merged_path, options)
-                        artifact = _artifact_from_path(merged_path, job.job_id, job_out_dir)
-                        with job_lock:
-                            job.merged_output = artifact
+                        merge_pdf_files(parts_in_order, merged_path, self.options)
+                        artifact = _artifact_from_path(merged_path, self.job.job_id, self.job_out_dir)
+                        with self.lock:
+                            self.job.merged_output = artifact
                     except Exception as exc:
-                        with job_lock:
-                            job.error = f"Ошибка склейки PDF: {humanize_error(exc)}"
-                            job.status = "error"
+                        with self.lock:
+                            self.job.error = f"Ошибка склейки PDF: {humanize_error(exc)}"
+                            self.job.status = "error"
                 else:
-                    with job_lock:
-                        job.error = "Ни один файл не удалось подготовить для объединения в PDF."
-                        job.status = "error"
+                    with self.lock:
+                        self.job.error = "Ни один файл не удалось подготовить для объединения в PDF."
+                        self.job.status = "error"
 
         release_pdf_memory()
-        if job.status in ("error", "cancelled") and not job.merged_output:
-            try:
-                if job_out_dir.is_dir() and not any(job_out_dir.iterdir()):
-                    job_out_dir.rmdir()
-            except OSError:
-                pass
-        with job_lock:
-            job.total_duration_ms = int((time.perf_counter() - started) * 1000)
-            final_status = job.status if job.status in ("error", "cancelled") else "done"
-        if on_before_finish and final_status != "cancelled":
-            on_before_finish(job)
-        with job_lock:
-            job.status = final_status
-        _emit()
-        return job
+        if self.job.status in ("error", "cancelled") and not self.job.merged_output:
+            _remove_empty_output_dir(self.job_out_dir)
 
-    # Mode B: Convert each file independently in parallel
-    used_stems: set[str] = set()
-    stems = [_unique_stem(Path(orig_name).stem, used_stems) for _, _, orig_name in files_map]
-    used_output_names: set[str] = set()
-    isolate_items = len(files_map) > 1
-
-    def _claim_unique_out_path(src_file: Path) -> Path:
+    def _claim_unique_out_path(self, src_file: Path) -> Path:
         base_name = src_file.name
-        if base_name.lower() not in used_output_names:
-            used_output_names.add(base_name.lower())
-            return job_out_dir / base_name
+        if base_name.lower() not in self._used_output_names:
+            self._used_output_names.add(base_name.lower())
+            return self.job_out_dir / base_name
         p_stem = src_file.stem
         p_suf = src_file.suffix
         n = 2
-        while f"{p_stem}_{n}{p_suf}".lower() in used_output_names:
+        while f"{p_stem}_{n}{p_suf}".lower() in self._used_output_names:
             n += 1
         cand = f"{p_stem}_{n}{p_suf}"
-        used_output_names.add(cand.lower())
-        return job_out_dir / cand
+        self._used_output_names.add(cand.lower())
+        return self.job_out_dir / cand
 
-    _page_emit_at = {"t": 0.0}
-
-    def _on_page_progress(idx: int, orig_name: str, done: int, total: int) -> None:
+    def _on_page_progress(self, orig_name: str, done: int, total: int) -> None:
         """Page-level progress from converters (called from worker threads)."""
         now = time.perf_counter()
-        with job_lock:
-            job.current_file = orig_name
-            job.page_done = done
-            job.page_total = total
-        if done >= total or now - _page_emit_at["t"] >= 0.25:
-            _page_emit_at["t"] = now
-            _emit()
+        with self.lock:
+            self.job.current_file = orig_name
+            self.job.page_done = done
+            self.job.page_total = total
+        if done >= total or now - self._last_page_emit >= 0.25:
+            self._last_page_emit = now
+            self._emit()
 
-    def _run_item(idx: int, fid: str, src_path: Path, orig_name: str, stem: str) -> Tuple[int, List[Path], str, Optional[str], int, bool]:
-        if _is_cancelled():
+    def _run_item(
+        self,
+        idx: int,
+        fid: str,
+        src_path: Path,
+        orig_name: str,
+        stem: str,
+        isolate_items: bool,
+    ) -> Tuple[int, List[Path], str, Optional[str], int, bool]:
+        if self._is_cancelled():
             return idx, [], "", None, 0, True
         t0 = time.perf_counter()
-        item_opts = _merge_options(options, overrides.get(fid))
-        with job_lock:
-            job.results[idx].status = "processing"
-            job.current_file = orig_name
-            job.page_done = 0
-            job.page_total = 0
-        _emit()
+        item_opts = _merge_options(self.options, self.overrides.get(fid))
+        with self.lock:
+            self.job.results[idx].status = "processing"
+            self.job.current_file = orig_name
+            self.job.page_done = 0
+            self.job.page_total = 0
+        self._emit()
         stage_dir: Optional[Path] = None
         try:
-            target_dir = job_out_dir
+            target_dir = self.job_out_dir
             if isolate_items:
-                stage_dir = job_out_dir / f".stage_{idx:04d}"
+                stage_dir = self.job_out_dir / f".stage_{idx:04d}"
                 stage_dir.mkdir(parents=True, exist_ok=True)
                 target_dir = stage_dir
             outs, eng = convert_single_file(
@@ -400,13 +432,13 @@ def run_batch_job(
                 target_dir,
                 stem,
                 item_opts,
-                on_page=lambda done, total: _on_page_progress(idx, orig_name, done, total),
+                on_page=lambda done, total: self._on_page_progress(orig_name, done, total),
             )
             if stage_dir is not None and outs:
                 final_outs: List[Path] = []
-                with job_lock:
+                with self.lock:
                     for produced in outs:
-                        dest = _claim_unique_out_path(produced)
+                        dest = self._claim_unique_out_path(produced)
                         os.replace(produced, dest)
                         final_outs.append(dest)
                 outs = final_outs
@@ -424,70 +456,72 @@ def run_batch_job(
                 except OSError:
                     pass
 
-    all_output_paths: List[Path] = []
+    def _run_mode_b(self) -> None:
+        # Mode B: Convert each file independently in parallel
+        used_stems: set[str] = set()
+        stems = [_unique_stem(Path(orig_name).stem, used_stems) for _, _, orig_name in self.files_map]
+        isolate_items = len(self.files_map) > 1
+        all_output_paths: List[Path] = []
 
-    with office_com_batch_session(), ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
-        futs = [
-            pool.submit(_run_item, idx, fid, src_path, orig_name, stems[idx])
-            for idx, (fid, src_path, orig_name) in enumerate(files_map)
-        ]
-        for fut in as_completed(futs):
-            if _is_cancelled():
-                for rem in futs:
-                    rem.cancel()
-            if fut.cancelled():
-                continue
-            idx, out_paths, eng, err, ms, was_cancelled = fut.result()
-            if was_cancelled:
-                continue
-            with job_lock:
-                res = job.results[idx]
-                res.duration_ms = ms
-                res.engine = eng
-                if err or not out_paths:
-                    res.status = "error"
-                    res.error = err or "Пустой результат конвертации"
-                    job.failed_files += 1
-                else:
-                    res.status = "done"
-                    artifacts = [_artifact_from_path(p, job.job_id, job_out_dir) for p in out_paths]
-                    res.outputs = artifacts
-                    res.output_size = sum(a.size_bytes for a in artifacts)
-                    all_output_paths.extend(out_paths)
-                    job.completed_files += 1
-            _emit()
+        with office_com_batch_session(), ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+            futs = [
+                pool.submit(self._run_item, idx, fid, src_path, orig_name, stems[idx], isolate_items)
+                for idx, (fid, src_path, orig_name) in enumerate(self.files_map)
+            ]
+            for fut in as_completed(futs):
+                if self._is_cancelled():
+                    for rem in futs:
+                        rem.cancel()
+                if fut.cancelled():
+                    continue
+                idx, out_paths, eng, err, ms, was_cancelled = fut.result()
+                if was_cancelled:
+                    continue
+                with self.lock:
+                    res = self.job.results[idx]
+                    res.duration_ms = ms
+                    res.engine = eng
+                    if err or not out_paths:
+                        res.status = "error"
+                        res.error = err or "Пустой результат конвертации"
+                        self.job.failed_files += 1
+                    else:
+                        res.status = "done"
+                        artifacts = [_artifact_from_path(p, self.job.job_id, self.job_out_dir) for p in out_paths]
+                        res.outputs = artifacts
+                        res.output_size = sum(a.size_bytes for a in artifacts)
+                        all_output_paths.extend(out_paths)
+                        self.job.completed_files += 1
+                self._emit()
 
-    # Create ZIP bundle when there are 2+ output files and batch was not cancelled
-    if not _is_cancelled() and len(all_output_paths) >= 2:
-        zip_path = job_out_dir / f"CopyShift_{job.job_id[:8]}.zip"
-        with zipfile.ZipFile(zip_path, "w") as zf:
-            for p in all_output_paths:
-                # JPEG/PNG pages are already compressed: deflating them again costs seconds
-                # on 30-page jobs and saves nothing.
-                if p.suffix.lower() in _ALREADY_COMPRESSED_EXTENSIONS:
-                    zf.write(p, arcname=p.name, compress_type=zipfile.ZIP_STORED)
-                else:
-                    zf.write(p, arcname=p.name, compress_type=zipfile.ZIP_DEFLATED, compresslevel=6)
-        with job_lock:
-            job.zip_url = f"/api/jobs/{quote(job.job_id, safe='')}/download/{_encode_url_path(zip_path.name)}"
+        # Create ZIP bundle when there are 2+ output files and batch was not cancelled
+        if not self._is_cancelled() and len(all_output_paths) >= 2:
+            _zip_results(self.job, self.job_out_dir, self.lock, all_output_paths)
 
-    release_pdf_memory()
-    if job.completed_files == 0 and not all_output_paths:
-        try:
-            if job_out_dir.is_dir() and not any(job_out_dir.iterdir()):
-                job_out_dir.rmdir()
-        except OSError:
-            pass
-    with job_lock:
-        job.total_duration_ms = int((time.perf_counter() - started) * 1000)
-        if _is_cancelled():
-            final_status = "cancelled"
-            job.error = "Конвертация отменена пользователем."
-        else:
-            final_status = "done" if job.completed_files > 0 else "error"
-    if on_before_finish and final_status != "cancelled" and job.completed_files > 0:
-        on_before_finish(job)
-    with job_lock:
-        job.status = final_status
-    _emit()
+        release_pdf_memory()
+        if self.job.completed_files == 0 and not all_output_paths:
+            _remove_empty_output_dir(self.job_out_dir)
+
+
+def run_batch_job(
+    job: JobStatus,
+    files_map: List[Tuple[str, Path, str]],
+    options: ConversionOptions,
+    overrides: Dict[str, FileOverride],
+    on_update: Optional[Callable[[JobStatus], None]] = None,
+    on_before_finish: Optional[Callable[[JobStatus], None]] = None,
+    cancel_event: Optional[threading.Event] = None,
+) -> JobStatus:
+    """
+    Execute a conversion batch in parallel (or unified PDF merge mode) with Office COM reuse
+    and cooperative cancellation via `cancel_event`.
+    Updates `job` in-place and invokes `on_update` after state transitions.
+    """
+    run = _BatchContext(job, files_map, options, overrides, on_update, cancel_event)
+    run.start()
+    if job.merged_mode:
+        run._run_mode_a()
+    else:
+        run._run_mode_b()
+    run.finish(on_before_finish)
     return job

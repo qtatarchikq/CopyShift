@@ -278,7 +278,8 @@ def upscale_file_ai(
     out_path = out_dir / f"{stem}_{scale}x.{fmt}"
     try:
         if fmt == "png":
-            up_img.save(out_path, format="PNG", optimize=True, compress_level=6, dpi=(300, 300))
+            # ``optimize=True`` only brute-forces row filters (≈4x slower, same size).
+            up_img.save(out_path, format="PNG", optimize=False, compress_level=6, dpi=(300, 300))
         elif fmt == "webp":
             up_img.save(
                 out_path,

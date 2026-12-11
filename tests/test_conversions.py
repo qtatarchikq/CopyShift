@@ -468,6 +468,33 @@ def main() -> None:
         with pymupdf.open(str(four_pdf)) as fdoc:
             assert len(fdoc) == 1
         print(f"  [OK] 4-up A4 (1 photo repeated x4 + cut lines) -> {four_pdf.name} (1 A4 page, {four_pdf.stat().st_size} B)")
+
+        # Test 9b: target file size (target_kb) — JPEG / WebP / PDF->JPG stay under the cap
+        big_png = tmp / "target_kb_source.png"
+        Image.effect_mandelbrot((4000, 3000), (-2.0, -1.2, 1.0, 1.2), 80).convert("RGB").save(big_png)
+        kb_out = tmp / "target_kb_out"
+        kb_out.mkdir(exist_ok=True)
+        kb_paths, _ = convert_image_file(
+            big_png, kb_out, "target_200", "jpg", ConversionOptions(target_format="jpg", target_kb=200)
+        )
+        assert kb_paths[0].stat().st_size <= 200 * 1024, kb_paths[0].stat().st_size
+        webp_paths, _ = convert_image_file(
+            big_png, kb_out, "target_webp", "webp", ConversionOptions(target_format="webp", target_kb=150)
+        )
+        assert webp_paths[0].stat().st_size <= 150 * 1024, webp_paths[0].stat().st_size
+        kb_pdf = tmp / "target_kb.pdf"
+        with pymupdf.open() as pdoc:
+            page = pdoc.new_page(width=595, height=842)
+            page.insert_image(pymupdf.Rect(0, 0, 595, 842), filename=str(big_png))
+            pdoc.save(str(kb_pdf))
+        pdf_kb_paths, _ = convert_pdf_file(
+            kb_pdf, kb_out, "target_pdf", "jpg", ConversionOptions(target_format="jpg", target_kb=150)
+        )
+        assert pdf_kb_paths[0].stat().st_size <= 150 * 1024, pdf_kb_paths[0].stat().st_size
+        print(
+            f"  [OK] target_kb: JPG<=200KB ({kb_paths[0].stat().st_size} B), "
+            f"WebP<=150KB ({webp_paths[0].stat().st_size} B), PDF->JPG<=150KB ({pdf_kb_paths[0].stat().st_size} B)"
+        )
         shutil.rmtree(Path(job_4up_single.output_dir), ignore_errors=True)
 
         # Test 10: 4 photos on A4 with 5 images -> 2 A4 pages
@@ -508,8 +535,10 @@ def main() -> None:
         run_batch_job(job_sp, [("s1", special_png, "Счёт #2 100%? + копия.png")], ConversionOptions(target_format="jpg"), {})
         assert job_sp.status == "done" and job_sp.results[0].outputs
         dl_url = job_sp.results[0].outputs[0].download_url
-        assert "#" not in dl_url and "?" not in dl_url
-        print(f"  [OK] Special filename URL encoding: {dl_url}")
+        # Desktop app: download_url is a relative file name, never a server URL.
+        assert dl_url == job_sp.results[0].outputs[0].rel_path and not dl_url.startswith(("/", "\\"))
+        assert "/api/" not in dl_url
+        print(f"  [OK] Special filename uses a relative artifact path: {dl_url}")
         shutil.rmtree(Path(job_sp.output_dir), ignore_errors=True)
 
         # Test 13: 16-bit grayscale PNG (mode I;16) does NOT clip to solid white
@@ -922,7 +951,7 @@ def main() -> None:
             qt_app = QApplication.instance() or QApplication(["CopyShiftTest"])
             win = CopyShiftMainWindow(ui_core)
             try:
-                for tab_id in ("convert", "id_photo", "watch", "history", "pdf_tools", "ai_tools", "print_layouts", "help", "settings"):
+                for tab_id in ("convert", "id_photo", "watch", "history", "ai_tools", "print_layouts", "help", "settings"):
                     win.navigate_to(tab_id)
                 win.navigate_to("help")
                 win.help_page._filter_sections("паспорт")
@@ -948,7 +977,7 @@ def main() -> None:
                             rel_path=fpath.name,
                             size_bytes=fpath.stat().st_size,
                             ext="jpg",
-                            download_url=f"/api/jobs/ui_multi/download/{fpath.name}",
+                            download_url=fpath.name,
                         )
                     )
                 ui_job = JobStatus(

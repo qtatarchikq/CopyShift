@@ -7,14 +7,13 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import quote
 
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
 
 from app.converters.ai_bg import composite_on_background, parse_hex_rgb, remove_background_to_rgba
 from app.converters.images import MM_TO_PT, flatten_to_rgb, load_image
 from app.converters.pdf_tools import _get_pymupdf, release_pdf_memory
-from app.converters.router import _artifact_from_path, _encode_url_path, sanitize_filename
+from app.converters.router import _artifact_from_path, sanitize_filename
 from app.models import IdPhotoGenerateRequest, OutputArtifact
 
 # Shared WYSIWYG soft white corner fade constants (used by both export & live canvas preview)
@@ -1153,6 +1152,6 @@ def generate_id_photo_bundle(
         with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
             for p in out_paths:
                 zf.write(p, arcname=p.name)
-        zip_url = f"/api/jobs/{quote(job_id, safe='')}/download/{_encode_url_path(zip_path.name)}"
+        zip_url = zip_path.name
 
     return artifacts, zip_url, layout

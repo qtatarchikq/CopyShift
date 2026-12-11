@@ -37,6 +37,37 @@ _XML_ILLEGAL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
 def _clean_xml_str(text: str) -> str:
     return _XML_ILLEGAL_RE.sub("", text)
 
+
+# Office COM failures worth one automatic host restart + retry:
+#   0x800706BA RPC_E_DISCONNECTED — the Office server was closed or crashed;
+#   0x80010108 RPC_E_DISCONNECTED — the COM dispatcher lost its server;
+#   0x800706BE RPC_E_SERVERFAULT  — the server faulted while processing the call.
+_RETRYABLE_COM_HRESULTS = frozenset({0x800706BA, 0x80010108, 0x800706BE})
+
+
+def _hresult_of(exc: BaseException) -> Optional[int]:
+    """Best-effort Windows HRESULT carried by a COM/OS exception, else None."""
+    hresult = getattr(exc, "hresult", None)
+    if isinstance(hresult, int):
+        return hresult & 0xFFFFFFFF
+    winerror = getattr(exc, "winerror", None)
+    if isinstance(winerror, int):
+        return winerror & 0xFFFFFFFF
+    args = getattr(exc, "args", ())
+    if args and isinstance(args[0], int) and not isinstance(args[0], bool):
+        return args[0] & 0xFFFFFFFF
+    return None
+
+
+def _is_retryable_office_error(exc: BaseException) -> bool:
+    """True for COM disconnects/crashes that a fresh Office instance can recover from."""
+    return _hresult_of(exc) in _RETRYABLE_COM_HRESULTS
+
+
+def _format_hresult(exc: BaseException) -> str:
+    hresult = _hresult_of(exc)
+    return f"0x{hresult:08X}" if hresult is not None else "неизвестен"
+
 PRINT_CSS = """
 @page { size: A4; margin: 14mm; }
 * { box-sizing: border-box; }
@@ -384,6 +415,10 @@ class _OfficeComSessionHost:
                 return False
             except Exception as exc:
                 _LOG.warning("Office COM (%s) failed on '%s': %s", kind, src_path.name, exc)
+                if _is_retryable_office_error(exc):
+                    # Let the recovery wrapper restart the host and retry; do not mask
+                    # a crashed Office server as a plain "conversion unavailable".
+                    raise
                 ok = False
 
             if not in_batch:
@@ -536,6 +571,12 @@ class _OfficeComSessionHost:
                     _LOG.warning("Office COM (%s) export error on '%s': %s", kind, src_path.name, exc)
                     # Reset potentially broken COM instance so subsequent files get a clean one
                     _close_one(kind)
+                    if _is_retryable_office_error(exc):
+                        # Surface the crash so _office_convert_with_recovery() can restart
+                        # the host and retry once instead of silently degrading to a fallback.
+                        if not fut.done():
+                            fut.set_exception(exc)
+                        continue
                     ok = False
 
                 if not fut.done():
@@ -677,11 +718,93 @@ def _ms_excel_convert(
     return _OFFICE_COM_HOST.run_task("excel", src_path, out_path, target_ext, fit_width=fit_width, timeout_sec=timeout_sec)
 
 
-def _ms_powerpoint_convert(src_path: Path, out_path: Path, timeout_sec: float = _OFFICE_COM_TIMEOUT_SEC) -> bool:
+def _ms_powerpoint_convert(
+    src_path: Path,
+    out_path: Path,
+    target_ext: str = "pdf",
+    timeout_sec: float = _OFFICE_COM_TIMEOUT_SEC,
+) -> bool:
     caps = detect_capabilities()
     if not (caps.ms_powerpoint and caps.pywin32):
         return False
+    if target_ext.lower().lstrip(".") != "pdf":
+        # PowerPoint COM export always produces PDF; keep the uniform converter signature.
+        return False
     return _OFFICE_COM_HOST.run_task("powerpoint", src_path, out_path, "pdf", timeout_sec=timeout_sec)
+
+
+class _OfficeRecoveryError(RuntimeError):
+    """Office COM kept crashing after a restart and LibreOffice could not save the file."""
+
+
+def _restart_office_com_host() -> None:
+    """Drop the cached STA Office host so the retry talks to a fresh COM server."""
+    with _OFFICE_COM_LOCK:
+        try:
+            _OFFICE_COM_HOST.release_batch()
+        except Exception as exc:  # pragma: no cover - defensive: never mask the conversion error
+            _LOG.debug("Office COM host restart failed: %s", exc)
+
+
+def _office_convert_with_recovery(
+    converter: Callable[..., bool],
+    src_path: Path,
+    out_path: Path,
+    target_ext: str,
+    *args: Any,
+    engine_name: str = "Microsoft Office (COM)",
+    fallback_engine_name: str = "LibreOffice",
+    **kwargs: Any,
+) -> Optional[str]:
+    """Run one Office COM conversion with automatic crash recovery.
+
+    Returns the successful engine label, or ``None`` when the converter simply
+    declined/failed without a retryable COM crash (callers keep their usual
+    fallback chain in that case). A retryable COM crash restarts the COM host
+    and retries once; a repeated crash falls back to LibreOffice, or raises a
+    human-readable RuntimeError when LibreOffice is unavailable.
+    """
+
+    def _attempt() -> bool:
+        return bool(converter(src_path, out_path, target_ext, *args, **kwargs))
+
+    try:
+        if _attempt():
+            return engine_name
+    except Exception as exc:
+        if not _is_retryable_office_error(exc):
+            raise
+        _LOG.warning(
+            "Office COM (%s) crashed on '%s' (%s); restarting the COM host and retrying once",
+            engine_name,
+            src_path.name,
+            _format_hresult(exc),
+        )
+        _restart_office_com_host()
+        retry_exc: Optional[BaseException] = None
+        try:
+            if _attempt():
+                return engine_name
+        except Exception as exc2:
+            retry_exc = exc2
+            if not _is_retryable_office_error(exc2):
+                raise
+        crash = retry_exc or exc
+        _LOG.warning(
+            "Office COM (%s) failed again on '%s' after restart (%s); falling back to %s",
+            engine_name,
+            src_path.name,
+            _format_hresult(crash),
+            fallback_engine_name,
+        )
+        if _libreoffice_convert(src_path, out_path, target_ext):
+            return fallback_engine_name
+        raise _OfficeRecoveryError(
+            f"{engine_name} не ответил и был перезапущен, но документ «{src_path.name}» снова "
+            f"не обработался. Убедитесь, что документ не открыт в соответствующем приложении "
+            f"Office, и повторите попытку. Ошибка: {_format_hresult(crash)}."
+        ) from crash
+    return None
 
 
 def _docx_to_html_body(src_path: Path) -> str:
@@ -824,9 +947,25 @@ def document_to_pdf(
 
     # 1. Word documents
     if ext in WORD_INPUTS:
-        if _ms_word_convert(src_path, out_pdf, "pdf"):
-            return "Microsoft Word (COM)"
-        if _libreoffice_convert(src_path, out_pdf, "pdf"):
+        lo_tried = False
+        try:
+            office_engine = _office_convert_with_recovery(
+                _ms_word_convert,
+                src_path,
+                out_pdf,
+                "pdf",
+                engine_name="Microsoft Word (COM)",
+            )
+        except _OfficeRecoveryError as exc:
+            if ext != "docx":
+                raise
+            # Word kept crashing and LibreOffice is unavailable: keep the pure-Python path alive.
+            _LOG.warning("Word COM recovery failed; using the OOXML fallback: %s", exc)
+            office_engine = None
+            lo_tried = True
+        if office_engine:
+            return office_engine
+        if not lo_tried and _libreoffice_convert(src_path, out_pdf, "pdf"):
             return "LibreOffice"
         if ext == "docx":
             html_str = _wrap_html(_docx_to_html_body(src_path), title=src_path.stem)
@@ -838,9 +977,27 @@ def document_to_pdf(
 
     # 2. Excel / CSV spreadsheets
     if ext in EXCEL_INPUTS:
-        if ext in ("xlsx", "xls") and _ms_excel_convert(src_path, out_pdf, "pdf", fit_width=options.fit_excel_width):
-            return "Microsoft Excel (COM)"
-        if ext in ("xlsx", "xls") and _libreoffice_convert(src_path, out_pdf, "pdf"):
+        office_engine = None
+        lo_tried = False
+        if ext in ("xlsx", "xls"):
+            try:
+                office_engine = _office_convert_with_recovery(
+                    _ms_excel_convert,
+                    src_path,
+                    out_pdf,
+                    "pdf",
+                    fit_width=options.fit_excel_width,
+                    engine_name="Microsoft Excel (COM)",
+                    fallback_engine_name="LibreOffice Calc",
+                )
+            except _OfficeRecoveryError as exc:
+                if ext != "xlsx":
+                    raise
+                _LOG.warning("Excel COM recovery failed; using the OOXML fallback: %s", exc)
+                lo_tried = True
+        if office_engine:
+            return office_engine
+        if not lo_tried and ext in ("xlsx", "xls") and _libreoffice_convert(src_path, out_pdf, "pdf"):
             return "LibreOffice Calc"
         if ext == "xlsx":
             html_str = _wrap_html(_xlsx_to_html_body(src_path), title=src_path.stem)
@@ -854,9 +1011,25 @@ def document_to_pdf(
 
     # 3. PowerPoint presentations
     if ext in POWERPOINT_INPUTS:
-        if _ms_powerpoint_convert(src_path, out_pdf):
-            return "Microsoft PowerPoint (COM)"
-        if _libreoffice_convert(src_path, out_pdf, "pdf"):
+        lo_tried = False
+        try:
+            office_engine = _office_convert_with_recovery(
+                _ms_powerpoint_convert,
+                src_path,
+                out_pdf,
+                "pdf",
+                engine_name="Microsoft PowerPoint (COM)",
+                fallback_engine_name="LibreOffice Impress",
+            )
+        except _OfficeRecoveryError as exc:
+            if ext != "pptx":
+                raise
+            _LOG.warning("PowerPoint COM recovery failed; using the OOXML fallback: %s", exc)
+            office_engine = None
+            lo_tried = True
+        if office_engine:
+            return office_engine
+        if not lo_tried and _libreoffice_convert(src_path, out_pdf, "pdf"):
             return "LibreOffice Impress"
         if ext == "pptx":
             html_str = _wrap_html(_pptx_to_html_body(src_path), title=src_path.stem)
@@ -920,8 +1093,15 @@ def convert_document_file(
             if src_ext == "docx":
                 shutil.copy2(src_path, out_path)
                 return [out_path], "Direct Copy"
-            if _ms_word_convert(src_path, out_path, "docx"):
-                return [out_path], "Microsoft Word (COM)"
+            office_engine = _office_convert_with_recovery(
+                _ms_word_convert,
+                src_path,
+                out_path,
+                "docx",
+                engine_name="Microsoft Word (COM)",
+            )
+            if office_engine:
+                return [out_path], office_engine
             if _libreoffice_convert(src_path, out_path, "docx"):
                 return [out_path], "LibreOffice"
             raise RuntimeError(f"Не удалось перевести .{src_ext} в .docx.")
@@ -930,8 +1110,15 @@ def convert_document_file(
             if src_ext == "docx":
                 out_path.write_text(_wrap_html(_docx_to_html_body(src_path), stem), encoding="utf-8")
                 return [out_path], "mammoth"
-            if _ms_word_convert(src_path, out_path, "html"):
-                return [out_path], "Microsoft Word (COM)"
+            office_engine = _office_convert_with_recovery(
+                _ms_word_convert,
+                src_path,
+                out_path,
+                "html",
+                engine_name="Microsoft Word (COM)",
+            )
+            if office_engine:
+                return [out_path], office_engine
             if _libreoffice_convert(src_path, out_path, "html"):
                 return [out_path], "LibreOffice"
             raise RuntimeError(f"Не удалось перевести .{src_ext} в HTML.")
@@ -940,8 +1127,15 @@ def convert_document_file(
             if src_ext == "docx":
                 out_path.write_text(_docx_to_txt(src_path), encoding="utf-8")
                 return [out_path], "python-docx"
-            if _ms_word_convert(src_path, out_path, "txt"):
-                return [out_path], "Microsoft Word (COM)"
+            office_engine = _office_convert_with_recovery(
+                _ms_word_convert,
+                src_path,
+                out_path,
+                "txt",
+                engine_name="Microsoft Word (COM)",
+            )
+            if office_engine:
+                return [out_path], office_engine
             if _libreoffice_convert(src_path, out_path, "txt"):
                 return [out_path], "LibreOffice"
             raise RuntimeError(f"Не удалось перевести .{src_ext} в TXT.")
@@ -971,8 +1165,16 @@ def convert_document_file(
                     finally:
                         wb.close()
                 return [out_path], "openpyxl (CSV UTF-8)"
-            if _ms_excel_convert(src_path, out_path, "csv"):
-                return [out_path], "Microsoft Excel (COM)"
+            office_engine = _office_convert_with_recovery(
+                _ms_excel_convert,
+                src_path,
+                out_path,
+                "csv",
+                engine_name="Microsoft Excel (COM)",
+                fallback_engine_name="LibreOffice Calc",
+            )
+            if office_engine:
+                return [out_path], office_engine
             if _libreoffice_convert(src_path, out_path, "csv"):
                 return [out_path], "LibreOffice Calc"
             raise RuntimeError("Не удалось экспортировать в CSV.")
@@ -995,8 +1197,16 @@ def convert_document_file(
             if src_ext == "xlsx":
                 shutil.copy2(src_path, out_path)
                 return [out_path], "Direct Copy"
-            if _ms_excel_convert(src_path, out_path, "xlsx"):
-                return [out_path], "Microsoft Excel (COM)"
+            office_engine = _office_convert_with_recovery(
+                _ms_excel_convert,
+                src_path,
+                out_path,
+                "xlsx",
+                engine_name="Microsoft Excel (COM)",
+                fallback_engine_name="LibreOffice Calc",
+            )
+            if office_engine:
+                return [out_path], office_engine
             if _libreoffice_convert(src_path, out_path, "xlsx"):
                 return [out_path], "LibreOffice Calc"
             raise RuntimeError("Не удалось конвертировать в XLSX.")
@@ -1010,7 +1220,15 @@ def convert_document_file(
             else:
                 with tempfile.TemporaryDirectory(prefix="copyshift_xls_html_", ignore_cleanup_errors=True) as tmpdir:
                     tmp_xlsx = Path(tmpdir) / f"{stem}.xlsx"
-                    if _ms_excel_convert(src_path, tmp_xlsx, "xlsx") or _libreoffice_convert(src_path, tmp_xlsx, "xlsx"):
+                    office_engine = _office_convert_with_recovery(
+                        _ms_excel_convert,
+                        src_path,
+                        tmp_xlsx,
+                        "xlsx",
+                        engine_name="Microsoft Excel (COM)",
+                        fallback_engine_name="LibreOffice Calc",
+                    )
+                    if office_engine or _libreoffice_convert(src_path, tmp_xlsx, "xlsx"):
                         body = _xlsx_to_html_body(tmp_xlsx)
                     else:
                         raise RuntimeError("Для конвертации старого .xls в HTML требуется Microsoft Excel или LibreOffice.")

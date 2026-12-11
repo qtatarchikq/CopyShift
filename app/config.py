@@ -149,6 +149,27 @@ def set_output_dir(new_path: str | Path) -> Path:
     return resolved
 
 
+def get_last_seen_version() -> str:
+    """Version whose «Что нового» dialog the user has already acknowledged ('' if never)."""
+    data = load_settings()
+    return str(data.get("last_seen_version") or "")
+
+
+def set_last_seen_version(value: str) -> None:
+    """Remember the version whose «Что нового» dialog was acknowledged."""
+    update_settings({"last_seen_version": str(value or "").strip()})
+
+
+def get_fat_warning_dismissed() -> bool:
+    """Whether the user asked not to warn again about FAT32/exFAT output folders."""
+    return bool(load_settings().get("fat_warning_dismissed", False))
+
+
+def set_fat_warning_dismissed(value: bool) -> None:
+    """Persist the «don't warn again» choice for the FAT32/exFAT warning."""
+    update_settings({"fat_warning_dismissed": bool(value)})
+
+
 for _d in (WORK_DIR, _CURRENT_OUTPUT_DIR):
     try:
         _d.mkdir(parents=True, exist_ok=True)

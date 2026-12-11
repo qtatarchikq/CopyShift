@@ -3,15 +3,17 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
-from PySide6.QtCore import QEvent, QPoint, QRect, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QIcon, QKeySequence, QMouseEvent, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QFrame,
     QHBoxLayout,
     QMainWindow,
+    QMessageBox,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -19,17 +21,24 @@ from PySide6.QtWidgets import (
 
 from app.config import (
     ASSETS_DIR,
+    get_fat_warning_dismissed,
+    get_last_seen_version,
     get_mica_enabled,
+    get_output_dir,
     get_theme,
     get_window_state,
     save_window_state,
+    set_fat_warning_dismissed,
+    set_last_seen_version,
     set_mica_enabled,
     set_theme,
 )
+from app.disk_checks import is_risky_filesystem
 from app.history import list_history
-from app.meta import APP_TITLE
+from app.meta import APP_TITLE, APP_VERSION
 from app.models import HistoryEntry, UpdateStatus, WatchFolderStatus
 from app.services import CopyShiftCore
+from app.ui.dialogs import WhatsNewDialog
 from app.ui.icons import clear_icon_cache
 from app.ui.pages.convert_page import ConvertPage
 from app.ui.sidebar import NAV_ITEMS, NavigationSidebar
@@ -41,6 +50,7 @@ from app.ui.win_dwm import (
     detect_windows_dark_theme,
     load_bundled_fonts,
 )
+from app.whats_new import get_whats_new
 
 _RESIZE_MARGIN = 6
 
@@ -76,6 +86,16 @@ class CopyShiftMainWindow(QMainWindow):
         self._first_show_done = False
         self._palette: ThemePalette = get_palette(self._theme_name)
         self._pages: Dict[str, QWidget] = {}
+        self._PAGE_FACTORIES: Dict[str, Callable[[], QWidget]] = {
+            "convert": self._create_convert_page,
+            "id_photo": self._create_id_photo_page,
+            "ai_tools": self._create_ai_tools_page,
+            "watch": self._create_watch_page,
+            "history": self._create_history_page,
+            "print_layouts": self._create_print_layouts_page,
+            "help": self._create_help_page,
+            "settings": self._create_settings_page,
+        }
         self._watch_session_entries: List[HistoryEntry] = []
         self._page_titles: Dict[str, str] = {spec.page_id: spec.title for spec in NAV_ITEMS}
 
@@ -154,71 +174,85 @@ class CopyShiftMainWindow(QMainWindow):
         self._stack.addWidget(widget)
 
     def _ensure_page(self, page_id: str) -> Optional[QWidget]:
+        """Lazily build the requested page once, then reuse it from the stack."""
         existing = self._pages.get(page_id)
         if existing is not None:
             return existing
 
-        page: Optional[QWidget] = None
-        if page_id == "convert":
-            page = ConvertPage(self._core, self._palette, self)
-            page.toast_requested.connect(self.show_toast)
-            page.history_changed.connect(self._on_history_changed)
-            page.open_id_photo_requested.connect(self._open_photo_in_studio)
-        elif page_id == "id_photo":
-            from app.ui.pages.id_photo_page import IdPhotoPage
+        factory = self._PAGE_FACTORIES.get(page_id)
+        if factory is None:
+            return None
+        page = factory()
+        if hasattr(page, "apply_theme"):
+            page.apply_theme(self._palette)  # type: ignore[attr-defined]
+        self._add_page(page_id, page)
+        return page
 
-            page = IdPhotoPage(self._core, self._palette, self)
-            page.toast_requested.connect(self.show_toast)
-            page.history_changed.connect(self._on_history_changed)
-        elif page_id == "ai_tools":
-            from app.ui.pages.ai_studio_page import AiStudioPage
+    def _create_convert_page(self) -> QWidget:
+        page = ConvertPage(self._core, self._palette, self)
+        page.toast_requested.connect(self.show_toast)
+        page.history_changed.connect(self._on_history_changed)
+        page.open_id_photo_requested.connect(self._open_photo_in_studio)
+        return page
 
-            page = AiStudioPage(self._core, self._palette, self)
-            page.toast_requested.connect(self.show_toast)
-            page.history_changed.connect(self._on_history_changed)
-            page.models_changed.connect(self._on_ai_models_changed)
-        elif page_id == "watch":
-            from app.ui.pages.watch_page import WatchPage
+    def _create_id_photo_page(self) -> QWidget:
+        from app.ui.pages.id_photo_page import IdPhotoPage
 
-            page = WatchPage(self._core, self._palette, self)
-            if self._watch_session_entries:
-                page.seed_feed_entries(self._watch_session_entries)
-            page.toast_requested.connect(self.show_toast)
-            page.watch_status_changed.connect(self._sync_watch_indicators)
-        elif page_id == "history":
-            from app.ui.pages.history_page import HistoryPage
+        page = IdPhotoPage(self._core, self._palette, self)
+        page.toast_requested.connect(self.show_toast)
+        page.history_changed.connect(self._on_history_changed)
+        return page
 
-            page = HistoryPage(self._palette, self)
-            page.toast_requested.connect(self.show_toast)
-            page.count_changed.connect(
-                lambda n: self._sidebar.set_badge("history", str(n) if n > 0 else "")
-            )
-        elif page_id == "help":
-            from app.ui.pages.help_page import HelpPage
+    def _create_ai_tools_page(self) -> QWidget:
+        from app.ui.pages.ai_studio_page import AiStudioPage
 
-            page = HelpPage(self._palette, self)
-            page.navigate_requested.connect(self.navigate_to)
-        elif page_id == "settings":
-            from app.ui.pages.settings_page import SettingsPage
+        page = AiStudioPage(self._core, self._palette, self)
+        page.toast_requested.connect(self.show_toast)
+        page.history_changed.connect(self._on_history_changed)
+        page.models_changed.connect(self._on_ai_models_changed)
+        return page
 
-            page = SettingsPage(self._core, self._palette, self)
-            page.theme_changed.connect(lambda mode: self._apply_theme(mode, persist=True))
-            page.mica_changed.connect(self._on_mica_toggled)
-            page.toast_requested.connect(self.show_toast)
-            page.storage_cleaned.connect(self._on_history_changed)
-            page.sync_theme_pref(self._theme_pref)
-        else:
-            from app.ui.pages.upcoming_page import UPCOMING_MODULES, UpcomingModulePage
+    def _create_watch_page(self) -> QWidget:
+        from app.ui.pages.watch_page import WatchPage
 
-            spec = UPCOMING_MODULES.get(page_id)
-            if spec is not None:
-                page = UpcomingModulePage(spec, self._palette, self)
-                page.navigate_requested.connect(self.navigate_to)
+        page = WatchPage(self._core, self._palette, self)
+        if self._watch_session_entries:
+            page.seed_feed_entries(self._watch_session_entries)
+        page.toast_requested.connect(self.show_toast)
+        page.watch_status_changed.connect(self._sync_watch_indicators)
+        return page
 
-        if page is not None:
-            if hasattr(page, "apply_theme"):
-                page.apply_theme(self._palette)  # type: ignore[attr-defined]
-            self._add_page(page_id, page)
+    def _create_history_page(self) -> QWidget:
+        from app.ui.pages.history_page import HistoryPage
+
+        page = HistoryPage(self._palette, self)
+        page.toast_requested.connect(self.show_toast)
+        page.count_changed.connect(lambda n: self._sidebar.set_badge("history", str(n) if n > 0 else ""))
+        return page
+
+    def _create_print_layouts_page(self) -> QWidget:
+        from app.ui.pages.print_page import PrintPage
+
+        page = PrintPage(self._palette, self)
+        page.toast_requested.connect(self.show_toast)
+        return page
+
+    def _create_help_page(self) -> QWidget:
+        from app.ui.pages.help_page import HelpPage
+
+        page = HelpPage(self._palette, self)
+        page.navigate_requested.connect(self.navigate_to)
+        return page
+
+    def _create_settings_page(self) -> QWidget:
+        from app.ui.pages.settings_page import SettingsPage
+
+        page = SettingsPage(self._core, self._palette, self)
+        page.theme_changed.connect(lambda mode: self._apply_theme(mode, persist=True))
+        page.mica_changed.connect(self._on_mica_toggled)
+        page.toast_requested.connect(self.show_toast)
+        page.storage_cleaned.connect(self._on_history_changed)
+        page.sync_theme_pref(self._theme_pref)
         return page
 
     @property
@@ -501,6 +535,8 @@ class CopyShiftMainWindow(QMainWindow):
                 and not self.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
             ):
                 self.showMaximized()
+            QTimer.singleShot(0, self._maybe_warn_risky_output_disk)
+            QTimer.singleShot(0, self._maybe_show_whats_new)
         self._sync_responsive_sidebar()
         prev_mica = self._mica_active
         mica_active = apply_windows_dwm_style(
@@ -521,6 +557,46 @@ class CopyShiftMainWindow(QMainWindow):
                         mica_active=self._mica_active,
                     )
                 )
+
+    def _ui_quiet_mode(self) -> bool:
+        """Startup popups (WhatsNew, disk warnings) must not run in headless tests."""
+        return os.environ.get("QT_QPA_PLATFORM") == "offscreen" or self.testAttribute(
+            Qt.WidgetAttribute.WA_DontShowOnScreen
+        )
+
+    def _maybe_show_whats_new(self) -> None:
+        """Show «Что нового» once per version (only after the version bump)."""
+        if self._ui_quiet_mode():
+            return
+        items = get_whats_new(APP_VERSION)
+        if not items or get_last_seen_version() == APP_VERSION:
+            return
+        dlg = WhatsNewDialog(APP_VERSION, items, self)
+        dlg.exec()
+        set_last_seen_version(APP_VERSION)
+
+    def _maybe_warn_risky_output_disk(self) -> None:
+        """Warn once when the output folder lives on FAT32/exFAT (4 GB limit, slow)."""
+        if self._ui_quiet_mode() or get_fat_warning_dismissed():
+            return
+        try:
+            if not is_risky_filesystem(get_output_dir()):
+                return
+        except Exception:
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle("Папка результатов на FAT32/exFAT")
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setText("Папка результатов находится на FAT32 или exFAT.")
+        box.setInformativeText(
+            "На FAT32 отдельный файл не может быть больше 4 ГБ, а запись идёт медленнее.\n"
+            "Лучше выбрать другую папку: Настройки → Папка результатов."
+        )
+        never = QCheckBox("Больше не показывать")
+        box.setCheckBox(never)
+        box.exec()
+        if never.isChecked():
+            set_fat_warning_dismissed(True)
 
     def show_toast(self, text: str, kind: str = "info") -> None:
         self._toast.show_message(text, kind=kind)

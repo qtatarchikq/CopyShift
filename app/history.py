@@ -5,7 +5,7 @@ import json
 import os
 import shutil
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 
@@ -164,6 +164,82 @@ def list_history(limit: int = MAX_HISTORY_ENTRIES) -> List[HistoryEntry]:
         except Exception:
             continue
     return entries
+
+
+def history_entry_format(entry: HistoryEntry) -> str:
+    """Normalized output extension of a record (``""`` when it cannot be derived).
+
+    ZIP bundles that have no ``primary_artifact`` are reported as ``"zip"`` so the
+    format filter can find them.
+    """
+    if entry.primary_artifact is not None:
+        return entry.primary_artifact.ext.strip().lower().lstrip(".")
+    if entry.zip_url:
+        return "zip"
+    return ""
+
+
+_SOURCE_SEARCH_ALIASES: Dict[str, str] = {
+    # Russian labels shown in the UI, so a Russian query still finds the record.
+    "manual": "manual ручной вручную",
+    "watch": "watch авто автопапка",
+}
+
+
+def filter_history_entries(
+    entries: List[HistoryEntry],
+    *,
+    query: str = "",
+    status: str = "all",
+    fmt: str = "all",
+    days: int = 0,
+    now: Optional[datetime] = None,
+) -> List[HistoryEntry]:
+    """Return history records matching a free-text query, outcome, format and age.
+
+    Pure in-memory helper behind the «История заказов» filter bar: never touches
+    disk and preserves the incoming order.  ``timestamp`` records that cannot be
+    parsed (or compared) are kept while a period filter is active — a broken
+    record must not silently disappear from the journal.
+    """
+    query_fold = query.strip().casefold()
+    status_key = status.strip().lower()
+    fmt_key = fmt.strip().lower().lstrip(".")
+    cut_off = (now or datetime.now()) - timedelta(days=days) if days > 0 else None
+
+    result: List[HistoryEntry] = []
+    for entry in entries:
+        if status_key == "success":
+            if not (entry.completed_files > 0 and entry.failed_files == 0):
+                continue
+        elif status_key == "errors":
+            if entry.failed_files <= 0:
+                continue
+
+        if fmt_key and fmt_key != "all" and history_entry_format(entry) != fmt_key:
+            continue
+
+        if query_fold:
+            haystack = " ".join(
+                (
+                    entry.title,
+                    entry.preset_label,
+                    _SOURCE_SEARCH_ALIASES.get(entry.source, entry.source),
+                )
+            ).casefold()
+            if query_fold not in haystack:
+                continue
+
+        if cut_off is not None:
+            try:
+                too_old = datetime.fromisoformat(entry.timestamp) < cut_off
+            except (TypeError, ValueError):
+                too_old = False
+            if too_old:
+                continue
+
+        result.append(entry)
+    return result
 
 
 def get_history_output_dir(job_id: str) -> Optional[Path]:

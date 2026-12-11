@@ -371,6 +371,43 @@ def is_model_installed(model_id: str) -> bool:
         return False
 
 
+def missing_model_message(model_id: str) -> str:
+    """
+    Build a human-readable Russian explanation for a missing local ONNX model.
+
+    Used instead of raw ONNX Runtime / FileNotFoundError traces when weights are not installed:
+    tells which model is missing, where its file is expected and how to install it.
+    """
+    key = (model_id or "").strip()
+    try:
+        meta: Optional[Dict[str, Any]] = get_model_meta(key)
+    except (ValueError, KeyError):
+        meta = None
+
+    if meta is None:
+        name = key or str(model_id)
+        return (
+            f"Модель «{name}» не установлена.\n"
+            "Модель с таким идентификатором отсутствует в каталоге CopyShift.\n"
+            "Нажмите «Скачать модель» на странице «ИИ-обработка»."
+        )
+
+    name = str(meta.get("name") or meta.get("short_name") or key)
+    expected_path = get_model_path(key)
+    bundled_path = get_bundled_model_path(key)
+    lines = [f"Модель «{name}» не установлена."]
+    if bundled_path is not None:
+        lines.append(f"Ожидаемый файл: {expected_path}")
+        lines.append(f"Предустановленная копия: {bundled_path}")
+    else:
+        lines.append(f"Ожидаемый файл: {expected_path}")
+    download_url = str(meta.get("download_url") or meta.get("url") or "").strip()
+    if download_url:
+        lines.append(f"Скачать: {download_url}")
+    lines.append("Нажмите «Скачать модель» на странице «ИИ-обработка».")
+    return "\n".join(lines)
+
+
 def list_ai_models(category: Optional[str] = None) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     for mid, meta in AI_MODELS.items():
@@ -596,18 +633,26 @@ def get_onnx_session(
     on_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
     cancel_event: Optional[threading.Event] = None,
 ) -> Any:
-    """Get or load the single active CPU ONNX InferenceSession (evicting any previous model to save RAM)."""
+    """Get or load the single active CPU ONNX InferenceSession (evicting any previous model to save RAM).
+
+    Raises RuntimeError with a human-readable diagnostic when the model file is not installed.
+    """
     global _ACTIVE_SESSION, _ACTIVE_MODEL_ID
     if not is_onnx_available():
         raise RuntimeError("Движок ONNX Runtime не установлен в этой сборке.")
 
     mid = resolve_model_id(model_id)
+    if not get_model_path(mid).is_file():
+        # Friendly diagnostics instead of a raw ONNX Runtime / FileNotFoundError trace.
+        raise RuntimeError(missing_model_message(mid))
+
     if not is_model_installed(mid):
+        # Weight file exists but is incomplete/corrupted: let the downloader replace it.
         download_ai_model(mid, on_progress=on_progress, cancel_event=cancel_event)
+        if not is_model_installed(mid):
+            raise RuntimeError(missing_model_message(mid))
 
     model_path = get_model_path(mid)
-    if not model_path.is_file():
-        raise FileNotFoundError(f"ИИ-модель {mid} не найдена на диске.")
 
     if cancel_event is not None and cancel_event.is_set():
         raise InterruptedError("Загрузка ИИ-модели отменена пользователем.")

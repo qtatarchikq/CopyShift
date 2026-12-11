@@ -37,8 +37,7 @@ NAV_ITEMS: List[NavItemSpec] = [
     NavItemSpec("ai_tools", "ИИ-обработка", "ai_tools", "work"),
     NavItemSpec("watch", "Автопапка", "watch", "work"),
     NavItemSpec("history", "История заказов", "history", "work"),
-    NavItemSpec("pdf_tools", "PDF-инструменты", "pdf_tools", "upcoming", upcoming=True),
-    NavItemSpec("print_layouts", "Макеты печати", "print_layout", "upcoming", upcoming=True),
+    NavItemSpec("print_layouts", "Печать", "print_layout", "work"),
     NavItemSpec("help", "Инструкция", "help", "system"),
     NavItemSpec("settings", "Настройки", "settings", "system"),
 ]
@@ -183,6 +182,7 @@ class NavigationSidebar(QFrame):
 
         self._soon_hdr = QLabel("В РАЗРАБОТКЕ")
         self._soon_hdr.setObjectName("NavSectionHeader")
+        self._soon_hdr.setVisible(any(spec.group == "upcoming" for spec in NAV_ITEMS))
         root.addWidget(self._soon_hdr)
 
         for spec in NAV_ITEMS:

@@ -16,6 +16,7 @@ from app.converters.images import (
     MM_TO_PT,
     enhance_bw_scan,
     flatten_to_rgb,
+    save_with_target_size,
 )
 from app.models import ConversionOptions
 
@@ -223,19 +224,26 @@ def _save_rendered_page(
             }
             if options.quality >= 90 and save_img.mode == "RGB":
                 jpg_kwargs["subsampling"] = 0
-            save_img.save(out_path, **jpg_kwargs)
+            if options.target_kb > 0:
+                save_with_target_size(save_img, out_path, "jpg", options.target_kb, jpg_kwargs)
+            else:
+                save_img.save(out_path, **jpg_kwargs)
         elif fmt == "png":
             # ``optimize=True`` is a brute-force filter search: ~4-5x slower for the
             # same output size, so rely on the zlib level alone.
             img.save(out_path, format="PNG", optimize=False, compress_level=6, dpi=dpi_tuple)
         elif fmt == "webp":
-            img.save(
-                out_path,
-                format="WEBP",
-                quality=options.quality,
-                method=3,
-                lossless=(options.quality == 100),
-            )
+            webp_kwargs: Dict[str, Any] = {
+                "format": "WEBP",
+                "quality": options.quality,
+                "method": 3,
+                "lossless": (options.quality == 100),
+            }
+            if options.target_kb > 0:
+                webp_kwargs["lossless"] = False
+                save_with_target_size(img, out_path, "webp", options.target_kb, webp_kwargs)
+            else:
+                img.save(out_path, **webp_kwargs)
         elif fmt == "tiff":
             img.save(out_path, format="TIFF", compression="tiff_deflate", dpi=dpi_tuple)
         else:

@@ -142,6 +142,39 @@ class AiStudioPage(QWidget):
         tb_lay.addWidget(self._engine_pill)
         root.addWidget(top_bar)
 
+        # ---- Missing AI models diagnostic banner (hidden when everything is installed) ----
+        self._missing_models_wrap = QWidget()
+        mb_wrap_lay = QVBoxLayout(self._missing_models_wrap)
+        mb_wrap_lay.setContentsMargins(18, 10, 18, 0)
+        mb_wrap_lay.setSpacing(0)
+
+        self._missing_models_banner = QFrame()
+        self._missing_models_banner.setObjectName("Card")
+        mb_lay = QHBoxLayout(self._missing_models_banner)
+        mb_lay.setContentsMargins(16, 12, 16, 12)
+        mb_lay.setSpacing(12)
+
+        mb_col = QVBoxLayout()
+        mb_col.setSpacing(3)
+        mb_title = QLabel("ИИ-модели не установлены")
+        mb_title.setObjectName("SectionTitle")
+        self._missing_models_names_lbl = QLabel("")
+        self._missing_models_names_lbl.setObjectName("MutedLabel")
+        self._missing_models_names_lbl.setWordWrap(True)
+        mb_col.addWidget(mb_title)
+        mb_col.addWidget(self._missing_models_names_lbl)
+
+        self._missing_models_btn = QPushButton("Открыть папку моделей")
+        self._missing_models_btn.setObjectName("SecondaryBtn")
+        self._missing_models_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._missing_models_btn.clicked.connect(self._open_models_folder)
+
+        mb_lay.addLayout(mb_col, 1)
+        mb_lay.addWidget(self._missing_models_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        mb_wrap_lay.addWidget(self._missing_models_banner)
+        self._missing_models_wrap.setVisible(False)
+        root.addWidget(self._missing_models_wrap)
+
         # ---- Main content stack: [0] Studio Split (bg/scan/upscale) | [1] Models Manager ----
         self._main_stack = QStackedWidget()
         self._main_stack.addWidget(self._build_studio_split())
@@ -752,6 +785,7 @@ class AiStudioPage(QWidget):
 
     def refresh_models_ui(self) -> None:
         st = get_ai_models_status()
+        self._refresh_missing_models_banner(st)
         inst = st["installed_count"]
         tot = st["total_count"]
         size_txt = format_bytes(st["total_installed_bytes"])
@@ -877,6 +911,22 @@ class AiStudioPage(QWidget):
 
         if hasattr(self, "_mgr_host"):
             self._mgr_host.adjustSize()
+
+    def _refresh_missing_models_banner(self, st: Dict[str, Any]) -> None:
+        """Show a friendly banner with the names of missing AI models (hidden when all are installed)."""
+        missing = [
+            str(m.get("short_name") or m.get("name") or m.get("id") or "")
+            for m in st.get("models", [])
+            if not m.get("installed")
+        ]
+        missing = [name for name in missing if name]
+        if not missing:
+            self._missing_models_wrap.setVisible(False)
+            return
+        self._missing_models_names_lbl.setText(
+            f"Отсутствуют: {', '.join(missing)}. Скачайте нужные модели на вкладке «Модели ONNX»."
+        )
+        self._missing_models_wrap.setVisible(True)
 
     def _populate_combo(self, combo: QComboBox, category: str, default_id: str) -> None:
         cur = combo.currentData() or default_id

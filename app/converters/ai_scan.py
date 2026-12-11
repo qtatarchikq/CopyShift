@@ -453,7 +453,8 @@ def save_scan_image_file(
 
     if fmt == "png":
         out_path = out_dir / f"{stem}_scan.png"
-        img.save(out_path, format="PNG", optimize=True, compress_level=6, dpi=(300, 300))
+        # ``optimize=True`` only brute-forces row filters (≈4x slower, same size).
+        img.save(out_path, format="PNG", optimize=False, compress_level=6, dpi=(300, 300))
         return out_path
 
     out_path = out_dir / f"{stem}_scan.jpg"

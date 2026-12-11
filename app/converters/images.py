@@ -411,6 +411,73 @@ def _has_alpha_channel(img: Image.Image) -> bool:
     return img.mode in ("RGBA", "LA", "PA", "RGBa") or (img.mode == "P" and "transparency" in img.info)
 
 
+def save_with_target_size(
+    img: Image.Image,
+    out_path: Path,
+    fmt: str,
+    target_kb: int,
+    save_kwargs: Dict[str, Any],
+) -> None:
+    """Write a JPEG/WebP image at or below ``target_kb`` using binary search over quality.
+
+    Probes are encoded in memory so the final file is written exactly once; the
+    quality floor of 35 keeps the result readable while the search stays O(log n).
+    """
+    target_bytes = max(1024, int(target_kb) * 1024)
+    fmt_upper = "JPEG" if fmt in ("jpg", "jpeg") else "WEBP"
+    kwargs = {k: v for k, v in save_kwargs.items() if k not in ("format", "quality", "subsampling")}
+
+    def _probe(probe_img: Image.Image, quality: int) -> bytes:
+        probe_kwargs = dict(kwargs)
+        if fmt_upper == "JPEG":
+            probe_kwargs["subsampling"] = 0 if quality >= 90 else 2
+        buf = io.BytesIO()
+        try:
+            probe_img.save(buf, format=fmt_upper, quality=quality, **probe_kwargs)
+            return buf.getvalue()
+        finally:
+            buf.close()
+
+    hi = max(35, min(95, int(save_kwargs.get("quality", 92))))
+    lo = 35
+    best: Optional[bytes] = None
+    while lo <= hi:
+        q = (lo + hi) // 2
+        data = _probe(img, q)
+        if len(data) <= target_bytes:
+            best = data
+            lo = q + 1
+        else:
+            hi = q - 1
+    if best is None:
+        # Very large photos can exceed the cap even at the quality floor: shrink
+        # proportionally until the encoded size fits, then fall back to q=35.
+        work = img
+        try:
+            for _ in range(4):
+                data = _probe(work, 75)
+                if len(data) <= target_bytes:
+                    best = data
+                    break
+                ratio = (target_bytes / max(1, len(data))) ** 0.5 * 0.97
+                new_size = (
+                    max(16, int(work.width * ratio)),
+                    max(16, int(work.height * ratio)),
+                )
+                if new_size[0] >= work.width and new_size[1] >= work.height:
+                    new_size = (max(16, work.width - 1), max(16, work.height - 1))
+                resized = work.resize(new_size, Image.Resampling.LANCZOS)
+                if work is not img:
+                    work.close()
+                work = resized
+            if best is None:
+                best = _probe(work, 35)
+        finally:
+            if work is not img:
+                work.close()
+    out_path.write_bytes(best)
+
+
 def convert_image_file(
     src_path: Path,
     out_dir: Path,
@@ -480,7 +547,10 @@ def convert_image_file(
                 safe_icc = _compatible_icc_profile(icc_bytes, out_img.mode)
                 if safe_icc:
                     save_kwargs["icc_profile"] = safe_icc
-            out_img.save(out_path, **save_kwargs)
+            if options.target_kb > 0:
+                save_with_target_size(out_img, out_path, "jpg", options.target_kb, save_kwargs)
+            else:
+                out_img.save(out_path, **save_kwargs)
             return [out_path], "Pillow (JPEG)"
 
         if fmt == "png":
@@ -532,7 +602,11 @@ def convert_image_file(
                 safe_icc = _compatible_icc_profile(icc_bytes, out_img.mode)
                 if safe_icc:
                     webp_kwargs["icc_profile"] = safe_icc
-            out_img.save(out_path, **webp_kwargs)
+            if options.target_kb > 0:
+                webp_kwargs["lossless"] = False
+                save_with_target_size(out_img, out_path, "webp", options.target_kb, webp_kwargs)
+            else:
+                out_img.save(out_path, **webp_kwargs)
             return [out_path], "Pillow (WebP)"
 
         if fmt == "tiff":

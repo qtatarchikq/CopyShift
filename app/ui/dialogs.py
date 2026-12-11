@@ -30,7 +30,9 @@ from app.converters.id_photo import generate_calibration_test_pdf, get_sheet_spe
 from app.converters.images import load_image
 from app.converters.pdf_tools import _get_pymupdf, release_pdf_memory
 from app.services import copy_artifact_to_dest, format_bytes, open_path_in_os, reveal_in_explorer
+from app.ui.icons import svg_pixmap
 from app.ui.print_service import print_calibration_test_sheet
+from app.ui.theme import get_palette
 from app.ui.widgets import pil_to_qpixmap
 from app.ui.win_dwm import apply_windows_dwm_style
 
@@ -712,3 +714,99 @@ class PrinterCalibrationDialog(QDialog):
 
     def get_scale(self) -> tuple[float, float]:
         return round(self._spn_sx.value() / 100.0, 5), round(self._spn_sy.value() / 100.0, 5)
+
+
+class WhatsNewDialog(QDialog):
+    """Release-notes dialog («Что нового») listing the highlights of one version."""
+
+    def __init__(
+        self,
+        version: str,
+        items: list[tuple[str, str]],
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self._dark = _is_parent_dark(parent)
+        self._version = version
+        self._items: list[tuple[str, str]] = list(items)
+        palette = getattr(parent, "_palette", None)
+        if palette is None:
+            palette = get_palette("dark" if self._dark else "light")
+
+        self.setWindowTitle(f"Что нового в CopyShift {version}")
+        self.setMinimumSize(520, 400)
+        self.resize(600, 600)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 16, 18, 16)
+        root.setSpacing(12)
+
+        header = QHBoxLayout()
+        header.setSpacing(10)
+        icon_lbl = QLabel()
+        icon_lbl.setPixmap(svg_pixmap("star", color=palette.accent, size=26, accent=palette.accent))
+        icon_lbl.setFixedSize(28, 28)
+        icon_lbl.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
+        header.addWidget(icon_lbl, 0)
+
+        header_text = QVBoxLayout()
+        header_text.setSpacing(2)
+        title = QLabel(f"Что нового в CopyShift {version}")
+        title.setStyleSheet("font-size: 16px; font-weight: 700;")
+        subtitle = QLabel("Ключевые изменения этого обновления")
+        subtitle.setObjectName("MutedLabel")
+        header_text.addWidget(title)
+        header_text.addWidget(subtitle)
+        header.addLayout(header_text, 1)
+        root.addLayout(header)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        body = QWidget()
+        body_lay = QVBoxLayout(body)
+        body_lay.setContentsMargins(0, 0, 0, 0)
+        body_lay.setSpacing(8)
+        if self._items:
+            for item_title, item_desc in self._items:
+                card = QFrame()
+                card.setObjectName("Card")
+                card_lay = QVBoxLayout(card)
+                card_lay.setContentsMargins(14, 10, 14, 10)
+                card_lay.setSpacing(3)
+
+                item_lbl = QLabel(item_title)
+                item_lbl.setObjectName("SectionTitle")
+                item_lbl.setWordWrap(True)
+
+                desc_lbl = QLabel(item_desc)
+                desc_lbl.setObjectName("MutedLabel")
+                desc_lbl.setWordWrap(True)
+
+                card_lay.addWidget(item_lbl)
+                card_lay.addWidget(desc_lbl)
+                body_lay.addWidget(card)
+        else:
+            empty_lbl = QLabel("Для этой версии нет новых возможностей.")
+            empty_lbl.setObjectName("MutedLabel")
+            empty_lbl.setWordWrap(True)
+            body_lay.addWidget(empty_lbl)
+        body_lay.addStretch(1)
+        scroll.setWidget(body)
+        root.addWidget(scroll, 1)
+
+        footer = QHBoxLayout()
+        footer.addStretch(1)
+        ok_btn = QPushButton("Понятно")
+        ok_btn.setObjectName("PrimaryBtn")
+        ok_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        ok_btn.setDefault(True)
+        ok_btn.clicked.connect(self.accept)
+        footer.addWidget(ok_btn)
+        root.addLayout(footer)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        apply_windows_dwm_style(self, dark_mode=self._dark)

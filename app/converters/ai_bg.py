@@ -347,7 +347,8 @@ def remove_background_to_file(
             )
         else:
             out_path = out_dir / f"{stem}_nobg.png"
-            res.save(out_path, format="PNG", optimize=True, compress_level=6, dpi=(300, 300))
+            # ``optimize=True`` only brute-forces row filters (≈4x slower, same size).
+            res.save(out_path, format="PNG", optimize=False, compress_level=6, dpi=(300, 300))
     finally:
         res.close()
 

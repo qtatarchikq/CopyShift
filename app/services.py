@@ -514,6 +514,48 @@ def resolve_artifact_path(output_dir: str | Path, rel_path: str) -> Optional[Pat
         return None
 
 
+def _new_conversion_job(files: Sequence[QueuedFile]) -> JobStatus:
+    """Build the queued job descriptor for a manual conversion batch (no side effects)."""
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    job_id = f"{stamp}_{uuid.uuid4().hex[:6]}"
+    return JobStatus(job_id=job_id, status="queued", total_files=len(files))
+
+
+def _build_batch_inputs(
+    files: Sequence[QueuedFile],
+) -> Tuple[List[Tuple[str, Path, str]], Dict[str, FileOverride]]:
+    """Flatten queued files into router inputs plus per-file format/rotation/page-range overrides."""
+    files_map: List[Tuple[str, Path, str]] = []
+    overrides: Dict[str, FileOverride] = {}
+    for qf in files:
+        files_map.append((qf.id, qf.path, qf.original_name))
+        if qf.rotation or qf.target_override or qf.page_range.strip():
+            overrides[qf.id] = FileOverride(
+                file_id=qf.id,
+                target_format=qf.target_override,
+                rotation=qf.rotation if qf.rotation in (0, 90, 180, 270) else 0,  # type: ignore[arg-type]
+                page_range=qf.page_range.strip() or None,
+            )
+    return files_map, overrides
+
+
+def _make_history_recorder(
+    preset_label: str,
+) -> Tuple[Callable[[JobStatus], None], List[Optional[HistoryEntry]]]:
+    """Return the on_before_finish hook plus its one-slot holder for the written history entry."""
+    recorded: List[Optional[HistoryEntry]] = [None]
+
+    def _before_finish(j: JobStatus) -> None:
+        if j.completed_files > 0:
+            recorded[0] = record_job_history(
+                j,
+                source="manual",
+                preset_label=preset_label,
+            )
+
+    return _before_finish, recorded
+
+
 class CopyShiftCore:
     """Central pure-Python controller shared by the native PySide6 UI and automated tests."""
 
@@ -606,35 +648,9 @@ class CopyShiftCore:
         cancel_event: Optional[threading.Event] = None,
     ) -> Tuple[JobStatus, Optional[HistoryEntry]]:
         """Run a batch conversion synchronously (call from QThread worker in UI)."""
-        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        job_id = f"{stamp}_{uuid.uuid4().hex[:6]}"
-        job = JobStatus(
-            job_id=job_id,
-            status="queued",
-            total_files=len(files),
-        )
-
-        files_map: List[Tuple[str, Path, str]] = []
-        overrides: Dict[str, FileOverride] = {}
-        for qf in files:
-            files_map.append((qf.id, qf.path, qf.original_name))
-            if qf.rotation or qf.target_override or qf.page_range.strip():
-                overrides[qf.id] = FileOverride(
-                    file_id=qf.id,
-                    target_format=qf.target_override,
-                    rotation=qf.rotation if qf.rotation in (0, 90, 180, 270) else 0,  # type: ignore[arg-type]
-                    page_range=qf.page_range.strip() or None,
-                )
-
-        recorded_holder: List[Optional[HistoryEntry]] = [None]
-
-        def _before_finish(j: JobStatus) -> None:
-            if j.completed_files > 0:
-                recorded_holder[0] = record_job_history(
-                    j,
-                    source="manual",
-                    preset_label=preset_label,
-                )
+        job = _new_conversion_job(files)
+        files_map, overrides = _build_batch_inputs(files)
+        on_before_finish, recorded = _make_history_recorder(preset_label)
 
         result_job = run_batch_job(
             job=job,
@@ -642,10 +658,10 @@ class CopyShiftCore:
             options=options,
             overrides=overrides,
             on_update=on_update,
-            on_before_finish=_before_finish,
+            on_before_finish=on_before_finish,
             cancel_event=cancel_event,
         )
-        return result_job, recorded_holder[0]
+        return result_job, recorded[0]
 
     def get_or_create_ai_cutout(
         self,
@@ -826,7 +842,7 @@ class CopyShiftCore:
             for p in output_paths:
                 if p.is_file():
                     zf.write(p, arcname=p.name)
-        return zip_path, f"/api/jobs/{job_id}/zip"
+        return zip_path, zip_path.name
 
     def _record_ai_batch(
         self,
@@ -850,7 +866,7 @@ class CopyShiftCore:
                     rel_path=rel,
                     size_bytes=p.stat().st_size if p.is_file() else 0,
                     ext=p.suffix.lower().lstrip("."),
-                    download_url=f"/api/jobs/{job_id}/file/{rel}",
+                    download_url=rel,
                 )
             )
 
