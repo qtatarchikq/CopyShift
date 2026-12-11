@@ -52,8 +52,9 @@ app/paths.py · app/formats.py · app/settings_store.py · app/presets.py  (со
 | `app/converters/ai_*.py` | ~2600 | модели ONNX (реестр/сессии/скачивание), bg, scan, upscale, ГОСТ-лицо |
 | `app/ui/main_window.py` | 615 | безрамочное окно, Mica, ленивая регистрация страниц |
 | `app/ui/theme.py` | 1053 | палитра + `build_stylesheet` (870 строк одной функцией) |
-| `app/ui/widgets.py` | 836 | самописные контролы + PIL↔Qt хелперы |
-| `app/ui/pages/*` | ~8500 | 7 страниц + переиспользуемые полотна/виджеты |
+| `app/ui/widgets.py` | 858 | самописные контролы + PIL↔Qt хелперы + `start_worker_thread` |
+| `app/ui/result_actions.py` | 66 | общие действия с результатом: «Сохранить как…» / «Сохранить все в папку» |
+| `app/ui/pages/*` | ~8400 | 7 страниц + переиспользуемые полотна/виджеты |
 | `app/history.py` | 209 | журнал смены (история) |
 | `app/watcher.py` | 513 | автопапка |
 | `app/updater.py` | 859 | обновления |
@@ -70,7 +71,11 @@ app/paths.py · app/formats.py · app/settings_store.py · app/presets.py  (со
 2. **Сервис**: `CopyShiftCore` — единственная точка входа для UI и тестов; поля `queue`, `watch_service`,
    `update_service`; методы возвращают дата-классы из `models.py`.
 3. **Потоки**: тяжёлые операции только в `QThread`/`ThreadPoolExecutor`; UI-поток не блокируется;
-   `safe_stop_thread` + `is_thread_running` из `widgets.py` в `shutdown()`.
+   старт воркера — `start_worker_thread(owner, worker, terminal_signals, on_thread_finished=…)`
+   из `widgets.py` (moveToThread + quit/deleteLater на терминальных сигналах);
+   остановка в `shutdown()` — `safe_stop_thread` + `is_thread_running`.
+   Действия с результатом — `app/ui/result_actions.py` (`save_file_via_dialog`,
+   `save_files_into_folder`), не дублировать QFileDialog в страницах.
 4. **Файлы состояния** (формат менять только с миграцией): `%APPDATA%\CopyShift\settings.json`,
    `history.json`, `window_state`, `.bak`-резерв. `HistoryEntry.zip_url`, `OutputArtifact.download_url`
    сериализуются — переименование полей = миграция + `app/history.py:56-85`.
@@ -151,3 +156,15 @@ $env:QT_QPA_PLATFORM='offscreen'; $env:PYTHONPATH='.'; $env:PYTHONUTF8='1'
   сохраняет порядок перетаскивания/выбора — результаты собираются в порядке отправки.
   Замер: 120 файлов (80 JPG + 20 PDF + 20 PNG) — 1124 мс последовательно → **360 мс** (×3.1),
   порядок и 120/120 превью сохранены; Test 15b в `tests/test_conversions.py`.
+
+## 11. Рефакторинг без изменения поведения (2.3.8)
+
+- **Разгрузка `config.py`:** пути → `app/paths.py`, файл настроек → `app/settings_store.py`
+  (путь резолвится через `import app.config` на каждый вызов — тестовая изоляция сохранена),
+  пресеты → `app/presets.py`, форматы/матрица конвертаций → `app/formats.py`; `config.py` — фасад
+  с реэкспортом (per-file ignore `F401`). Публичные имена и формы `_CURRENT_OUTPUT_DIR`/`OUTPUT_DIR`
+  не изменились.
+- **QThread-обвязка:** вместо 5 одинаковых копий `QThread`+`moveToThread`+`quit`/`deleteLater`
+  (convert_page ×2, ai_studio, id_photo ×4) используется `start_worker_thread()` из `widgets.py`.
+- **Действия с результатом:** «Сохранить как…»/«Сохранить все в папку» в convert/history/AI/IDPhoto
+  переведены на `app/ui/result_actions.py`; поведение (диалоги, тосты, копии) прежнее.

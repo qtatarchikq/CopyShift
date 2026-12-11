@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.config import IMAGE_INPUTS, get_id_print_config, get_output_dir, save_id_print_config
+from app.config import IMAGE_INPUTS, get_id_print_config, save_id_print_config
 from app.converters.ai_bg import (
     DEFAULT_BG_MODEL,
     get_ai_bg_status,
@@ -49,7 +49,6 @@ from app.models import IdPhotoGenerateRequest
 from app.services import (
     CopyShiftCore,
     IdPhotoBundleResult,
-    copy_artifact_to_dest,
     open_path_in_os,
     resolve_artifact_path,
 )
@@ -63,6 +62,7 @@ from app.ui.pages.id_photo_canvas import (
     _IdPrintRenderWorker,
 )
 from app.ui.print_service import print_id_photo_sheet
+from app.ui.result_actions import save_file_via_dialog
 from app.ui.theme import ThemePalette
 from app.ui.widgets import (
     ModernSlider,
@@ -71,6 +71,7 @@ from app.ui.widgets import (
     apply_soft_shadow,
     clear_layout,
     safe_stop_thread,
+    start_worker_thread,
 )
 
 
@@ -731,7 +732,6 @@ class IdPhotoPage(QWidget):
         cancel_ev = threading.Event()
         self._gost_cancel_ev = cancel_ev
 
-        thread = QThread(self)
         worker = _GostAutoFitWorker(
             self._src_path,
             rot,
@@ -740,19 +740,15 @@ class IdPhotoPage(QWidget):
             self._face_index,
             cancel_ev,
         )
-        worker.moveToThread(thread)
-        thread.started.connect(worker.run)
         worker.finished.connect(self._on_gost_finished)
         worker.failed.connect(self._on_gost_failed)
-        worker.finished.connect(thread.quit)
-        worker.failed.connect(thread.quit)
-        worker.finished.connect(worker.deleteLater)
-        worker.failed.connect(worker.deleteLater)
-        thread.finished.connect(lambda t=thread: self._clear_thread_ref("_gost_thread", "_gost_worker", t))
-        thread.finished.connect(thread.deleteLater)
-        self._gost_thread = thread
+        self._gost_thread = start_worker_thread(
+            self,
+            worker,
+            (worker.finished, worker.failed),
+            on_thread_finished=lambda t: self._clear_thread_ref("_gost_thread", "_gost_worker", t),
+        )
         self._gost_worker = worker
-        thread.start()
 
     def _on_gost_finished(
         self,
@@ -1154,22 +1150,17 @@ class IdPhotoPage(QWidget):
 
         cancel_ev = threading.Event()
         self._ai_cancel_ev = cancel_ev
-        thread = QThread(self)
         worker = _AiCutoutWorker(self._core, self._src_path, model_id, cancel_event=cancel_ev)
-        worker.moveToThread(thread)
-        thread.started.connect(worker.run)
         worker.progress.connect(self._on_ai_progress)
         worker.finished.connect(self._on_ai_finished)
         worker.failed.connect(self._on_ai_failed)
-        worker.finished.connect(thread.quit)
-        worker.failed.connect(thread.quit)
-        worker.finished.connect(worker.deleteLater)
-        worker.failed.connect(worker.deleteLater)
-        thread.finished.connect(lambda t=thread: self._clear_thread_ref("_ai_thread", "_ai_worker", t))
-        thread.finished.connect(thread.deleteLater)
-        self._ai_thread = thread
+        self._ai_thread = start_worker_thread(
+            self,
+            worker,
+            (worker.finished, worker.failed),
+            on_thread_finished=lambda t: self._clear_thread_ref("_ai_thread", "_ai_worker", t),
+        )
         self._ai_worker = worker
-        thread.start()
 
     def _on_ai_progress(self, status: Dict[str, Any]) -> None:
         pct = int(status.get("progress_pct") or 0)
@@ -1255,21 +1246,16 @@ class IdPhotoPage(QWidget):
         self._btn_generate.setEnabled(False)
         self._btn_generate.setText("Собираем 1:1…")
 
-        thread = QThread(self)
         worker = _IdGenerateWorker(self._core, self._src_path, req, self._nobg_path)
-        worker.moveToThread(thread)
-        thread.started.connect(worker.run)
         worker.finished.connect(self._on_generate_done)
         worker.failed.connect(self._on_generate_failed)
-        worker.finished.connect(thread.quit)
-        worker.failed.connect(thread.quit)
-        worker.finished.connect(worker.deleteLater)
-        worker.failed.connect(worker.deleteLater)
-        thread.finished.connect(lambda t=thread: self._clear_thread_ref("_gen_thread", "_gen_worker", t))
-        thread.finished.connect(thread.deleteLater)
-        self._gen_thread = thread
+        self._gen_thread = start_worker_thread(
+            self,
+            worker,
+            (worker.finished, worker.failed),
+            on_thread_finished=lambda t: self._clear_thread_ref("_gen_thread", "_gen_worker", t),
+        )
         self._gen_worker = worker
-        thread.start()
 
     # ==== Direct Native Windows 1:1 Print ====
     def _print_direct_1to1(self) -> None:
@@ -1284,21 +1270,16 @@ class IdPhotoPage(QWidget):
         self._btn_print_1to1.setEnabled(False)
         self._btn_print_1to1.setText("Подготовка…")
 
-        thread = QThread(self)
         worker = _IdPrintRenderWorker(self._src_path, req, self._nobg_path)
-        worker.moveToThread(thread)
-        thread.started.connect(worker.run)
         worker.finished.connect(self._on_print_render_ready)
         worker.failed.connect(self._on_print_render_failed)
-        worker.finished.connect(thread.quit)
-        worker.failed.connect(thread.quit)
-        worker.finished.connect(worker.deleteLater)
-        worker.failed.connect(worker.deleteLater)
-        thread.finished.connect(lambda t=thread: self._clear_thread_ref("_print_thread", "_print_worker", t))
-        thread.finished.connect(thread.deleteLater)
-        self._print_thread = thread
+        self._print_thread = start_worker_thread(
+            self,
+            worker,
+            (worker.finished, worker.failed),
+            on_thread_finished=lambda t: self._clear_thread_ref("_print_thread", "_print_worker", t),
+        )
         self._print_worker = worker
-        thread.start()
 
     def _on_print_render_ready(self, photo_img: Image.Image, layout: IdSheetLayout, req: IdPhotoGenerateRequest) -> None:
         self._print_busy = False
@@ -1387,15 +1368,11 @@ class IdPhotoPage(QWidget):
         p = self._primary_result_path()
         if not p:
             return
-        ext = p.suffix.lstrip(".")
-        filt = f"Файл .{ext.upper()} (*.{ext});;Все файлы (*.*)" if ext else "Все файлы (*.*)"
-        dest, _ = QFileDialog.getSaveFileName(self, "Сохранить лист фото", str(get_output_dir() / p.name), filt)
-        if dest:
-            try:
-                saved = copy_artifact_to_dest(p, Path(dest))
-                self.toast_requested.emit(f"Сохранено: {saved.name}", "success")
-            except OSError as exc:
-                self.toast_requested.emit(str(exc), "error")
+        saved, error = save_file_via_dialog(self, p, title="Сохранить лист фото")
+        if error:
+            self.toast_requested.emit(error, "error")
+        elif saved is not None:
+            self.toast_requested.emit(f"Сохранено: {saved.name}", "success")
 
     def apply_theme(self, palette: ThemePalette) -> None:
         self._palette = palette

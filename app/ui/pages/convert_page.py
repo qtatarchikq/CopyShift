@@ -36,13 +36,11 @@ from app.config import (
     add_custom_preset,
     delete_custom_preset,
     get_all_presets,
-    get_output_dir,
 )
 from app.models import ConversionOptions, HistoryEntry, JobStatus
 from app.services import (
     CopyShiftCore,
     QueuedFile,
-    copy_artifact_to_dest,
     format_bytes,
     open_path_in_os,
     resolve_artifact_path,
@@ -50,6 +48,7 @@ from app.services import (
 )
 from app.ui.dialogs import CustomPresetDialog, NativePreviewDialog
 from app.ui.icons import svg_icon, svg_pixmap
+from app.ui.result_actions import save_file_via_dialog, save_files_into_folder
 from app.ui.theme import ThemePalette
 from app.ui.widgets import (
     AmbientDropZone,
@@ -61,6 +60,7 @@ from app.ui.widgets import (
     clear_layout,
     is_thread_running,
     safe_stop_thread,
+    start_worker_thread,
 )
 
 PRIMARY_FORMATS: List[Tuple[str, str, str]] = [
@@ -1127,18 +1127,15 @@ class ConvertPage(QWidget):
             self._on_ingest_done(added, skipped)
             return
 
-        thread = QThread(self)
         worker = _IngestWorker(self._core, paths)
-        worker.moveToThread(thread)
-        thread.started.connect(worker.run)
         worker.finished.connect(self._on_ingest_done)
-        worker.finished.connect(thread.quit)
-        worker.finished.connect(worker.deleteLater)
-        thread.finished.connect(lambda t=thread: self._on_ingest_thread_done(t))
-        thread.finished.connect(thread.deleteLater)
-        self._ingest_thread = thread
+        self._ingest_thread = start_worker_thread(
+            self,
+            worker,
+            (worker.finished,),
+            on_thread_finished=self._on_ingest_thread_done,
+        )
         self._ingest_worker = worker
-        thread.start()
 
     def _on_ingest_thread_done(self, thread: QThread) -> None:
         if self._ingest_thread is thread:
@@ -1233,22 +1230,17 @@ class ConvertPage(QWidget):
         self._sync_ui_state()
 
         opts = self.build_options()
-        thread = QThread(self)
         worker = _ConvertWorker(self._core, queue, opts, self._active_preset_name, cancel_event=self._cancel_event)
-        worker.moveToThread(thread)
-        thread.started.connect(worker.run)
         worker.progress.connect(self._on_job_progress)
         worker.finished.connect(self._on_job_finished)
         worker.failed.connect(self._on_job_failed)
-        worker.finished.connect(thread.quit)
-        worker.failed.connect(thread.quit)
-        worker.finished.connect(worker.deleteLater)
-        worker.failed.connect(worker.deleteLater)
-        thread.finished.connect(lambda t=thread: self._on_worker_thread_done(t))
-        thread.finished.connect(thread.deleteLater)
-        self._worker_thread = thread
+        self._worker_thread = start_worker_thread(
+            self,
+            worker,
+            (worker.finished, worker.failed),
+            on_thread_finished=self._on_worker_thread_done,
+        )
         self._convert_worker = worker
-        thread.start()
 
     def _on_worker_thread_done(self, thread: QThread) -> None:
         if self._worker_thread is thread:
@@ -1430,32 +1422,19 @@ class ConvertPage(QWidget):
             self._save_all_artifacts(artifacts)
             return
         p = artifacts[0]
-        ext = p.suffix.lstrip(".")
-        filt = f"Файл .{ext.upper()} (*.{ext});;Все файлы (*.*)" if ext else "Все файлы (*.*)"
-        dest, _ = QFileDialog.getSaveFileName(self, "Сохранить файл на флешку или диск", str(get_output_dir() / p.name), filt)
-        if dest:
-            try:
-                saved = copy_artifact_to_dest(p, Path(dest))
-                self.toast_requested.emit(f"Сохранено: {saved.name}", "success")
-            except OSError as exc:
-                self.toast_requested.emit(f"Не удалось сохранить: {exc}", "error")
+        saved, error = save_file_via_dialog(self, p, title="Сохранить файл на флешку или диск")
+        if error:
+            self.toast_requested.emit(f"Не удалось сохранить: {error}", "error")
+        elif saved is not None:
+            self.toast_requested.emit(f"Сохранено: {saved.name}", "success")
 
     def _save_all_artifacts(self, artifacts: List[Path]) -> None:
         """Copy every result file (all pages of every input) into a user-chosen folder."""
         job = self._last_job
-        default_dir = job.output_dir if job and job.output_dir else str(get_output_dir())
-        dest_dir = QFileDialog.getExistingDirectory(self, "Сохранить все файлы в папку", default_dir)
-        if not dest_dir:
+        start_dir = Path(job.output_dir) if job and job.output_dir else None
+        saved, failed, cancelled = save_files_into_folder(self, artifacts, start_dir=start_dir)
+        if cancelled:
             return
-        target = Path(dest_dir)
-        saved = 0
-        failed = 0
-        for p in artifacts:
-            try:
-                copy_artifact_to_dest(p, target / p.name)
-                saved += 1
-            except OSError:
-                failed += 1
         if failed:
             self.toast_requested.emit(f"Сохранено {saved} файл(ов), ошибок: {failed}", "warning")
         else:

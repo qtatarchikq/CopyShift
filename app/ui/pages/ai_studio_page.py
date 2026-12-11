@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.config import IMAGE_INPUTS, get_output_dir
+from app.config import IMAGE_INPUTS
 from app.converters.ai_models import (
     AI_MODEL_CATEGORIES,
     AI_MODELS_DIR,
@@ -46,7 +46,6 @@ from app.models import AiBgBatchOptions, AiScanOptions, AiUpscaleOptions
 from app.services import (
     AiBatchResult,
     CopyShiftCore,
-    copy_artifact_to_dest,
     expand_local_paths,
     format_bytes,
     open_path_in_os,
@@ -61,8 +60,9 @@ from app.ui.pages.ai_studio_canvases import (
     _make_thumb_pixmap,
     _render_result_preview_pixmap,
 )
+from app.ui.result_actions import save_file_via_dialog
 from app.ui.theme import ThemePalette
-from app.ui.widgets import ModernSlider, SegmentedControl, ToggleSwitch, clear_layout, pil_to_qpixmap, safe_stop_thread
+from app.ui.widgets import ModernSlider, SegmentedControl, ToggleSwitch, clear_layout, pil_to_qpixmap, safe_stop_thread, start_worker_thread
 
 
 class AiStudioPage(QWidget):
@@ -1250,22 +1250,18 @@ class AiStudioPage(QWidget):
         self._btn_cancel.setVisible(True)
 
         self._pending_on_done = on_done
-        thread = QThread(self)
         worker = _GenericWorker(fn)
-        worker.moveToThread(thread)
-        thread.started.connect(worker.run)
         worker.progress.connect(self._on_worker_progress)
         worker.finished.connect(self._on_worker_done)
         worker.failed.connect(self._on_worker_failed)
         worker.cancelled.connect(self._on_worker_cancelled)
-        for sig in (worker.finished, worker.failed, worker.cancelled):
-            sig.connect(thread.quit)
-            sig.connect(worker.deleteLater)
-        thread.finished.connect(lambda t=thread: self._on_worker_thread_done(t))
-        thread.finished.connect(thread.deleteLater)
-        self._worker_thread = thread
+        self._worker_thread = start_worker_thread(
+            self,
+            worker,
+            (worker.finished, worker.failed, worker.cancelled),
+            on_thread_finished=self._on_worker_thread_done,
+        )
         self._worker_obj = worker
-        thread.start()
 
     def _on_worker_thread_done(self, thread: QThread) -> None:
         if self._worker_thread is thread:
@@ -1532,15 +1528,11 @@ class AiStudioPage(QWidget):
         src = self._last_result.zip_path if (self._last_result.zip_path and self._last_result.zip_path.is_file()) else self._primary_result_path()
         if not src:
             return
-        ext = src.suffix.lstrip(".")
-        filt = f"Файл .{ext.upper()} (*.{ext});;Все файлы (*.*)" if ext else "Все файлы (*.*)"
-        dest, _ = QFileDialog.getSaveFileName(self, "Сохранить результат на диск / флешку", str(get_output_dir() / src.name), filt)
-        if dest:
-            try:
-                saved = copy_artifact_to_dest(src, Path(dest))
-                self.toast_requested.emit(f"Сохранено: {saved.name}", "success")
-            except OSError as exc:
-                self.toast_requested.emit(str(exc), "error")
+        saved, error = save_file_via_dialog(self, src, title="Сохранить результат на диск / флешку")
+        if error:
+            self.toast_requested.emit(error, "error")
+        elif saved is not None:
+            self.toast_requested.emit(f"Сохранено: {saved.name}", "success")
 
     def _reveal_result(self) -> None:
         if not self._last_result:

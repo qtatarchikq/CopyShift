@@ -6,7 +6,6 @@ from typing import List, Optional
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -19,17 +18,17 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.config import IMAGE_INPUTS, PDF_INPUTS, get_output_dir
+from app.config import IMAGE_INPUTS, PDF_INPUTS
 from app.history import clear_history, delete_history_entry, list_history
 from app.models import HistoryEntry
 from app.services import (
-    copy_artifact_to_dest,
     format_bytes,
     open_path_in_os,
     resolve_artifact_path,
     reveal_in_explorer,
 )
 from app.ui.dialogs import NativePreviewDialog
+from app.ui.result_actions import save_file_via_dialog, save_files_into_folder
 from app.ui.theme import ThemePalette
 from app.ui.widgets import SegmentedControl, clear_layout
 
@@ -268,37 +267,20 @@ class HistoryPage(QWidget):
             return []
 
     def _save_all_as(self, files: List[Path]) -> None:
-        dest = QFileDialog.getExistingDirectory(
-            self,
-            f"Сохранить все {len(files)} файлов в папку",
-            str(get_output_dir()),
-        )
-        if not dest:
+        saved, failed, cancelled = save_files_into_folder(self, files)
+        if cancelled:
             return
-        target = Path(dest)
-        saved = 0
-        failed = 0
-        for p in files:
-            try:
-                copy_artifact_to_dest(p, target / p.name)
-                saved += 1
-            except OSError:
-                failed += 1
         if failed:
             self.toast_requested.emit(f"Сохранено {saved} файл(ов), ошибок: {failed}", "warning")
         else:
             self.toast_requested.emit(f"Сохранено файлов: {saved}", "success")
 
     def _save_as(self, src: Path) -> None:
-        ext = src.suffix.lstrip(".")
-        filt = f"Файл .{ext.upper()} (*.{ext});;Все файлы (*.*)" if ext else "Все файлы (*.*)"
-        dest, _ = QFileDialog.getSaveFileName(self, "Сохранить файл как…", str(get_output_dir() / src.name), filt)
-        if dest:
-            try:
-                saved = copy_artifact_to_dest(src, Path(dest))
-                self.toast_requested.emit(f"Сохранено: {saved.name}", "success")
-            except OSError as exc:
-                self.toast_requested.emit(str(exc), "error")
+        saved, error = save_file_via_dialog(self, src, title="Сохранить файл как…")
+        if error:
+            self.toast_requested.emit(error, "error")
+        elif saved is not None:
+            self.toast_requested.emit(f"Сохранено: {saved.name}", "success")
 
     def _delete_one(self, job_id: str) -> None:
         if delete_history_entry(job_id):

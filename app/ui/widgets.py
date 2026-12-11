@@ -1,7 +1,7 @@
 """Custom QPainter Pro desktop controls with smooth micro-animations for CopyShift v2.0."""
 from __future__ import annotations
 
-from typing import List, Optional, Tuple
+from typing import Any, Callable, List, Optional, Sequence, Tuple
 
 from PIL import Image
 from PySide6.QtCore import (
@@ -76,6 +76,33 @@ def safe_stop_thread(thread: Optional[QThread], timeout_ms: int = 3000) -> None:
             thread.wait(timeout_ms)
     except RuntimeError:
         pass
+
+
+def start_worker_thread(
+    owner: QWidget,
+    worker: Any,
+    terminal_signals: Sequence[Any],
+    *,
+    on_thread_finished: Optional[Callable[[QThread], None]] = None,
+) -> QThread:
+    """Start a worker QObject in its own QThread with the standard lifecycle wiring.
+
+    `terminal_signals` are the worker signals that end the job (`finished`, `failed`,
+    `cancelled`): each one quits the thread and schedules the worker for deletion.
+    Connect domain handlers before calling this so they run before the quit; clear the
+    page's thread/worker references from `on_thread_finished`.
+    """
+    thread = QThread(owner)
+    worker.moveToThread(thread)
+    thread.started.connect(worker.run)
+    for sig in terminal_signals:
+        sig.connect(thread.quit)
+        sig.connect(worker.deleteLater)
+    if on_thread_finished is not None:
+        thread.finished.connect(lambda t=thread: on_thread_finished(t))
+    thread.finished.connect(thread.deleteLater)
+    thread.start()
+    return thread
 
 
 def pil_to_qimage(img: Image.Image) -> QImage:
