@@ -53,7 +53,7 @@ class WatchPage(QWidget):
         hdr = QHBoxLayout()
         title_col = QVBoxLayout()
         title_col.setSpacing(2)
-        t = QLabel("Автопапка (Watch Folder)")
+        t = QLabel("Автопапка (автоматическая обработка)")
         t.setObjectName("PageTitle")
         sub = QLabel("Новые файлы, попавшие в выбранную папку (например, из Telegram или со сканера), автоматически конвертируются по заданному сценарию.")
         sub.setObjectName("PageSubtitle")

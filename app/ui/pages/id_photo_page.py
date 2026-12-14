@@ -161,7 +161,7 @@ class IdPhotoPage(QWidget):
         self._btn_auto_gost.setObjectName("SecondaryBtn")
         self._btn_auto_gost.setStyleSheet("padding: 5px 9px; font-size: 12px; font-weight: 600;")
         self._btn_auto_gost.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._btn_auto_gost.setToolTip("Умный офлайн-автоподгон по ГОСТ (YuNet + 478 точек + зрачки + макушка волос) · Ctrl+G")
+        self._btn_auto_gost.setToolTip("Автоматически подгоняет размер головы, линию глаз и отступ сверху по ГОСТ (Ctrl+G)")
         self._btn_auto_gost.clicked.connect(lambda: self._run_gost_auto_fit(silent_fail=False))
 
         self._btn_next_face = QPushButton("Лицо 1/2 →")
@@ -339,7 +339,7 @@ class IdPhotoPage(QWidget):
         b_lay.addWidget(self._chk_auto_gost)
 
         # 2. Local ONNX AI Background Replacement
-        s2_lbl = QLabel("2 · ФОН (ЛОКАЛЬНЫЙ ИИ · ONNX)")
+        s2_lbl = QLabel("2 · ЗАМЕНА ФОНА (ИИ)")
         s2_lbl.setObjectName("MicroHeader")
         b_lay.addWidget(s2_lbl)
 
@@ -393,7 +393,7 @@ class IdPhotoPage(QWidget):
         sw_row.addWidget(btn_custom_col)
         ai_lay.addLayout(sw_row)
 
-        self._ai_hint = QLabel("Локальный CPU без облака · BiRefNet Pro и YuNet/FaceMesh офлайн")
+        self._ai_hint = QLabel("Работает прямо на компьютере без интернета")
         self._ai_hint.setObjectName("MutedLabel")
         self._ai_hint.setWordWrap(True)
         self._ai_hint.setStyleSheet("font-size: 11px;")
@@ -422,10 +422,10 @@ class IdPhotoPage(QWidget):
             self._cmb_sheet.setCurrentIndex(idx_sh)
         self._cmb_sheet.currentIndexChanged.connect(self._on_sheet_changed)
 
-        self._btn_calibrate = QPushButton("⚙ Калибр.")
+        self._btn_calibrate = QPushButton("⚙ Точность мм")
         self._btn_calibrate.setObjectName("SecondaryBtn")
         self._btn_calibrate.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._btn_calibrate.setToolTip("Калибровка масштаба принтера по линейке (если 3.6×4.6 вместо 3.5×4.5)")
+        self._btn_calibrate.setToolTip("Подстройка, если принтер печатает чуть крупнее или мельче миллиметров (например, 3.6 вместо 3.5 см)")
         self._btn_calibrate.clicked.connect(self._open_calibration_dialog)
 
         row_paper.addWidget(self._cmb_sheet, 1)
@@ -464,7 +464,8 @@ class IdPhotoPage(QWidget):
         row_fmt_dpi = QHBoxLayout()
         row_fmt_dpi.setSpacing(6)
         self._seg_out = SegmentedControl([("pdf", "PDF"), ("jpg", "JPG"), ("both", "Оба")], initial="pdf")
-        self._seg_dpi = SegmentedControl([("300", "300 DPI"), ("600", "600")], initial="300")
+        self._seg_dpi = SegmentedControl([("300", "Обычное"), ("600", "Макс.")], initial="300")
+        self._seg_dpi.setToolTip("Чёткость печати (DPI): Обычное = 300 DPI (стандарт принтера), Макс. = 600 DPI")
         row_fmt_dpi.addWidget(self._seg_out, 3)
         row_fmt_dpi.addWidget(self._seg_dpi, 2)
         b_lay.addLayout(row_fmt_dpi)
@@ -1030,16 +1031,16 @@ class IdPhotoPage(QWidget):
             self._dpi_badge.setToolTip("Точный размер в миллиметрах 1:1")
             self._dpi_badge.setObjectName("PillNeutral")
         elif dpi >= 280:
-            self._dpi_badge.setText(f"{dpi} DPI")
-            self._dpi_badge.setToolTip(f"{dpi} DPI · Отличное качество для печати")
+            self._dpi_badge.setText("Чётко ✓")
+            self._dpi_badge.setToolTip(f"Отличная чёткость для печати ({dpi} точек/дюйм · DPI)")
             self._dpi_badge.setObjectName("PillSuccess")
         elif dpi >= 180:
-            self._dpi_badge.setText(f"{dpi} DPI")
-            self._dpi_badge.setToolTip(f"{dpi} DPI · Допустимое качество для печати")
+            self._dpi_badge.setText("Средне")
+            self._dpi_badge.setToolTip(f"Допустимая чёткость для печати ({dpi} точек/дюйм · DPI)")
             self._dpi_badge.setObjectName("PillWarning")
         else:
-            self._dpi_badge.setText(f"{dpi} DPI")
-            self._dpi_badge.setToolTip(f"{dpi} DPI · Низкое разрешение — лучше выбрать фото чётче")
+            self._dpi_badge.setText("Мутное !")
+            self._dpi_badge.setToolTip(f"Низкая чёткость ({dpi} точек/дюйм · DPI) — лучше выбрать фото лучшего качества")
             self._dpi_badge.setObjectName("PillDanger")
         self._dpi_badge.style().unpolish(self._dpi_badge)
         self._dpi_badge.style().polish(self._dpi_badge)

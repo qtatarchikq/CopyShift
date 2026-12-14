@@ -63,7 +63,7 @@ COPY_CENTER_PRESETS = [
     {
         "id": "photos_to_a4_pdf",
         "name": "Фото → A4 PDF",
-        "description": "Склеить фото/сканы по 1 на лист в один PDF A4 (300 DPI)",
+        "description": "Склеить фото и сканы по 1 на лист в один PDF A4 для печати",
         "icon": "print-pdf",
         "settings": {
             "target_format": "pdf",
@@ -81,8 +81,8 @@ COPY_CENTER_PRESETS = [
     },
     {
         "id": "heic_to_jpg",
-        "name": "iPhone HEIC → JPG",
-        "description": "Быстро перевести фото с телефона в стандартный JPG",
+        "name": "Фото с iPhone → JPG",
+        "description": "Перевести фото с iPhone (HEIC) в обычный JPG для печати",
         "icon": "phone-jpg",
         "settings": {
             "target_format": "jpg",
@@ -142,8 +142,8 @@ COPY_CENTER_PRESETS = [
     },
     {
         "id": "pdf_to_jpg_300",
-        "name": "PDF → JPG 300 DPI",
-        "description": "Разложить страницы PDF в чёткие картинки для печати/редакции",
+        "name": "PDF → Картинки (JPG)",
+        "description": "Разложить страницы PDF в чёткие картинки для печати и правки",
         "icon": "pdf-images",
         "settings": {
             "target_format": "jpg",

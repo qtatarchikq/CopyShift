@@ -4,6 +4,7 @@ from __future__ import annotations
 import faulthandler
 import logging
 import platform
+import re
 import sys
 import threading
 import traceback
@@ -48,6 +49,9 @@ def get_active_log_file() -> Path:
     return _ACTIVE_LOG_FILE
 
 
+_API_KEY_REDACT_RE = re.compile(r"\bsk-[A-Za-z0-9_-]{12,}\b")
+
+
 def _redact_user_home(text: str) -> str:
     try:
         home = str(Path.home())
@@ -55,7 +59,7 @@ def _redact_user_home(text: str) -> str:
             text = text.replace(home, "%USERPROFILE%").replace(home.replace("\\", "/"), "%USERPROFILE%")
     except Exception:
         pass
-    return text
+    return _API_KEY_REDACT_RE.sub("sk-***REDACTED***", text)
 
 
 def init_logging(

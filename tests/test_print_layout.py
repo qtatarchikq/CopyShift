@@ -103,3 +103,55 @@ def test_invalid_spec_rejected():
         LayoutSpec(n_up=5)
     with pytest.raises(ValueError):
         LayoutSpec(paper="letter")
+
+
+def test_impose_nup_reading_order_top_to_bottom(tmp_path):
+    src = _make_pdf(tmp_path, 4)
+    out = tmp_path / "nup_order.pdf"
+    try:
+        impose_pdf(src, out, LayoutSpec(n_up=4))
+    finally:
+        src.close()
+    with pymupdf.open(str(out)) as doc:
+        page = doc[0]
+        r1 = page.search_for("page 1")[0]
+        r2 = page.search_for("page 2")[0]
+        r3 = page.search_for("page 3")[0]
+        r4 = page.search_for("page 4")[0]
+        assert r1.y0 < r3.y0 and r2.y0 < r4.y0, "Row 0 (pages 1-2) must sit above Row 1 (pages 3-4)"
+        assert r1.x0 < r2.x0 and r3.x0 < r4.x0, "Left column must sit before right column"
+
+
+def test_impose_booklet_auto_orientation_is_landscape(tmp_path):
+    src = _make_pdf(tmp_path, 8, landscape=False)
+    out_auto = tmp_path / "booklet_auto.pdf"
+    out_port = tmp_path / "booklet_port.pdf"
+    try:
+        plan_auto = impose_pdf(src, out_auto, LayoutSpec(mode="booklet", orientation="auto"))
+        plan_port = impose_pdf(src, out_port, LayoutSpec(mode="booklet", orientation="portrait"))
+    finally:
+        src.close()
+    assert plan_auto.landscape is True
+    assert plan_port.landscape is False
+    with pymupdf.open(str(out_auto)) as doc:
+        assert doc[0].rect.width > doc[0].rect.height
+    with pymupdf.open(str(out_port)) as doc:
+        assert doc[0].rect.height > doc[0].rect.width
+
+
+def test_impose_rotated_source_pages_not_clipped(tmp_path):
+    src = pymupdf.open()
+    pg = src.new_page(width=200, height=400)
+    pg.draw_rect(pg.rect, color=(0, 0.8, 0), fill=(0, 0.8, 0))
+    pg.set_rotation(90)
+    out = tmp_path / "rot90_nup.pdf"
+    try:
+        impose_pdf(src, out, LayoutSpec(n_up=1, orientation="landscape", margin_mm=10))
+    finally:
+        src.close()
+    with pymupdf.open(str(out)) as doc:
+        pix = doc[0].get_pixmap(dpi=72, alpha=False)
+        samples = pix.samples
+        green_px = sum(1 for i in range(0, len(samples), 3) if samples[i + 1] > 150 and samples[i] < 80)
+        # 2:1 landscape source inside A4 landscape (842x595, 28.3pt margin) fills ~785x392 ~= 307k px; clipped bug gave ~153k
+        assert green_px > 260_000, f"Rotated source page was clipped (green_px={green_px})"

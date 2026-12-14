@@ -22,12 +22,17 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.ai_deepseek import get_deepseek_balance
 from app.config import (
     get_ai_perf_mode,
+    get_deepseek_config,
     get_mica_enabled,
     get_output_dir,
     get_theme,
+    has_deepseek_api_key,
+    save_deepseek_config,
     set_ai_perf_mode,
+    set_deepseek_api_key,
     set_output_dir,
 )
 from app.converters.ai_models import (
@@ -60,11 +65,14 @@ class SettingsPage(QWidget):
     mica_changed = Signal(bool)
     toast_requested = Signal(str, str)
     storage_cleaned = Signal()
+    deepseek_config_changed = Signal()
+    _ds_balance_ready = Signal(bool, str)
 
     def __init__(self, core: CopyShiftCore, palette: ThemePalette, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._core = core
         self._palette = palette
+        self._ds_balance_ready.connect(self._on_ds_balance_ready)
         self._build_ui()
         self.apply_theme(palette)
         self.refresh_engines()
@@ -134,7 +142,7 @@ class SettingsPage(QWidget):
         self._lbl_old_jobs = QLabel("Заказов старше 7 дней нет")
         self._lbl_old_jobs.setStyleSheet("font-weight: 600; font-size: 12px;")
         clean_hint = QLabel(
-            "Временный кэш, старые установщики и устаревшие ИИ-веса очищаются автоматически при запуске."
+            "Временные файлы и старые установщики очищаются автоматически при запуске."
         )
         clean_hint.setObjectName("MutedLabel")
         clean_hint.setStyleSheet("font-size: 11px;")
@@ -163,11 +171,11 @@ class SettingsPage(QWidget):
         tl = QVBoxLayout(th_card)
         tl.setContentsMargins(16, 14, 16, 14)
         tl.setSpacing(8)
-        tt = QLabel("Оформление · Fluent Blue")
+        tt = QLabel("Тема оформления")
         tt.setObjectName("SectionTitle")
         tl.addWidget(tt)
         self._seg_theme = SegmentedControl(
-            [("system", "Авто"), ("light", "Светлая"), ("dark", "Тёмная")],
+            [("system", "Как в Windows"), ("light", "Светлая"), ("dark", "Тёмная")],
             initial=get_theme(),
         )
         self._seg_theme.changed.connect(self.theme_changed.emit)
@@ -175,14 +183,14 @@ class SettingsPage(QWidget):
 
         mica_ok = is_mica_supported()
         self._chk_mica = ToggleSwitch(
-            "Полупрозрачность Mica (Win 11)",
+            "Прозрачность окна (Windows 11)",
             checked=get_mica_enabled() if mica_ok else False,
         )
         self._chk_mica.setEnabled(mica_ok)
         self._chk_mica.toggled.connect(self.mica_changed.emit)
         tl.addWidget(self._chk_mica)
         if not mica_ok:
-            mica_note = QLabel("На Windows 10 используется нативный фон Fluent 2.")
+            mica_note = QLabel("На Windows 10 используется стандартное оформление.")
             mica_note.setObjectName("MutedLabel")
             mica_note.setStyleSheet("font-size: 11px;")
             tl.addWidget(mica_note)
@@ -198,7 +206,7 @@ class SettingsPage(QWidget):
         ul.setSpacing(10)
 
         uh = QHBoxLayout()
-        ut = QLabel("Обновления (GitHub Releases)")
+        ut = QLabel("Обновления программы")
         ut.setObjectName("SectionTitle")
         self._upd_badge = QLabel(f"Версия v{APP_VERSION}")
         self._upd_badge.setObjectName("PillInfo")
@@ -207,7 +215,7 @@ class SettingsPage(QWidget):
         uh.addWidget(self._upd_badge)
         ul.addLayout(uh)
 
-        self._upd_msg = QLabel("CopyShift работает полностью локально. Проверка обновлений идёт напрямую через GitHub Releases.")
+        self._upd_msg = QLabel("Программа работает полностью на компьютере. Обновления проверяются и скачиваются с GitHub.")
         self._upd_msg.setObjectName("MutedLabel")
         self._upd_msg.setWordWrap(True)
         ul.addWidget(self._upd_msg)
@@ -287,19 +295,19 @@ class SettingsPage(QWidget):
 
         eh = QHBoxLayout()
         eh.setSpacing(10)
-        et = QLabel("Локальные движки и ИИ-модели")
+        et = QLabel("Компоненты программы и скорость ИИ")
         et.setObjectName("SectionTitle")
-        self._lbl_ai_perf = QLabel("Потоки ИИ:")
+        self._lbl_ai_perf = QLabel("Нагрузка на процессор:")
         self._lbl_ai_perf.setObjectName("MutedLabel")
         self._lbl_ai_perf.setStyleSheet("font-size: 11.5px; font-weight: 600;")
         self._seg_ai_perf = SegmentedControl(
-            [("eco", "Эконом"), ("auto", "Авто (физ.)"), ("max", "Макс")],
+            [("eco", "Тихо"), ("auto", "Оптимально"), ("max", "Максимум")],
             initial=get_ai_perf_mode(),
         )
         self._seg_ai_perf.setMinimumWidth(250)
-        self._seg_ai_perf.setToolTip("Режим распределения потоков CPU для локальных ONNX-нейросетей")
+        self._seg_ai_perf.setToolTip("Сколько мощности процессора отдавать встроенным нейросетям")
         self._seg_ai_perf.changed.connect(self._on_ai_perf_changed)
-        b_models = QPushButton("Папка моделей")
+        b_models = QPushButton("Папка модулей")
         b_models.setObjectName("GhostBtn")
         b_models.setCursor(Qt.CursorShape.PointingHandCursor)
         b_models.clicked.connect(self._open_models_dir)
@@ -314,6 +322,101 @@ class SettingsPage(QWidget):
         self._eng_grid.setSpacing(8)
         el.addLayout(self._eng_grid)
         root.addWidget(eng_card)
+
+        # 3.5 Cloud AI — DeepSeek API Card (optional; 100% offline when key is empty)
+        ds_card = QFrame()
+        ds_card.setObjectName("Card")
+        dsl = QVBoxLayout(ds_card)
+        dsl.setContentsMargins(16, 14, 16, 14)
+        dsl.setSpacing(10)
+
+        ds_cfg = get_deepseek_config()
+        ds_has_key = has_deepseek_api_key()
+
+        ds_hdr = QHBoxLayout()
+        ds_t = QLabel("Облачный ИИ для документов (DeepSeek · по желанию)")
+        ds_t.setObjectName("SectionTitle")
+        self._ds_badge = QLabel("Ключ сохранён" if ds_has_key else "Не подключён (без интернета)")
+        self._ds_badge.setObjectName("PillSuccess" if ds_has_key else "PillNeutral")
+        ds_hdr.addWidget(ds_t)
+        ds_hdr.addStretch(1)
+        ds_hdr.addWidget(self._ds_badge)
+        dsl.addLayout(ds_hdr)
+
+        ds_sub = QLabel(
+            "Перепечатывает сканы и фото в Word, составляет заявления и объявления A4, проверяет ошибки и переносит таблицы в Excel. "
+            "Ключ надёжно шифруется средствами Windows. Без ключа программа работает полностью без интернета."
+        )
+        ds_sub.setObjectName("MutedLabel")
+        ds_sub.setWordWrap(True)
+        dsl.addWidget(ds_sub)
+
+        key_row = QHBoxLayout()
+        key_row.setSpacing(6)
+        self._edit_ds_key = QLineEdit()
+        self._edit_ds_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self._edit_ds_key.setPlaceholderText(
+            "Ключ сохранён (введите новый для замены)" if ds_has_key else "Вставьте ключ sk-… из platform.deepseek.com"
+        )
+        self._btn_ds_show = QPushButton("Показать")
+        self._btn_ds_show.setObjectName("GhostBtn")
+        self._btn_ds_show.setCheckable(True)
+        self._btn_ds_show.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_ds_show.toggled.connect(self._toggle_ds_key_visibility)
+
+        b_ds_save = QPushButton("Сохранить ключ")
+        b_ds_save.setObjectName("PrimaryBtn")
+        b_ds_save.setCursor(Qt.CursorShape.PointingHandCursor)
+        b_ds_save.clicked.connect(self._save_deepseek_key)
+
+        self._btn_ds_clear = QPushButton("Удалить")
+        self._btn_ds_clear.setObjectName("GhostBtn")
+        self._btn_ds_clear.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_ds_clear.setVisible(ds_has_key)
+        self._btn_ds_clear.clicked.connect(self._clear_deepseek_key)
+
+        key_row.addWidget(self._edit_ds_key, 1)
+        key_row.addWidget(self._btn_ds_show)
+        key_row.addWidget(b_ds_save)
+        key_row.addWidget(self._btn_ds_clear)
+        dsl.addLayout(key_row)
+
+        ds_opt = QHBoxLayout()
+        ds_opt.setSpacing(10)
+        ds_ml = QLabel("Режим по умолчанию:")
+        ds_ml.setObjectName("MutedLabel")
+        ds_ml.setStyleSheet("font-size: 11.5px; font-weight: 600;")
+        self._seg_ds_model = SegmentedControl(
+            [("deepseek-flash", "Быстрый (Фото+Текст)"), ("deepseek-v4-pro", "Макс. умный (Текст)")],
+            initial=str(ds_cfg.get("model") or "deepseek-flash"),
+        )
+        self._seg_ds_model.setMinimumWidth(280)
+        self._seg_ds_model.changed.connect(self._on_ds_model_changed)
+
+        self._btn_ds_check = QPushButton("Проверить ключ и баланс")
+        self._btn_ds_check.setObjectName("SecondaryBtn")
+        self._btn_ds_check.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_ds_check.clicked.connect(self._check_deepseek_balance)
+
+        ds_opt.addWidget(ds_ml)
+        ds_opt.addWidget(self._seg_ds_model)
+        ds_opt.addStretch(1)
+        ds_opt.addWidget(self._btn_ds_check)
+        dsl.addLayout(ds_opt)
+
+        self._chk_ds_mask = ToggleSwitch(
+            "Скрывать паспорт, СНИЛС, ИНН и телефоны перед отправкой (защита данных клиентов)",
+            checked=bool(ds_cfg.get("mask_pii", True)),
+        )
+        self._chk_ds_mask.toggled.connect(self._on_ds_mask_toggled)
+        self._chk_ds_rich = ToggleSwitch(
+            "Сохранять таблицы и структуру страницы при распознавании сканов",
+            checked=bool(ds_cfg.get("ocr_rich_layout", True)),
+        )
+        self._chk_ds_rich.toggled.connect(self._on_ds_rich_toggled)
+        dsl.addWidget(self._chk_ds_mask)
+        dsl.addWidget(self._chk_ds_rich)
+        root.addWidget(ds_card)
 
         # 4. About & Diagnostics Card
         ab_card = QFrame()
@@ -453,7 +556,7 @@ class SettingsPage(QWidget):
         release_ai_session()
         info = get_onnx_runtime_info()
         self.refresh_engines()
-        mode_labels = {"eco": "Эконом", "auto": "Авто (физ.)", "max": "Макс"}
+        mode_labels = {"eco": "Тихо", "auto": "Оптимально", "max": "Максимум"}
         n = int(info["threads"])
         if n % 10 == 1 and n % 100 != 11:
             unit = "поток"
@@ -482,16 +585,16 @@ class SettingsPage(QWidget):
 
         has_office = bool(caps.pywin32 and (caps.ms_word or caps.ms_excel or caps.ms_powerpoint))
         rows = [
-            ("Графика и HEIC", "Pillow + pillow-heif", True),
-            ("PDF-движок", "PyMuPDF (1:1 печать)", True),
-            ("Microsoft Office (COM)", "Word / Excel / PowerPoint (пул + watchdog)" if has_office else "Не обнаружен", has_office),
-            ("LibreOffice", "Доступен (headless)" if caps.libreoffice else "Не установлен", bool(caps.libreoffice)),
+            ("Фотографии и iPhone (HEIC)", "Поддержка JPG, PNG, HEIC, WebP", True),
+            ("Работа с PDF и печать 1:1", "Точный масштаб в миллиметрах", True),
+            ("Microsoft Office", "Word / Excel / PowerPoint готовы" if has_office else "Не обнаружен", has_office),
+            ("LibreOffice (запасной)", "Готов к конвертации" if caps.libreoffice else "Не установлен", bool(caps.libreoffice)),
             (
-                f"ONNX Runtime ({accel_lbl})",
-                f"Готов · {installed_cnt}/{total_cnt} моделей ({sz_txt})" if ai["onnx_available"] else "Недоступен",
+                f"Локальный ИИ ({accel_lbl})",
+                f"Готов · {installed_cnt}/{total_cnt} модулей ({sz_txt})" if ai["onnx_available"] else "Недоступен",
                 bool(ai["onnx_available"]),
             ),
-            ("Автообновление", "GitHub Releases (строгий SHA-256)", True),
+            ("Автообновление", "Проверка и установка с защитой подлинности", True),
         ]
         for idx, (title, detail, ok) in enumerate(rows):
             box = QFrame()
@@ -639,6 +742,84 @@ class SettingsPage(QWidget):
         self._upd_badge.style().unpolish(self._upd_badge)
         self._upd_badge.style().polish(self._upd_badge)
 
+    def _toggle_ds_key_visibility(self, visible: bool) -> None:
+        self._edit_ds_key.setEchoMode(
+            QLineEdit.EchoMode.Normal if visible else QLineEdit.EchoMode.Password
+        )
+        self._btn_ds_show.setText("Скрыть" if visible else "Показать")
+
+    def _save_deepseek_key(self) -> None:
+        raw = self._edit_ds_key.text().strip()
+        if not raw:
+            self.toast_requested.emit("Введите API-ключ DeepSeek (sk-…)", "warning")
+            return
+        set_deepseek_api_key(raw)
+        self._edit_ds_key.clear()
+        self._edit_ds_key.setPlaceholderText("Ключ сохранён (введите новый для замены)")
+        self._btn_ds_clear.setVisible(True)
+        self._set_ds_badge("Ключ сохранён", "PillSuccess")
+        self.deepseek_config_changed.emit()
+        self.toast_requested.emit("API-ключ DeepSeek зашифрован (DPAPI) и сохранён.", "success")
+
+    def _clear_deepseek_key(self) -> None:
+        set_deepseek_api_key("")
+        self._edit_ds_key.clear()
+        self._edit_ds_key.setPlaceholderText("Вставьте ключ sk-… из platform.deepseek.com")
+        self._btn_ds_clear.setVisible(False)
+        self._set_ds_badge("Не подключён (без интернета)", "PillNeutral")
+        self.deepseek_config_changed.emit()
+        self.toast_requested.emit("Ключ DeepSeek удалён — программа работает полностью без интернета.", "info")
+
+    def _on_ds_model_changed(self, model_id: str) -> None:
+        save_deepseek_config({"model": model_id})
+        self.deepseek_config_changed.emit()
+
+    def _on_ds_mask_toggled(self, checked: bool) -> None:
+        save_deepseek_config({"mask_pii": checked})
+        self.deepseek_config_changed.emit()
+
+    def _on_ds_rich_toggled(self, checked: bool) -> None:
+        save_deepseek_config({"ocr_rich_layout": checked})
+        self.deepseek_config_changed.emit()
+
+    def _set_ds_badge(self, text: str, obj_name: str) -> None:
+        self._ds_badge.setText(text)
+        self._ds_badge.setObjectName(obj_name)
+        self._ds_badge.style().unpolish(self._ds_badge)
+        self._ds_badge.style().polish(self._ds_badge)
+
+    def _check_deepseek_balance(self) -> None:
+        typed = self._edit_ds_key.text().strip()
+        if not typed and not has_deepseek_api_key():
+            self.toast_requested.emit("Сначала введите и сохраните API-ключ DeepSeek.", "warning")
+            return
+        self._btn_ds_check.setEnabled(False)
+        self._btn_ds_check.setText("Проверяем…")
+        self._set_ds_badge("Проверка…", "PillInfo")
+
+        def _worker() -> None:
+            try:
+                info = get_deepseek_balance(api_key=typed or None)
+                ok_flag, msg_txt = True, f"Баланс: {info['summary']}"
+            except Exception as exc:
+                ok_flag, msg_txt = False, str(exc)
+            try:
+                self._ds_balance_ready.emit(ok_flag, msg_txt)
+            except RuntimeError:
+                pass
+
+        threading.Thread(target=_worker, name="copyshift-deepseek-balance", daemon=True).start()
+
+    def _on_ds_balance_ready(self, ok: bool, message: str) -> None:
+        self._btn_ds_check.setEnabled(True)
+        self._btn_ds_check.setText("Проверить ключ и баланс")
+        if ok:
+            self._set_ds_badge(message, "PillSuccess")
+            self.toast_requested.emit(f"DeepSeek API подключён ({message})", "success")
+        else:
+            self._set_ds_badge("Ошибка ключа", "PillDanger")
+            self.toast_requested.emit(message, "error")
+
     def sync_theme_pref(self, pref: str) -> None:
         if pref in ("system", "light", "dark"):
             self._seg_theme.set_value(pref, emit=False)
@@ -647,5 +828,8 @@ class SettingsPage(QWidget):
         self._palette = palette
         self._seg_theme.set_theme(palette.is_dark, palette.accent)
         self._seg_ai_perf.set_theme(palette.is_dark, palette.accent)
+        self._seg_ds_model.set_theme(palette.is_dark, palette.accent)
         self._chk_mica.set_theme(palette.accent, palette.is_dark, palette.text_secondary)
         self._chk_upd_start.set_theme(palette.accent, palette.is_dark, palette.text_secondary)
+        self._chk_ds_mask.set_theme(palette.accent, palette.is_dark, palette.text_secondary)
+        self._chk_ds_rich.set_theme(palette.accent, palette.is_dark, palette.text_secondary)

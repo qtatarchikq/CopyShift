@@ -60,6 +60,7 @@ from app.ui.pages.ai_studio_canvases import (
     _make_thumb_pixmap,
     _render_result_preview_pixmap,
 )
+from app.ui.pages.deepseek_panel import DeepSeekStudioPanel
 from app.ui.result_actions import save_file_via_dialog
 from app.ui.theme import ThemePalette
 from app.ui.widgets import ModernSlider, SegmentedControl, ToggleSwitch, clear_layout, pil_to_qpixmap, safe_stop_thread, start_worker_thread
@@ -71,6 +72,7 @@ class AiStudioPage(QWidget):
     toast_requested = Signal(str, str)
     history_changed = Signal()
     models_changed = Signal()
+    open_settings_requested = Signal()
 
     def __init__(self, core: CopyShiftCore, palette: ThemePalette, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -126,15 +128,16 @@ class AiStudioPage(QWidget):
             [
                 ("bg", "Удаление фона"),
                 ("scan", "Очистка сканов"),
-                ("upscale", "Апскейл 2× / 4×"),
-                ("models", "Модели ONNX"),
+                ("upscale", "Улучшить фото 2×/4×"),
+                ("deepseek", "Документы (ИИ)"),
+                ("models", "Модули ИИ"),
             ],
             initial="bg",
         )
-        self._seg_mode.setMinimumWidth(520)
+        self._seg_mode.setMinimumWidth(640)
         self._seg_mode.changed.connect(self._switch_mode)
 
-        self._engine_pill = QLabel("9/9 моделей · Офлайн")
+        self._engine_pill = QLabel("9/9 модулей · Без интернета")
         self._engine_pill.setObjectName("PillSuccess")
 
         tb_lay.addWidget(self._seg_mode)
@@ -175,10 +178,15 @@ class AiStudioPage(QWidget):
         self._missing_models_wrap.setVisible(False)
         root.addWidget(self._missing_models_wrap)
 
-        # ---- Main content stack: [0] Studio Split (bg/scan/upscale) | [1] Models Manager ----
+        # ---- Main content stack: [0] Studio Split | [1] Models Manager | [2] DeepSeek Documents ----
         self._main_stack = QStackedWidget()
         self._main_stack.addWidget(self._build_studio_split())
         self._main_stack.addWidget(self._build_models_manager())
+        self._deepseek_panel = DeepSeekStudioPanel(self._palette, self)
+        self._deepseek_panel.toast_requested.connect(self.toast_requested.emit)
+        self._deepseek_panel.history_changed.connect(self.history_changed.emit)
+        self._deepseek_panel.open_settings_requested.connect(self.open_settings_requested.emit)
+        self._main_stack.addWidget(self._deepseek_panel)
         root.addWidget(self._main_stack, 1)
 
     def _build_studio_split(self) -> QWidget:
@@ -396,7 +404,7 @@ class AiStudioPage(QWidget):
         b.setContentsMargins(0, 0, 2, 0)
         b.setSpacing(11)
 
-        h1 = QLabel("1 · НЕЙРОСЕТЬ ВЫРЕЗКИ (ONNX)")
+        h1 = QLabel("1 · КАЧЕСТВО ВЫРЕЗКИ ФОНА")
         h1.setObjectName("MicroHeader")
         b.addWidget(h1)
 
@@ -406,7 +414,7 @@ class AiStudioPage(QWidget):
         self._cmb_bg_model.currentIndexChanged.connect(self._on_bg_model_changed)
         b.addWidget(self._cmb_bg_model)
 
-        self._bg_model_hint = QLabel("BiRefNet Pro 1024px предустановлена и работает 100% офлайн.")
+        self._bg_model_hint = QLabel("Встроенная нейросеть работает прямо на компьютере без интернета.")
         self._bg_model_hint.setObjectName("MutedLabel")
         self._bg_model_hint.setWordWrap(True)
         self._bg_model_hint.setStyleSheet("font-size: 11.5px;")
@@ -497,11 +505,11 @@ class AiStudioPage(QWidget):
         b.setContentsMargins(0, 0, 2, 0)
         b.setSpacing(11)
 
-        h1 = QLabel("1 · ПЕРСПЕКТИВА (DOCALIGNER ИИ)")
+        h1 = QLabel("1 · ВЫРАВНИВАНИЕ ЛИСТА")
         h1.setObjectName("MicroHeader")
         b.addWidget(h1)
 
-        self._chk_scan_persp = ToggleSwitch("Выравнивать перспективу документа", checked=True)
+        self._chk_scan_persp = ToggleSwitch("Выпрямить криво снятый лист", checked=True)
         self._chk_scan_persp.toggled.connect(self._on_scan_persp_toggled)
         b.addWidget(self._chk_scan_persp)
 
@@ -573,18 +581,18 @@ class AiStudioPage(QWidget):
         b.setContentsMargins(0, 0, 2, 0)
         b.setSpacing(11)
 
-        h1 = QLabel("1 · РЕЖИМ УВЕЛИЧЕНИЯ (ONNX)")
+        h1 = QLabel("1 · РЕЖИМ УЛУЧШЕНИЯ ФОТО")
         h1.setObjectName("MicroHeader")
         b.addWidget(h1)
 
         up_cards = [
             (
                 "realesrgan_4x",
-                "4× Real-ESRGAN Pro (Максимум)\nЧёткая детализация для печати 10×15 и A4",
+                "Чёткое увеличение 4× (Для печати)\nМаксимальная детализация для фото 10×15 и A4",
             ),
             (
                 "span_2x",
-                "2× SPAN MultiJPG (Мессенджеры)\nБыстро убирает мыло и квадраты WhatsApp / TG",
+                "Очистка фото 2× (Из WhatsApp / Telegram)\nБыстро убирает размытие и «квадратики»",
             ),
         ]
         for mid, caption in up_cards:
@@ -603,9 +611,9 @@ class AiStudioPage(QWidget):
         ub_lay = QVBoxLayout(self._upscale_size_box)
         ub_lay.setContentsMargins(10, 8, 10, 8)
         ub_lay.setSpacing(2)
-        self._lbl_up_target = QLabel("Итоговое разрешение: выберите фото")
+        self._lbl_up_target = QLabel("Итоговый размер: выберите фото")
         self._lbl_up_target.setStyleSheet("font-weight: 700; font-size: 12px;")
-        self._lbl_up_note = QLabel("Бесшовный тайловый движок CPU с защитой от переполнения памяти (до 6400 px).")
+        self._lbl_up_note = QLabel("Безопасная обработка по частям — не перегружает компьютер (до 6400 пикс.).")
         self._lbl_up_note.setObjectName("MutedLabel")
         self._lbl_up_note.setWordWrap(True)
         self._lbl_up_note.setStyleSheet("font-size: 11px;")
@@ -663,20 +671,20 @@ class AiStudioPage(QWidget):
 
         col = QVBoxLayout()
         col.setSpacing(3)
-        t = QLabel("Единый менеджер локальных ONNX-моделей")
+        t = QLabel("Встроенные модули ИИ (без интернета)")
         t.setObjectName("SectionTitle")
-        self._mgr_summary_lbl = QLabel("Загрузка статуса моделей…")
+        self._mgr_summary_lbl = QLabel("Загрузка статуса модулей…")
         self._mgr_summary_lbl.setObjectName("MutedLabel")
         self._mgr_summary_lbl.setWordWrap(True)
         col.addWidget(t)
         col.addWidget(self._mgr_summary_lbl)
 
-        btn_open_dir = QPushButton("Папка моделей")
+        btn_open_dir = QPushButton("Папка модулей")
         btn_open_dir.setObjectName("SecondaryBtn")
         btn_open_dir.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_open_dir.clicked.connect(self._open_models_folder)
 
-        btn_free_ram = QPushButton("Освободить RAM")
+        btn_free_ram = QPushButton("Очистить память")
         btn_free_ram.setObjectName("GhostBtn")
         btn_free_ram.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_free_ram.clicked.connect(self._free_onnx_ram)
@@ -729,6 +737,10 @@ class AiStudioPage(QWidget):
             self._main_stack.setCurrentIndex(1)
             self.refresh_models_ui()
             return
+        if mode == "deepseek":
+            self._main_stack.setCurrentIndex(2)
+            self._deepseek_panel.refresh_config()
+            return
 
         self._main_stack.setCurrentIndex(0)
         insp_idx = {"bg": 0, "scan": 1, "upscale": 2}.get(mode, 0)
@@ -742,21 +754,21 @@ class AiStudioPage(QWidget):
         if mode == "bg":
             self._ba_canvas.set_empty_copy(
                 "Перетащите фото товаров, портреты или логотипы",
-                "Удаление фона нейросетью BiRefNet Pro 1024px · пакетная обработка за 1 клик",
+                "Удаление фона нейросетью · можно закинуть сразу пачку фото",
             )
             self._canvas_stack.setCurrentIndex(0)
             self._btn_scan_toggle.setVisible(False)
         elif mode == "upscale":
             self._ba_canvas.set_empty_copy(
-                "Перетащите размытые фото или картинки с мессенджеров",
-                "Локальный 4× / 2× апскейл перед печатью 10×15 или A4 · сравнение До / После",
+                "Перетащите размытые фото или картинки из мессенджеров",
+                "Увеличение чёткости в 2× или 4× перед печатью 10×15 и A4 · сравнение До / После",
             )
             self._canvas_stack.setCurrentIndex(0)
             self._btn_scan_toggle.setVisible(False)
         else:
             self._ba_canvas.set_empty_copy(
                 "Перетащите фото документа с телефона или скан",
-                "Выравнивание перспективы DocAligner Pro + удаление теней с сохранением печатей",
+                "Выравнивание краёв листа + удаление теней с сохранением печатей и подписей",
             )
             self._refresh_scan_canvas_visibility()
 
@@ -791,13 +803,13 @@ class AiStudioPage(QWidget):
         size_txt = format_bytes(st["total_installed_bytes"])
 
         if not st["onnx_available"]:
-            self._engine_pill.setText("ONNX недоступен")
+            self._engine_pill.setText("Локальный ИИ недоступен")
             self._engine_pill.setObjectName("PillDanger")
         elif inst == tot:
-            self._engine_pill.setText(f"{inst}/{tot} моделей · Офлайн")
+            self._engine_pill.setText(f"{inst}/{tot} модулей · Без интернета")
             self._engine_pill.setObjectName("PillSuccess")
         else:
-            self._engine_pill.setText(f"{inst}/{tot} моделей готово")
+            self._engine_pill.setText(f"{inst}/{tot} модулей готово")
             self._engine_pill.setObjectName("PillInfo")
         self._engine_pill.style().unpolish(self._engine_pill)
         self._engine_pill.style().polish(self._engine_pill)
@@ -1325,6 +1337,7 @@ class AiStudioPage(QWidget):
         safe_stop_thread(self._worker_thread, timeout_ms=4000)
         self._worker_thread = None
         self._worker_obj = None
+        self._deepseek_panel.shutdown()
         self._thumb_cache.clear()
         self._preview_cache = None
 
@@ -1597,6 +1610,7 @@ class AiStudioPage(QWidget):
         self._palette = palette
         self._ba_canvas.apply_theme(palette)
         self._quad_canvas.apply_theme(palette)
+        self._deepseek_panel.apply_theme(palette)
         for seg in (self._seg_mode, self._seg_bg_mode, self._seg_bg_fmt, self._seg_scan_fmt, self._seg_up_fmt):
             seg.set_theme(palette.is_dark, palette.accent)
         for sld in (self._sld_bg_pad, self._sld_bg_soft, self._sld_scan_str, self._sld_up_sharp, self._sld_up_q):

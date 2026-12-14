@@ -649,6 +649,10 @@ class GitHubUpdaterService:
                 raise ValueError("Нет доступного файла обновления для загрузки.")
             if not is_trusted_github_url(self._download_url):
                 raise ValueError("Недоверенный URL загрузки обновления.")
+            if self._install_mode != "portable" and is_installed_app() and not is_dir_writable(APP_DIR):
+                raise ValueError(
+                    "Нет прав на запись в папку установки — скачайте установщик со страницы релизов вручную."
+                )
 
             self._downloading = True
             self._cancel_download.clear()

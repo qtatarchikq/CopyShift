@@ -553,6 +553,13 @@ def pdf_to_txt(
     stem: str,
     options: ConversionOptions,
 ) -> Tuple[List[Path], str]:
+    if options.use_deepseek_ocr:
+        from app.ai_deepseek import ocr_file_to_output
+        from app.settings_store import get_deepseek_config
+
+        rich = bool(get_deepseek_config().get("ocr_rich_layout", True))
+        return ocr_file_to_output(src_path, out_dir, stem, target_format="txt", rich_layout=rich)
+
     doc = _open_pdf_checked(src_path)
     try:
         indices = parse_page_range(options.page_range, len(doc))
@@ -573,6 +580,13 @@ def pdf_to_docx(
     stem: str,
     options: ConversionOptions,
 ) -> Tuple[List[Path], str]:
+    if options.use_deepseek_ocr:
+        from app.ai_deepseek import ocr_file_to_output
+        from app.settings_store import get_deepseek_config
+
+        rich = bool(get_deepseek_config().get("ocr_rich_layout", True))
+        return ocr_file_to_output(src_path, out_dir, stem, target_format="docx", rich_layout=rich)
+
     import docx
     from docx.shared import Inches, Pt
 

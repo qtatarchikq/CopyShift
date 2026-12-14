@@ -435,7 +435,7 @@ class ConvertPage(QWidget):
         empty_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         empty_title.setStyleSheet("font-size: 16.5px; font-weight: 700; letter-spacing: -0.3px;")
 
-        empty_sub = QLabel("JPG, PNG, HEIC, WEBP, PDF, Word, Excel, PowerPoint — мгновенная локальная обработка")
+        empty_sub = QLabel("Фото (JPG, PNG, iPhone HEIC), PDF, Word, Excel, PowerPoint — быстрая обработка без интернета")
         empty_sub.setObjectName("MutedLabel")
         empty_sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
         empty_sub.setWordWrap(True)
@@ -705,13 +705,21 @@ class ConvertPage(QWidget):
         body_lay.addWidget(self._merge_box)
 
         # Section 1: Quality & Color (hairline separated, collapsed by default)
-        self._sec_quality = CollapsibleSection("Чёткость и цвет", "300 DPI · Цветной · 92%", expanded=False)
+        self._sec_quality = CollapsibleSection("Чёткость и цвет", "Печать · Цветной · 92%", expanded=False)
         q_lay_in = self._sec_quality.content_layout
 
         row_dpi = QHBoxLayout()
-        row_dpi.addWidget(QLabel("Разрешение:"))
+        lbl_dpi = QLabel("Чёткость печати:")
+        lbl_dpi.setToolTip("Плотность точек при печати (DPI): 300 — стандарт для принтера, 600 — для фото, 150 — для отправки по почте")
+        row_dpi.addWidget(lbl_dpi)
         self._cmb_dpi = QComboBox()
-        for val, lbl in ((150, "150 DPI (экран)"), (200, "200 DPI (эконом)"), (300, "300 DPI (печать)"), (600, "600 DPI (фото)")):
+        self._cmb_dpi.setToolTip("Плотность точек при печати (DPI): 300 — стандарт для принтера, 600 — для фото, 150 — для отправки по почте")
+        for val, lbl in (
+            (150, "Экран / почта (150 DPI)"),
+            (200, "Эконом (200 DPI)"),
+            (300, "Стандарт печати (300 DPI)"),
+            (600, "Макс. для фото (600 DPI)"),
+        ):
             self._cmb_dpi.addItem(lbl, val)
         self._cmb_dpi.setCurrentIndex(2)
         self._cmb_dpi.currentIndexChanged.connect(self._on_option_changed)
@@ -721,7 +729,7 @@ class ConvertPage(QWidget):
         row_col = QHBoxLayout()
         row_col.addWidget(QLabel("Цвет:"))
         self._cmb_color = QComboBox()
-        for val, lbl in (("original", "Цветной (оригинал)"), ("grayscale", "Оттенки серого"), ("bw_scan", "Ч/Б скан (контраст)")):
+        for val, lbl in (("original", "Цветной (как есть)"), ("grayscale", "Оттенки серого"), ("bw_scan", "Ч/Б скан (контраст)")):
             self._cmb_color.addItem(lbl, val)
         self._cmb_color.currentIndexChanged.connect(self._on_option_changed)
         row_col.addWidget(self._cmb_color, 1)
@@ -730,7 +738,8 @@ class ConvertPage(QWidget):
         self._qual_row_w = QWidget()
         ql_h = QHBoxLayout(self._qual_row_w)
         ql_h.setContentsMargins(0, 0, 0, 0)
-        self._lbl_qual = QLabel("Качество: 92%")
+        self._lbl_qual = QLabel("Качество фото: 92%")
+        self._lbl_qual.setToolTip("Чем выше процент, тем чётче картинка и больше размер файла")
         self._sld_qual = ModernSlider(Qt.Orientation.Horizontal)
         self._sld_qual.setRange(40, 100)
         self._sld_qual.setValue(92)
@@ -739,7 +748,8 @@ class ConvertPage(QWidget):
         ql_h.addWidget(self._sld_qual, 1)
         q_lay_in.addWidget(self._qual_row_w)
 
-        self._chk_strip_meta = ToggleSwitch("Удалить метаданные (EXIF / PDF)", checked=False)
+        self._chk_strip_meta = ToggleSwitch("Стереть скрытые данные (дату, GPS, автора)", checked=False)
+        self._chk_strip_meta.setToolTip("Удаляет служебные данные камеры и автора из фото и PDF (EXIF / метаданные)")
         self._chk_strip_meta.toggled.connect(self._on_option_changed)
         q_lay_in.addWidget(self._chk_strip_meta)
 
@@ -826,11 +836,11 @@ class ConvertPage(QWidget):
 
         self._cmb_resize = QComboBox()
         for val, lbl in (
-            ("original", "Оригинальный размер"),
-            ("a4_300", "Под A4 (300 DPI)"),
+            ("original", "Не менять размер"),
+            ("a4_300", "Под лист A4 (для печати)"),
             ("photo_10x15", "Под фото 10×15 см"),
-            ("max_2560", "Макс. сторона 2560 px"),
-            ("max_1920", "Макс. сторона 1920 px"),
+            ("max_2560", "Для экрана (средний размер)"),
+            ("max_1920", "Для мессенджеров (компактный)"),
         ):
             self._cmb_resize.addItem(lbl, val)
         self._cmb_resize.currentIndexChanged.connect(self._on_option_changed)
@@ -845,6 +855,14 @@ class ConvertPage(QWidget):
         row_rot.addWidget(self._cmb_rotation, 1)
         img_in.addLayout(row_rot)
         body_lay.addWidget(self._sec_img)
+
+        self._chk_deepseek_ocr = ToggleSwitch("Распознать текст со скана (DeepSeek ИИ)", checked=False)
+        self._chk_deepseek_ocr.setToolTip(
+            "Перепечатывает скан PDF в редактируемый текст и таблицы Word / TXT через облачный ИИ (нужен ключ в Настройках)"
+        )
+        self._chk_deepseek_ocr.setVisible(False)
+        self._chk_deepseek_ocr.toggled.connect(self._on_option_changed)
+        body_lay.addWidget(self._chk_deepseek_ocr)
 
         for cmb in (
             self._cmb_dpi,
@@ -934,6 +952,7 @@ class ConvertPage(QWidget):
         self._set_combo_value(self._cmb_resize, str(s.get("resize_preset", "original")))
         self._set_combo_value(self._cmb_rotation, int(s.get("rotation", 0)))
         self._chk_strip_meta.setChecked(bool(s.get("strip_metadata", False)))
+        self._chk_deepseek_ocr.setChecked(bool(s.get("use_deepseek_ocr", False)))
 
         for pid, btn in self._preset_buttons.items():
             btn.set_selected(pid == self._active_preset_id)
@@ -963,6 +982,7 @@ class ConvertPage(QWidget):
         self._set_combo_value(self._cmb_resize, "original")
         self._set_combo_value(self._cmb_rotation, 0)
         self._chk_strip_meta.setChecked(False)
+        self._chk_deepseek_ocr.setChecked(False)
         self._sync_ui_state()
 
     def _create_custom_preset(self) -> None:
@@ -1024,23 +1044,25 @@ class ConvertPage(QWidget):
         self._kb_row_w.setVisible(fmt in ("jpg", "webp"))
         self._sec_pdf.setVisible(is_pdf)
         self._sec_img.setVisible(is_img)
+        self._chk_deepseek_ocr.setVisible(fmt in ("docx", "txt"))
         sec_keys = {k for k, _ in SECONDARY_FORMATS}
         self._more_formats_sec.set_summary(f"Выбран: {fmt.upper()}" if fmt in sec_keys else "WEBP, TIFF, TXT…")
 
         dpi = int(self._cmb_dpi.currentData() or 300)
+        dpi_short = {150: "Экран", 200: "Эконом", 300: "Печать", 600: "Фото"}.get(dpi, f"{dpi} DPI")
         col_map = {"original": "Цветной", "grayscale": "Серый", "bw_scan": "Ч/Б скан"}
         col_txt = col_map.get(str(self._cmb_color.currentData()), "Цветной")
         qual = self._sld_qual.value()
-        self._lbl_qual.setText(f"Качество: {qual}%")
+        self._lbl_qual.setText(f"Качество фото: {qual}%")
         target_kb = int(self._cmb_target_kb.currentData() or 0)
         size_hint = ""
         if target_kb and fmt in ("jpg", "webp"):
             size_hint = f" · ≤ {target_kb} КБ" if target_kb < 1024 else f" · ≤ {target_kb // 1024} МБ"
         q_sum = (
-            f"{dpi} DPI · {col_txt}"
+            f"{dpi_short} · {col_txt}"
             + (f" · {qual}%" if is_lossy else "")
             + size_hint
-            + (" · без мета" if self._chk_strip_meta.isChecked() else "")
+            + (" · без данных" if self._chk_strip_meta.isChecked() else "")
         )
         self._sec_quality.set_summary(q_sum)
 
@@ -1102,6 +1124,7 @@ class ConvertPage(QWidget):
             merged_filename=self._edit_merged_name.text().strip() or "Документ_печать",
             fit_excel_width=self._chk_excel_fit.isChecked(),
             strip_metadata=self._chk_strip_meta.isChecked(),
+            use_deepseek_ocr=self._chk_deepseek_ocr.isChecked() and self._target_format in ("docx", "txt"),
         )
 
     # ==== File Ingestion & Queue ====
@@ -1522,6 +1545,7 @@ class ConvertPage(QWidget):
             self._chk_split_pdf,
             self._chk_excel_fit,
             self._chk_strip_meta,
+            self._chk_deepseek_ocr,
         ):
             sw.set_theme(palette.accent, palette.is_dark, palette.text_secondary)
         for sec in (self._more_formats_sec, self._sec_quality, self._sec_pdf, self._sec_img):

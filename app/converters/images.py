@@ -429,7 +429,7 @@ def save_with_target_size(
 
     def _probe(probe_img: Image.Image, quality: int) -> bytes:
         probe_kwargs = dict(kwargs)
-        if fmt_upper == "JPEG":
+        if fmt_upper == "JPEG" and probe_img.mode == "RGB":
             probe_kwargs["subsampling"] = 0 if quality >= 90 else 2
         buf = io.BytesIO()
         try:

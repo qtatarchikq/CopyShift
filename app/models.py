@@ -32,6 +32,7 @@ class ConversionOptions(BaseModel):
     fit_excel_width: bool = True
     strip_metadata: bool = False
     multipage_tiff: bool = False
+    use_deepseek_ocr: bool = False
 
 
 class FileOverride(BaseModel):

@@ -11,7 +11,7 @@ from typing import Optional
 
 import pymupdf
 from PySide6.QtCore import QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QImage, QPageSize, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QImage, QPageLayout, QPageSize, QPainter, QPen, QPixmap
 from PySide6.QtPrintSupport import QPrintDialog, QPrinter
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -28,13 +28,20 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.print_layout import LayoutSpec, impose_pdf, plan_sheets, sheet_size_mm
+from app.converters.pdf_tools import release_pdf_memory
+from app.print_layout import NUP_GRID, LayoutSpec, booklet_pages, impose_pdf, plan_sheets, sheet_size_mm
 from app.ui.theme import ThemePalette
 
-_MODE_LABELS = [("nup", "Обычная (N на листе)"), ("booklet", "Буклет (2 на листе, двусторонне)")]
+_PAPER_PAGE_SIZES = {
+    "a4": QPageSize.PageSizeId.A4,
+    "a3": QPageSize.PageSizeId.A3,
+    "a5": QPageSize.PageSizeId.A5,
+}
+
+_MODE_LABELS = [("nup", "Несколько страниц на листе"), ("booklet", "Брошюра / буклет (сгиб пополам)")]
 _PAPER_LABELS = [("a4", "A4"), ("a3", "A3"), ("a5", "A5")]
 _NUP_LABELS = [(1, "1 страница"), (2, "2 страницы"), (4, "4 страницы"), (6, "6 страниц"), (9, "9 страниц")]
-_ORIENT_LABELS = [("auto", "Авто по исходнику"), ("portrait", "Книжная"), ("landscape", "Альбомная")]
+_ORIENT_LABELS = [("auto", "Авто (как в файле)"), ("portrait", "Вертикальная (книжная)"), ("landscape", "Горизонтальная (альбомная)")]
 
 
 def _plural(count: int, one: str, few: str, many: str) -> str:
@@ -59,6 +66,7 @@ class PrintPage(QWidget):
         self._palette = palette
         self._source: Optional[Path] = None
         self._page_count = 0
+        self._source_landscape = False
         self._build_ui()
 
     # ------------------------------------------------------------------ UI
@@ -89,7 +97,7 @@ class PrintPage(QWidget):
         title = QLabel("Печать")
         title.setObjectName("PageTitle")
         head.addWidget(title)
-        subtitle = self._muted("N-up листы, буклеты и прямая печать PDF: предпросмотр раскладки до отправки на принтер.")
+        subtitle = self._muted("Несколько страниц на листе, брошюры (буклеты) и прямая печать PDF с предпросмотром до принтера.")
         subtitle.setWordWrap(True)
         head.addWidget(subtitle)
         root.addLayout(head)
@@ -153,21 +161,21 @@ class PrintPage(QWidget):
         lay.addLayout(row2)
 
         row3 = QHBoxLayout()
-        row3.addWidget(QLabel("Поля, мм:"))
+        row3.addWidget(QLabel("Отступ от края, мм:"))
         self._sp_margin = QDoubleSpinBox()
         self._sp_margin.setRange(0.0, 40.0)
         self._sp_margin.setValue(8.0)
         self._sp_margin.setSingleStep(1.0)
         self._sp_margin.valueChanged.connect(self._on_layout_changed)
         row3.addWidget(self._sp_margin)
-        row3.addWidget(QLabel("Зазор, мм:"))
+        row3.addWidget(QLabel("Промежуток, мм:"))
         self._sp_gap = QDoubleSpinBox()
         self._sp_gap.setRange(0.0, 40.0)
         self._sp_gap.setValue(4.0)
         self._sp_gap.setSingleStep(1.0)
         self._sp_gap.valueChanged.connect(self._on_layout_changed)
         row3.addWidget(self._sp_gap)
-        self._chk_border = QCheckBox("Рамки ячеек")
+        self._chk_border = QCheckBox("Тонкие рамки вокруг страниц")
         self._chk_border.toggled.connect(self._on_layout_changed)
         row3.addWidget(self._chk_border)
         row3.addStretch(1)
@@ -231,6 +239,7 @@ class PrintPage(QWidget):
         try:
             with pymupdf.open(str(path)) as doc:
                 count = doc.page_count
+                src_land = bool(count > 0 and doc[0].rect.width > doc[0].rect.height)
         except Exception as exc:
             self.toast_requested.emit(f"Не удалось открыть PDF: {exc}", "error")
             return
@@ -239,9 +248,17 @@ class PrintPage(QWidget):
             return
         self._source = path
         self._page_count = count
+        self._source_landscape = src_land
         self._edit_path.setText(str(path))
         self._lbl_source_info.setText(f"{path.name} · страниц: {count}")
         self._on_layout_changed()
+
+    def _effective_landscape(self, spec: LayoutSpec) -> bool:
+        if spec.mode == "booklet":
+            return spec.orientation != "portrait"
+        return spec.orientation == "landscape" or (
+            spec.orientation == "auto" and self._source_landscape
+        )
 
     # ------------------------------------------------------------ painting
 
@@ -260,10 +277,11 @@ class PrintPage(QWidget):
         pages, sheets = self._page_count, plan.sheet_count
         if booklet:
             units = f"{_plural(plan.pages_total, 'сторона', 'стороны', 'сторон')} · " \
-                    f"{_plural(sheets, 'лист', 'листа', 'листов')} (дуплекс)"
+                    f"{_plural(sheets, 'лист', 'листа', 'листов')} (с двух сторон)"
         else:
             units = f"{_plural(sheets, 'лист', 'листа', 'листов')} по {spec.n_up} на листе"
-        w, h = sheet_size_mm(spec, landscape=(spec.orientation == "landscape" if spec.mode == "nup" else True))
+        landscape = self._effective_landscape(spec)
+        w, h = sheet_size_mm(spec, landscape=landscape)
         self._lbl_plan.setText(
             f"{pages} страниц → {units} · {spec.paper.upper()} {int(w)}×{int(h)} мм · "
             f"поля {spec.margin_mm:.0f} мм, зазор {spec.gap_mm:.0f} мм"
@@ -275,7 +293,7 @@ class PrintPage(QWidget):
     def _render_preview(self, spec: LayoutSpec) -> QPixmap:
         palette = self._palette
         target_w = 300
-        side_w, side_h = sheet_size_mm(spec, landscape=(spec.orientation == "landscape" if spec.mode == "nup" else True))
+        side_w, side_h = sheet_size_mm(spec, landscape=self._effective_landscape(spec))
         target_h = int(target_w * side_h / max(1.0, side_w))
         dpr = max(1.0, self.devicePixelRatioF())
         pix = QPixmap(int(target_w * dpr), int(target_h * dpr))
@@ -289,10 +307,17 @@ class PrintPage(QWidget):
 
         if spec.mode == "booklet":
             cols, rows = 2, 1
+            first_pair = booklet_pages(self._page_count)[0] if self._page_count > 0 else (0, 0)
+            slot_labels = [
+                str(pno + 1) if pno < self._page_count else "—"
+                for pno in first_pair
+            ]
         else:
-            from app.print_layout import NUP_GRID
-
             cols, rows = NUP_GRID[spec.n_up]
+            slot_labels = [
+                str(idx + 1) if idx < self._page_count else ""
+                for idx in range(cols * rows)
+            ]
         margin_px = max(4.0, target_w * (spec.margin_mm / max(1.0, side_w)))
         gap_px = max(2.0, target_w * (spec.gap_mm / max(1.0, side_w)))
         inner_w = target_w - 2 * margin_px
@@ -308,10 +333,7 @@ class PrintPage(QWidget):
         font = painter.font()
         font.setPixelSize(10)
         painter.setFont(font)
-        painter.setPen(QColor(palette.text_secondary))
-        number = 1
-        slots = cols * rows
-        for idx in range(slots):
+        for idx, label in enumerate(slot_labels):
             col = idx % cols
             row = idx // cols
             x = margin_px + col * (slot_w + gap_px)
@@ -320,69 +342,72 @@ class PrintPage(QWidget):
             painter.setPen(pen)
             painter.setBrush(fill)
             painter.drawRoundedRect(rect, 3, 3)
-            if number <= self._page_count:
+            if label:
                 painter.setPen(QColor(palette.text_muted))
-                painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, str(number))
-            number += 1
+                painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, label)
         painter.end()
         return pix
 
     # -------------------------------------------------------------- actions
-
-    def _impose_to_temp(self, spec: LayoutSpec) -> Optional[Path]:
-        if not self._source:
-            return None
-        tmp = Path(tempfile.mkdtemp(prefix="copyshift_print_"))
-        dest = tmp / "print_job.pdf"
-        impose_pdf(self._source, dest, spec)
-        return dest
 
     def _print(self) -> None:
         if not self._source:
             self.toast_requested.emit("Сначала выберите PDF", "warning")
             return
         spec = self._spec()
+        landscape = self._effective_landscape(spec)
         printer = QPrinter(QPrinter.PrinterMode.HighResolution)
-        printer.setPageSize(QPageSize((QPageSize.PageSizeId.A4)))
+        printer.setPageSize(QPageSize(_PAPER_PAGE_SIZES.get(spec.paper, QPageSize.PageSizeId.A4)))
+        printer.setPageOrientation(
+            QPageLayout.Orientation.Landscape if landscape else QPageLayout.Orientation.Portrait
+        )
         printer.setDocName(f"CopyShift — {self._source.name}")
         dialog = QPrintDialog(printer, self)
         dialog.setWindowTitle("Печать")
         if dialog.exec() != QPrintDialog.DialogCode.Accepted:
             return
         try:
-            from app.print_layout import plan_sheets
-
-            imposed = self._impose_to_temp(spec)
-            if imposed is None:
-                return
-            with pymupdf.open(str(imposed)) as doc:
-                painter = QPainter(printer)
-                try:
-                    for page_index in range(doc.page_count):
-                        if page_index > 0:
-                            printer.newPage()
-                        page_rect = printer.pageRect(QPrinter.Unit.DevicePixel)
-                        page = doc[page_index]
-                        scale = min(
-                            page_rect.width() / max(1.0, page.rect.width),
-                            page_rect.height() / max(1.0, page.rect.height),
-                        )
-                        zoom = max(0.5, scale)
-                        pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
-                        img = QImage(
-                            pix.samples,
-                            pix.width,
-                            pix.height,
-                            pix.stride,
-                            QImage.Format.Format_RGB888,
-                        )
-                        painter.drawImage(page_rect.topLeft(), img)
-                finally:
-                    painter.end()
-            plan = plan_sheets(self._page_count, spec)
-            self.toast_requested.emit(f"Отправлено на печать: {plan.sheet_count} листов", "success")
+            with tempfile.TemporaryDirectory(prefix="copyshift_print_", ignore_cleanup_errors=True) as tmp_dir:
+                imposed = Path(tmp_dir) / "print_job.pdf"
+                plan = impose_pdf(self._source, imposed, spec)
+                with pymupdf.open(str(imposed)) as doc:
+                    painter = QPainter(printer)
+                    if not painter.isActive():
+                        raise RuntimeError("Не удалось начать печать на выбранном принтере.")
+                    try:
+                        for page_index in range(doc.page_count):
+                            if page_index > 0:
+                                printer.newPage()
+                            page_rect = printer.pageRect(QPrinter.Unit.DevicePixel)
+                            page = doc[page_index]
+                            pw = max(1.0, float(page.rect.width))
+                            ph = max(1.0, float(page.rect.height))
+                            scale = min(
+                                page_rect.width() / pw,
+                                page_rect.height() / ph,
+                            )
+                            zoom = max(0.5, min(scale, 8192.0 / max(pw, ph)))
+                            pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
+                            img = QImage(
+                                pix.samples,
+                                pix.width,
+                                pix.height,
+                                pix.stride,
+                                QImage.Format.Format_RGB888,
+                            ).copy()
+                            del pix
+                            draw_w = pw * scale
+                            draw_h = ph * scale
+                            dx = page_rect.left() + (page_rect.width() - draw_w) / 2.0
+                            dy = page_rect.top() + (page_rect.height() - draw_h) / 2.0
+                            painter.drawImage(QRectF(dx, dy, draw_w, draw_h), img)
+                    finally:
+                        painter.end()
+            self.toast_requested.emit(f"Отправлено на печать: {_plural(plan.sheet_count, 'лист', 'листа', 'листов')}", "success")
         except Exception as exc:
             self.toast_requested.emit(f"Ошибка печати: {exc}", "error")
+        finally:
+            release_pdf_memory()
 
     def _save_pdf(self) -> None:
         if not self._source:

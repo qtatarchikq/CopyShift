@@ -210,6 +210,7 @@ class CopyShiftMainWindow(QMainWindow):
         page.toast_requested.connect(self.show_toast)
         page.history_changed.connect(self._on_history_changed)
         page.models_changed.connect(self._on_ai_models_changed)
+        page.open_settings_requested.connect(lambda: self.navigate_to("settings"))
         return page
 
     def _create_watch_page(self) -> QWidget:
@@ -252,8 +253,13 @@ class CopyShiftMainWindow(QMainWindow):
         page.mica_changed.connect(self._on_mica_toggled)
         page.toast_requested.connect(self.show_toast)
         page.storage_cleaned.connect(self._on_history_changed)
+        page.deepseek_config_changed.connect(self._on_deepseek_config_changed)
         page.sync_theme_pref(self._theme_pref)
         return page
+
+    def _on_deepseek_config_changed(self) -> None:
+        if "ai_tools" in self._pages:
+            self._pages["ai_tools"]._deepseek_panel.refresh_config()  # type: ignore[attr-defined]
 
     @property
     def convert_page(self) -> Any:

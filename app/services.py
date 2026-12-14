@@ -128,7 +128,7 @@ class AiBatchResult:
 
 
 _COPYSHIFT_JOB_DIR_RE = re.compile(
-    r"^(?:(?:idphoto|aibg|aiscan|aiup|auto)_)?20\d{6}_\d{6}_[0-9a-f]{4,12}$",
+    r"^(?:(?:idphoto|aibg|aiscan|aiup|auto|deepseek)_)?20\d{6}_\d{6}_[0-9a-f]{4,12}$",
     re.IGNORECASE,
 )
 

@@ -93,9 +93,9 @@ class HistoryPage(QWidget):
         flt = QHBoxLayout()
         flt.setSpacing(10)
         self._search = QLineEdit()
-        self._search.setPlaceholderText("Поиск по названию или пресету…")
+        self._search.setPlaceholderText("Поиск по названию файла или сценарию…")
         self._search.setClearButtonEnabled(True)
-        self._search.setToolTip("Ищет по названию заказа, подписи пресета и источнику")
+        self._search.setToolTip("Ищет по названию файла, выбранному сценарию и источнику")
 
         # Debounce typing so long journals are not re-rendered on every keystroke.
         self._search_timer = QTimer(self)

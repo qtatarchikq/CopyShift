@@ -15,6 +15,8 @@ from typing import Dict, List, Optional, Tuple, Union
 
 import pymupdf
 
+from app.converters.pdf_tools import release_pdf_memory
+
 # Paper sizes in millimetres (portrait orientation).
 PAPER_MM: Dict[str, Tuple[float, float]] = {
     "a4": (210.0, 297.0),
@@ -109,10 +111,10 @@ def plan_sheets(page_count: int, spec: LayoutSpec) -> PrintPlan:
 def _layout_rect(
     sheet_w: float, sheet_h: float, cols: int, rows: int, gap: float, margin: float
 ) -> Tuple[float, float, float, float]:
-    """Slot size (w, h) and origin (x, y) in points."""
+    """Slot size (w, h) and top-left origin (x0, y0) in PyMuPDF top-down points."""
     usable_w = sheet_w - 2 * margin - (cols - 1) * gap
     usable_h = sheet_h - 2 * margin - (rows - 1) * gap
-    return max(1.0, usable_w / cols), max(1.0, usable_h / rows), margin, sheet_h - margin
+    return max(1.0, usable_w / cols), max(1.0, usable_h / rows), margin, margin
 
 
 def _slot_rect(
@@ -121,7 +123,7 @@ def _slot_rect(
     col = index % cols
     row = index // cols
     x = x0 + col * (slot_w + gap)
-    y = y0 - (row + 1) * slot_h - row * gap
+    y = y0 + row * (slot_h + gap)
     return pymupdf.Rect(x, y, x + slot_w, y + slot_h)
 
 
@@ -148,11 +150,31 @@ def impose_pdf(src: PdfSource, dest: Union[str, Path], spec: Optional[LayoutSpec
     """
     spec = spec or LayoutSpec()
     doc, close_src = _open_source(src)
+    work_doc: Optional[pymupdf.Document] = None
     try:
         page_count = doc.page_count
-        landscape = spec.orientation == "landscape" or (
-            spec.orientation == "auto" and _source_is_landscape(doc)
-        )
+        if spec.mode == "booklet":
+            landscape = spec.orientation != "portrait"
+        else:
+            landscape = spec.orientation == "landscape" or (
+                spec.orientation == "auto" and _source_is_landscape(doc)
+            )
+
+        # Normalize /Rotate 90/180/270 pages so show_pdf_page never clips half of a rotated scan
+        src_doc = doc
+        if any(doc[p].rotation != 0 for p in range(page_count)):
+            if close_src:
+                for p in range(page_count):
+                    if doc[p].rotation != 0:
+                        doc[p].remove_rotation()
+            else:
+                work_doc = pymupdf.open()
+                work_doc.insert_pdf(doc)
+                for p in range(len(work_doc)):
+                    if work_doc[p].rotation != 0:
+                        work_doc[p].remove_rotation()
+                src_doc = work_doc
+
         paper_w, paper_h = PAPER_MM[spec.paper]
         if landscape:
             paper_w, paper_h = paper_h, paper_w
@@ -161,7 +183,7 @@ def impose_pdf(src: PdfSource, dest: Union[str, Path], spec: Optional[LayoutSpec
         out = pymupdf.open()
         try:
             if spec.mode == "booklet":
-                plan = plan_sheets(page_count, replace(spec, orientation="auto"))
+                plan = replace(plan_sheets(page_count, spec), landscape=landscape)
                 cols, rows = 2, 1
                 pairs = booklet_pages(page_count)
                 slot_w, slot_h, x0, y0 = _layout_rect(sheet_w, sheet_h, cols, rows, gap, margin)
@@ -171,11 +193,11 @@ def impose_pdf(src: PdfSource, dest: Union[str, Path], spec: Optional[LayoutSpec
                         if pno >= page_count:
                             continue
                         rect = _slot_rect(slot, cols, rows, slot_w, slot_h, gap, x0, y0)
-                        page.show_pdf_page(rect, doc, pno, keep_proportion=True)
+                        page.show_pdf_page(rect, src_doc, pno, keep_proportion=True)
                         if spec.border:
                             page.draw_rect(rect, color=(0.6, 0.6, 0.6), width=0.5)
             else:
-                plan = plan_sheets(page_count, spec)
+                plan = replace(plan_sheets(page_count, spec), landscape=landscape)
                 cols, rows = NUP_GRID[spec.n_up]
                 slots = cols * rows
                 slot_w, slot_h, x0, y0 = _layout_rect(sheet_w, sheet_h, cols, rows, gap, margin)
@@ -183,7 +205,7 @@ def impose_pdf(src: PdfSource, dest: Union[str, Path], spec: Optional[LayoutSpec
                     page = out.new_page(width=sheet_w, height=sheet_h)
                     for slot, pno in enumerate(range(start, min(start + slots, page_count))):
                         rect = _slot_rect(slot, cols, rows, slot_w, slot_h, gap, x0, y0)
-                        page.show_pdf_page(rect, doc, pno, keep_proportion=True)
+                        page.show_pdf_page(rect, src_doc, pno, keep_proportion=True)
                         if spec.border:
                             page.draw_rect(rect, color=(0.6, 0.6, 0.6), width=0.5)
             out.save(str(dest), garbage=3, deflate=True)
@@ -191,8 +213,11 @@ def impose_pdf(src: PdfSource, dest: Union[str, Path], spec: Optional[LayoutSpec
             out.close()
         return plan
     finally:
+        if work_doc is not None:
+            work_doc.close()
         if close_src:
             doc.close()
+        release_pdf_memory()
 
 
 def sheet_size_mm(spec: LayoutSpec, landscape: bool = False) -> Tuple[float, float]:
