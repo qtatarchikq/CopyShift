@@ -50,6 +50,7 @@ from app.ui.win_dwm import (
     detect_windows_dark_theme,
     load_bundled_fonts,
 )
+from app.usage_stats import track
 from app.whats_new import get_whats_new
 
 _RESIZE_MARGIN = 6
@@ -392,6 +393,7 @@ class CopyShiftMainWindow(QMainWindow):
         w = self._ensure_page(page_id)
         if w is None:
             return
+        track("pages", name=page_id)
         self._stack.setCurrentWidget(w)
         self._sidebar.set_active_page(page_id, animate=self.isVisible())
         self._titlebar.set_breadcrumb(self._page_titles.get(page_id, page_id))

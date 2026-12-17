@@ -52,6 +52,18 @@ def get_active_log_file() -> Path:
 _API_KEY_REDACT_RE = re.compile(r"\bsk-[A-Za-z0-9_-]{12,}\b")
 
 
+class _StatsLogHandler(logging.Handler):
+    """Feeds warning/error counts into the lightweight usage statistics."""
+
+    def emit(self, record: logging.LogRecord) -> None:  # noqa: A003
+        try:
+            from app.usage_stats import track_log_record
+
+            track_log_record(record.levelname, record.levelno)
+        except Exception:
+            pass
+
+
 def _redact_user_home(text: str) -> str:
     try:
         home = str(Path.home())
@@ -113,6 +125,8 @@ def init_logging(
             _ACTIVE_LOG_FILE = log_path
         except OSError:
             logger.addHandler(logging.NullHandler())
+
+        logger.addHandler(_StatsLogHandler())
 
         if enable_faulthandler:
             try:
@@ -289,6 +303,25 @@ def build_diagnostics_report(log_file: Optional[Path] = None, max_log_lines: int
         f"threads={ort_info['threads']} (mode={ort_info['perf_mode']}), "
         f"providers={ort_info['available_providers']}, active={ort_info['active_provider']}",
     ]
+
+    try:
+        from app.usage_stats import snapshot_usage_stats
+
+        st = snapshot_usage_stats()
+        conv = st.get("conversions", {})
+        top_fmt = sorted(conv.get("by_format", {}).items(), key=lambda kv: -kv[1])[:6]
+        top_preset = sorted(conv.get("by_preset", {}).items(), key=lambda kv: -kv[1])[:6]
+        features = sorted(st.get("features", {}).items(), key=lambda kv: -kv[1])[:6]
+        pages = sorted(st.get("pages", {}).items(), key=lambda kv: -kv[1])[:6]
+        log_cnt = st.get("log", {})
+        lines.append(
+            f"Usage: sessions={st.get('sessions', 0)}, conversions={conv.get('total', 0)} "
+            f"(files={conv.get('files', 0)}, failed={conv.get('failed', 0)}), "
+            f"by_format={top_fmt}, by_preset={top_preset}, features={features}, pages={pages}, "
+            f"log_errors={log_cnt.get('errors', 0)} / warnings={log_cnt.get('warnings', 0)}"
+        )
+    except Exception:
+        pass
 
     src_log = log_file if log_file is not None else _ACTIVE_LOG_FILE
     if src_log.is_file():

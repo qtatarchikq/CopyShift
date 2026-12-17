@@ -38,6 +38,7 @@ from app.meta import (
     APP_VERSION,
 )
 from app.services import CopyShiftCore, run_startup_housekeeping, sweep_stale_temp
+from app.usage_stats import flush_usage_stats, init_usage_stats
 
 
 def _cleanup_temp() -> None:
@@ -205,6 +206,7 @@ def main() -> None:
     try:
         sweep_stale_temp()
         init_logging(enable_faulthandler=True, install_hooks=True)
+        init_usage_stats()
 
         from PySide6.QtCore import Qt
         from PySide6.QtWidgets import QApplication
@@ -283,6 +285,7 @@ def main() -> None:
         if core is not None:
             core.shutdown()
         _cleanup_temp()
+        flush_usage_stats(force=True)
         shutdown_logging()
 
 

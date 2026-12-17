@@ -22,6 +22,7 @@ from app.converters.ai_models import has_all_bundled_models
 from app.logging_setup import get_logger
 from app.meta import APP_NAME, APP_VERSION, GITHUB_RELEASES_API, GITHUB_REPO_URL
 from app.models import UpdateStatus
+from app.usage_stats import track
 
 _LOG = get_logger("updater")
 
@@ -458,6 +459,7 @@ class GitHubUpdaterService:
         self._on_prepare_exit = None
 
     def check_for_updates(self, silent: bool = False) -> UpdateStatus:
+        track("updates", name="checks")
         emit_checking: Optional[UpdateStatus] = None
         with self._lock:
             if self._downloading or self._checking:
@@ -646,6 +648,7 @@ class GitHubUpdaterService:
         return snap
 
     def start_download_and_install(self) -> UpdateStatus:
+        track("updates", name="installs")
         with self._lock:
             if self._downloading:
                 return self._state.model_copy(deep=True)

@@ -67,6 +67,7 @@ from app.models import (
     OutputArtifact,
 )
 from app.updater import GitHubUpdaterService, cleanup_old_updates
+from app.usage_stats import track_conversion, track_feature
 from app.watcher import WatchFolderService
 
 THUMBS_DIR = WORK_DIR / "thumbs"
@@ -661,6 +662,14 @@ class CopyShiftCore:
             on_before_finish=on_before_finish,
             cancel_event=cancel_event,
         )
+        track_conversion(
+            options.target_format,
+            preset_label or "manual",
+            len(files),
+            failed=result_job.failed_files,
+        )
+        if getattr(options, "use_deepseek_ocr", False):
+            track_feature("deepseek_ocr", files=len(files))
         return result_job, recorded[0]
 
     def get_or_create_ai_cutout(
@@ -768,6 +777,7 @@ class CopyShiftCore:
         from app.converters.id_photo import get_sheet_spec
         sheet_label = get_sheet_spec(req.sheet_size)["short_label"]
         preset_label = f"Фото {preset['name']} ({req.count} шт · {sheet_label})"
+        track_feature("id_photo", files=len(artifacts))
         cal_note = f" · калибр. {layout.scale_x * 100:.1f}%×{layout.scale_y * 100:.1f}%" if layout.is_calibrated else ""
         sheet_summary = (
             f"{layout.cols}×{layout.rows} на листе {layout.sheet_w_mm:g}×{layout.sheet_h_mm:g} мм"
@@ -977,6 +987,7 @@ class CopyShiftCore:
         mode_lbl = "Прозрачный" if options.bg_mode == "transparent" and options.output_format != "jpg" else f"Фон {options.bg_color}"
         preset_label = f"ИИ-фон ({mode_lbl} · {options.output_format.upper()})"
         summary = f"Обработано: {total} · {mode_lbl} · {options.output_format.upper()}"
+        track_feature("ai_bg", files=total)
         return self._record_ai_batch(
             job_id=job_id,
             tool_name="bg",
@@ -1117,6 +1128,7 @@ class CopyShiftCore:
         fmt_lbl = "A4 PDF" if options.output_format == "pdf" else options.output_format.upper()
         preset_label = f"ИИ-скан ({mlbl} → {fmt_lbl})"
         summary = f"{total} стр. · {mlbl} · {fmt_lbl}"
+        track_feature("ai_scan", files=total)
         return self._record_ai_batch(
             job_id=job_id,
             tool_name="scan",
@@ -1217,6 +1229,7 @@ class CopyShiftCore:
         else:
             summary = f"{total} фото · {scale}× · {options.output_format.upper()}"
         preset_label = f"ИИ-апскейл {scale}× ({options.output_format.upper()})"
+        track_feature("ai_upscale", files=total)
         return self._record_ai_batch(
             job_id=job_id,
             tool_name="upscale",
