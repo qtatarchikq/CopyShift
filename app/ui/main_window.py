@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, cast
 
 from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication, QIcon, QKeySequence, QMouseEvent, QShortcut
@@ -460,7 +460,8 @@ class CopyShiftMainWindow(QMainWindow):
         """Close any active modal dialogs, shut down cleanly, and exit Qt loop immediately for upgrade."""
         app = QApplication.instance()
         if app is not None:
-            for top in list(app.topLevelWidgets()):
+            # instance() is typed as QCoreApplication, but the running instance is a QApplication.
+            for top in list(cast(QApplication, app).topLevelWidgets()):
                 if top is not self and top.isVisible():
                     try:
                         top.close()
@@ -505,8 +506,10 @@ class CopyShiftMainWindow(QMainWindow):
                 font_family=self._font_family,
                 mica_active=self._mica_active,
             )
-            if app.styleSheet() != css:
-                app.setStyleSheet(css)
+            # instance() is typed as QCoreApplication, but the running instance is a QApplication.
+            qt_app = cast(QApplication, app)
+            if qt_app.styleSheet() != css:
+                qt_app.setStyleSheet(css)
 
     def _apply_theme(self, theme_pref: str, persist: bool = True) -> None:
         pref = theme_pref if theme_pref in ("system", "light", "dark") else "system"

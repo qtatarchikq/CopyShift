@@ -1,0 +1,15 @@
+{
+  "include": ["app", "desktop_app.py", "scripts"],
+  "exclude": ["**/__pycache__", ".venv", "build", "dist", "models", "workspace_tmp", "output"],
+  "venvPath": ".",
+  "venv": ".venv",
+  "pythonVersion": "3.10",
+  "typeCheckingMode": "basic",
+  "reportMissingImports": "warning",
+  "reportMissingTypeStubs": "none",
+  "reportUnusedImport": "none",
+  "reportUnusedClass": "none",
+  "reportUnusedFunction": "none"
+}
+
+

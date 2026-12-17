@@ -1166,7 +1166,7 @@ class AiStudioPage(QWidget):
             th.setFixedSize(36, 36)
             th.setPixmap(self._get_cached_thumb(p, 36))
             th.setCursor(Qt.CursorShape.PointingHandCursor)
-            th.mousePressEvent = lambda _e, i=idx: self._select_file_index(i)  # type: ignore[method-assign]
+            th.mousePressEvent = lambda _e, i=idx: self._select_file_index(i)
 
             short_name = p.name if len(p.name) <= 16 else p.name[:13] + "…"
             btn_sel = QPushButton(short_name)

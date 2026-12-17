@@ -16,7 +16,7 @@ import time
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple, cast
 
 import psutil
 
@@ -903,6 +903,8 @@ def _csv_to_html_body(src_path: Path) -> str:
 
 def _pptx_to_html_body(src_path: Path) -> str:
     import pptx
+    from pptx.shapes.autoshape import Shape
+    from pptx.shapes.graphfrm import GraphicFrame
 
     prs = pptx.Presentation(str(src_path))
     slides_html: List[str] = []
@@ -910,13 +912,17 @@ def _pptx_to_html_body(src_path: Path) -> str:
         blocks: List[str] = [f'<div class="slide-num">Слайд {idx}</div>']
         for shape in slide.shapes:
             if shape.has_text_frame:
-                for p in shape.text_frame.paragraphs:
+                # text_frame lives on Shape (and subclasses), not on BaseShape;
+                # the has_text_frame guard does not narrow the static type.
+                for p in cast(Shape, shape).text_frame.paragraphs:
                     text = p.text.strip()
                     if text:
                         blocks.append(f"<p>{html_lib.escape(text)}</p>")
             if shape.has_table:
                 tbl_rows = []
-                for r_idx, row in enumerate(shape.table.rows):
+                # table lives on GraphicFrame, not on BaseShape; _RowCollection is
+                # iterable at runtime but the python-pptx stubs do not mark it so.
+                for r_idx, row in enumerate(cast(Iterable, cast(GraphicFrame, shape).table.rows)):
                     tag = "th" if r_idx == 0 else "td"
                     cells = "".join(f"<{tag}>{html_lib.escape(c.text.strip())}</{tag}>" for c in row.cells)
                     tbl_rows.append(f"<tr>{cells}</tr>")
@@ -943,7 +949,9 @@ def _text_to_docx(src_path: Path, ext: str, out_path: Path) -> None:
 
     text = _clean_xml_str(_read_text_smart(src_path))
     d = docx.Document()
-    d.styles["Normal"].font.name = "Calibri"
+    # BaseStyle.font exists at runtime, but pyright cannot infer it from the
+    # unannotated property in the py.typed python-docx package.
+    cast(Any, d.styles["Normal"]).font.name = "Calibri"
     if ext == "md":
         for line in text.splitlines():
             stripped = line.strip()
@@ -1211,6 +1219,7 @@ def convert_document_file(
                 wb = openpyxl.Workbook()
                 try:
                     ws = wb.active
+                    assert ws is not None  # a freshly created workbook always has a sheet
                     ws.title = "Данные"
                     for row in _csv_read_rows(src_path):
                         ws.append([_clean_xml_str(c) for c in row])

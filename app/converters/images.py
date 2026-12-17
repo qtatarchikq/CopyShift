@@ -3,7 +3,7 @@ from __future__ import annotations
 import io
 import math
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, cast
 
 from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 
@@ -83,7 +83,7 @@ def load_image(src_path: Path, dpi: int = 300, *, max_side: Optional[int] = None
             max_dim = max(1.0, float(page.rect.width), float(page.rect.height))
             scale = max(0.05, min(max(1.0, dpi / 72.0), _SVG_RENDER_MAX_SIDE / max_dim))
             pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=True)
-            img = Image.frombytes("RGBA", [pix.width, pix.height], pix.samples)
+            img = Image.frombytes("RGBA", (pix.width, pix.height), pix.samples)
             del pix
             return img
         finally:
@@ -170,7 +170,8 @@ def flatten_to_rgb(img: Image.Image, bg_color: Tuple[int, int, int] = (255, 255,
         finally:
             gray8.close()
     if img.mode in ("I", "F"):
-        lo, hi = img.getextrema()
+        # For "I"/"F" modes Pillow always returns a (float, float) extrema pair.
+        lo, hi = cast("Tuple[float, float]", img.getextrema())
         if not (math.isfinite(lo) and math.isfinite(hi)):
             lo, hi = 0.0, 255.0
         span = float(hi - lo) if hi > lo else 1.0

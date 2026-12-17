@@ -32,11 +32,4 @@ exclude_lines = [
     "raise NotImplementedError",
 ]
 
-# Type checking is informational in CI (not a gate yet): it must not fail the
-# build while the PySide6 stubs and legacy dynamic code are still being typed.
-[tool.pyright]
-include = ["app", "desktop_app.py"]
-exclude = ["**/__pycache__", ".venv", "build", "dist", "models", "workspace_tmp"]
-pythonVersion = "3.14"
-typeCheckingMode = "basic"
-reportMissingImports = "warning"
+# Pyright is configured in pyrightconfig.json (CI gate).

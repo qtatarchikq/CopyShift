@@ -65,9 +65,8 @@ jobs:
           coverage report --skip-covered
           coverage xml
 
-      - name: Pyright type check (informational)
+      - name: Pyright type check
         shell: pwsh
-        continue-on-error: true
         run: |
-          npm install -g pyright
           pyright
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

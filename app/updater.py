@@ -563,7 +563,8 @@ class GitHubUpdaterService:
             release_name = str(data.get("name") or tag or f"v{latest_ver}").strip()
             release_notes = str(data.get("body") or "").strip()[:1500]
             published_at = str(data.get("published_at") or "")[:10]
-            assets = data.get("assets") if isinstance(data.get("assets"), list) else []
+            raw_assets = data.get("assets")
+            assets: List[Dict[str, Any]] = raw_assets if isinstance(raw_assets, list) else []
 
             installed = is_installed_app()
             prefer_portable = is_portable_single_exe()

@@ -25,7 +25,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, cast
 
 from PIL import Image
 
@@ -371,7 +371,8 @@ def get_deepseek_balance(api_key: Optional[str] = None, timeout: float = _BALANC
         raise RuntimeError("Неожиданный ответ от DeepSeek API при проверке баланса.")
 
     is_avail = bool(data.get("is_available", False))
-    infos = data.get("balance_infos") if isinstance(data.get("balance_infos"), list) else []
+    raw_infos = data.get("balance_infos")
+    infos = raw_infos if isinstance(raw_infos, list) else []
     parts: List[str] = []
     for item in infos:
         if not isinstance(item, dict):
@@ -734,7 +735,9 @@ def markdown_to_docx(text: str, out_path: Path, *, doc_style: str = "standard") 
         font_name = "Calibri"
         base_pt = 11.5
 
-    normal = doc.styles["Normal"]
+    # BaseStyle.font exists at runtime, but pyright cannot infer it from the
+    # unannotated property in the py.typed python-docx package.
+    normal = cast(Any, doc.styles["Normal"])
     normal.font.name = font_name
     normal.font.size = Pt(base_pt)
 
@@ -849,10 +852,12 @@ def markdown_tables_to_xlsx(text: str, out_path: Path) -> Path:
     """Extract Markdown tables (or line rows as fallback) into a clean Excel .xlsx workbook."""
     import openpyxl
     from openpyxl.styles import Font
+    from openpyxl.utils import get_column_letter
 
     wb = openpyxl.Workbook()
     try:
         ws = wb.active
+        assert ws is not None  # a freshly created workbook always has a sheet
         ws.title = "Данные"
         lines = text.replace("\r\n", "\n").splitlines()
         rows_written = 0
@@ -895,7 +900,9 @@ def markdown_tables_to_xlsx(text: str, out_path: Path) -> Path:
         # Auto-fit column widths conservatively
         for col in ws.columns:
             max_len = 0
-            col_letter = col[0].column_letter
+            # MergedCell has no column_letter property; derive it from the column index
+            # (the stubs type `.column` as Optional, but it is always an int at runtime).
+            col_letter = get_column_letter(cast(int, col[0].column))
             for cell in col:
                 max_len = max(max_len, len(str(cell.value or "")))
             ws.column_dimensions[col_letter].width = min(60, max(12, max_len + 3))
@@ -989,7 +996,8 @@ def _extract_local_text_from_file(path: Path) -> str:
         import pymupdf
 
         with pymupdf.open(str(path)) as doc:
-            parts = [doc[i].get_text("text").strip() for i in range(len(doc))]
+            # With an explicit "text" argument PyMuPDF always returns str.
+            parts = [cast(str, doc[i].get_text("text")).strip() for i in range(len(doc))]
         return "\n\n".join(p for p in parts if p).strip()
     return ""
 

@@ -215,7 +215,11 @@ def trim_rgba_canvas(
     try:
         alpha = src.getchannel("A")
         try:
-            mask = alpha.point(lambda v: 255 if v >= alpha_threshold else 0)
+            # Pillow builds a flat 256-entry LUT for "L" images, so this list form
+            # is exactly equivalent to the lambda and keeps pyright's callable
+            # overload for "I"/"F" modes out of play.
+            threshold_lut = [255 if v >= alpha_threshold else 0 for v in range(256)]
+            mask = alpha.point(threshold_lut)
             try:
                 bbox = mask.getbbox()
             finally:

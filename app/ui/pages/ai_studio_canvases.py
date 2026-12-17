@@ -47,7 +47,7 @@ def _render_result_preview_pixmap(path: Path, max_side: int = 1600, page_index: 
                 rect = page.rect
                 scale = min(max_side / max(1.0, rect.width), max_side / max(1.0, rect.height), 2.5)
                 pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
-                im = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+                im = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
                 try:
                     return pil_to_qpixmap(im)
                 finally:
@@ -251,7 +251,8 @@ class BeforeAfterCanvas(QWidget):
             return
 
         rect = self._compute_image_rect()
-        has_after = self._after_pm is not None and not self._after_pm.isNull()
+        after_pm = self._after_pm
+        has_after = after_pm is not None and not after_pm.isNull()
 
         # Subtle checkerboard behind image so transparent PNGs look crisp
         self._draw_checkerboard(p, rect, self._palette.is_dark)
@@ -259,6 +260,7 @@ class BeforeAfterCanvas(QWidget):
         if not has_after:
             p.drawPixmap(rect, self._before_pm, QRectF(self._before_pm.rect()))
         else:
+            assert after_pm is not None  # has_after guarantees a valid pixmap here
             split_x = rect.left() + rect.width() * self._split
             # Left side: BEFORE
             p.save()
@@ -269,7 +271,7 @@ class BeforeAfterCanvas(QWidget):
             # Right side: AFTER
             p.save()
             p.setClipRect(QRectF(split_x, rect.top(), max(0.0, rect.right() - split_x), rect.height()))
-            p.drawPixmap(rect, self._after_pm, QRectF(self._after_pm.rect()))
+            p.drawPixmap(rect, after_pm, QRectF(after_pm.rect()))
             p.restore()
 
             # Crisp white divider line + draggable Fluent Blue handle
@@ -540,7 +542,7 @@ class ScanQuadCanvas(QWidget):
                 p.setBrush(QColor(self._palette.accent))
                 p.drawEllipse(pt, r, r)
                 p.setPen(QColor(self._palette.text_on_accent))
-                p.setFont(QFont("Segoe UI", 7.5, QFont.Weight.Bold))
+                p.setFont(QFont("Segoe UI", int(7.5), QFont.Weight.Bold))
                 p.drawText(QRectF(pt.x() - r, pt.y() - r, r * 2, r * 2), Qt.AlignmentFlag.AlignCenter, str(idx + 1))
 
         p.end()

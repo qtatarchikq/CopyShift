@@ -104,7 +104,8 @@ URL-поля артефактов (`download_url`, `preview_url`, `zip_url`) —
   dev-зависимости — в `requirements-dev.txt`.
 - **Покрытие и типы:** `coverage` (секции `[tool.coverage]` в `pyproject.toml`). CI запускает
   `coverage run --parallel-mode -m pytest`, затем `coverage combine / report / xml`. Pyright —
-  отдельный шаг CI (см. раздел 7).
+  гейт с v2.5.2: конфиг `pyrightconfig.json` (include `app/`, `desktop_app.py`, `scripts/`;
+  `basic`-режим, 0 ошибок), шаг CI падает при ошибках типов.
 
 ## 6. Карта рисков (горячие точки)
 

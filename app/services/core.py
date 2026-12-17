@@ -45,7 +45,7 @@ def _build_batch_inputs(
             overrides[qf.id] = FileOverride(
                 file_id=qf.id,
                 target_format=qf.target_override,
-                rotation=qf.rotation if qf.rotation in (0, 90, 180, 270) else 0,  # type: ignore[arg-type]
+                rotation=qf.rotation if qf.rotation in (0, 90, 180, 270) else 0,
                 page_range=qf.page_range.strip() or None,
             )
     return files_map, overrides

@@ -667,7 +667,7 @@ class SheetDiagramWidget(QWidget):
 
         if self._layout is None:
             p.setPen(QColor(self._palette.danger))
-            p.setFont(QFont("Segoe UI", 8.5))
+            p.setFont(QFont("Segoe UI", int(8.5)))
             p.drawText(
                 outer.adjusted(10, 6, -10, -6),
                 Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
@@ -712,12 +712,12 @@ class SheetDiagramWidget(QWidget):
 
         tx = 108
         p.setPen(QColor(self._palette.text))
-        p.setFont(QFont("Segoe UI", 9.0, QFont.Weight.Bold))
+        p.setFont(QFont("Segoe UI", int(9.0), QFont.Weight.Bold))
         sheet_lbl = ID_SHEET_SIZES.get(ly.sheet_size, {}).get("short_label", ly.sheet_size)
         p.drawText(QRectF(tx, 12, self.width() - tx - 8, 19), Qt.AlignmentFlag.AlignLeft, f"{sheet_lbl} · {ly.cols}×{ly.rows}")
 
         p.setPen(QColor(self._palette.text_secondary))
-        p.setFont(QFont("Segoe UI", 8.2))
+        p.setFont(QFont("Segoe UI", int(8.2)))
         p.drawText(
             QRectF(tx, 33, self.width() - tx - 8, 17),
             Qt.AlignmentFlag.AlignLeft,

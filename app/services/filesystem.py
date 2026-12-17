@@ -230,7 +230,7 @@ def open_path_in_os(path: Path | str) -> bool:
             return False
         norm = os.path.normpath(str(p))
         if os.name == "nt":
-            os.startfile(norm)  # type: ignore[attr-defined]
+            os.startfile(norm)
         else:
             subprocess.Popen(["xdg-open", norm])
         return True
@@ -248,7 +248,7 @@ def reveal_in_explorer(path: Path | str) -> bool:
             if p.is_file():
                 subprocess.Popen(["explorer", f"/select,{norm}"])
             else:
-                os.startfile(norm)  # type: ignore[attr-defined]
+                os.startfile(norm)
         return True
     except OSError:
         return False

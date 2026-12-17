@@ -185,7 +185,7 @@ class _PresetCardButton(QPushButton):
             "compress_gosuslugi": "Сжать PDF",
             "pdf_to_jpg_300": "PDF → JPG",
         }
-        self._title = ElidedLabel(short_titles.get(str(preset.get("id")), preset["name"]))
+        self._title = ElidedLabel(short_titles.get(str(preset.get("id")), preset["name"] or ""))
         self._title.setStyleSheet("font-weight: 700; font-size: 12px;")
         self._title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 

@@ -7,7 +7,7 @@ import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
 from PIL import Image
 
@@ -53,8 +53,10 @@ def _get_pymupdf():
     if not _MUPDF_CONFIGURED:
         _MUPDF_CONFIGURED = True
         try:
-            # Cap MuPDF internal decoded image cache at 64 MB instead of 256 MB default
-            pymupdf.TOOLS.store_maxsize = _MUPDF_STORE_MAX_BYTES
+            # Cap MuPDF internal decoded image cache at 64 MB instead of 256 MB default.
+            # In PyMuPDF >= 2.0 store_maxsize is a read-only staticmethod getter, so this
+            # assignment is a harmless no-op kept for compatibility with older PyMuPDF.
+            pymupdf.TOOLS.store_maxsize = _MUPDF_STORE_MAX_BYTES  # pyright: ignore[reportAttributeAccessIssue]
         except Exception:
             pass
     return pymupdf
@@ -127,7 +129,7 @@ def create_pdf_thumbnail(src_path: Path, thumb_path: Path, max_size: int = 240) 
             scale = min(max_size / max(1.0, rect.width), max_size / max(1.0, rect.height))
             scale = max(0.01, min(scale, 2.0))
             pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
-            img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+            img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
             del pix
             try:
                 img.save(thumb_path, format="JPEG", quality=_JPEG_THUMB_QUALITY, optimize=True)
@@ -194,10 +196,10 @@ def _render_page_to_pil(page, dpi: int, color_mode: str, rotation: int) -> Image
     mat = pymupdf.Matrix(scale, scale)
     if color_mode == "grayscale":
         pix = page.get_pixmap(matrix=mat, colorspace=pymupdf.csGRAY, alpha=False)
-        img = Image.frombytes("L", [pix.width, pix.height], pix.samples)
+        img = Image.frombytes("L", (pix.width, pix.height), pix.samples)
     else:
         pix = page.get_pixmap(matrix=mat, alpha=False)
-        img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+        img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
     del pix
 
     if rotation in (90, 180, 270):
@@ -593,7 +595,8 @@ def pdf_to_txt(
         indices = parse_page_range(options.page_range, len(doc))
         parts: List[str] = []
         for idx in indices:
-            text = doc[idx].get_text("text").strip()
+            # With an explicit "text" argument PyMuPDF always returns str.
+            text = cast(str, doc[idx].get_text("text")).strip()
             parts.append(f"--- Страница {idx + 1} ---\n{text}" if len(indices) > 1 else text)
         out_path = out_dir / f"{stem}.txt"
         out_path.write_text("\n\n".join(parts), encoding="utf-8")
@@ -621,7 +624,9 @@ def pdf_to_docx(
     pdf_doc = _open_pdf_checked(src_path)
     word_doc = docx.Document()
 
-    normal_style = word_doc.styles["Normal"]
+    # BaseStyle.font exists at runtime, but pyright cannot infer it from the
+    # unannotated property in the py.typed python-docx package.
+    normal_style = cast(Any, word_doc.styles["Normal"])
     normal_style.font.name = "Calibri"
     normal_style.font.size = Pt(11)
 
@@ -631,7 +636,8 @@ def pdf_to_docx(
             if page_pos > 0:
                 word_doc.add_page_break()
             page = pdf_doc[idx]
-            page_dict = page.get_text("dict")
+            # With an explicit "dict" argument PyMuPDF always returns a dict.
+            page_dict = cast(dict[str, Any], page.get_text("dict"))
             blocks = sorted(
                 page_dict.get("blocks", []),
                 key=lambda b: (round(float((b.get("bbox") or (0, 0, 0, 0))[1]), 1), float((b.get("bbox") or (0, 0, 0, 0))[0])),

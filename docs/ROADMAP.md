@@ -103,12 +103,12 @@
 
 | Место | Проблема | Действие | Объём |
 |---|---|---|---|
-| `app/services.py` | монолит 1250 строк | разделить на доменные модули, фасад сохранить | S–M |
-| `app/ui/pages/*` | дублирование карточки результата и QThread-обвязки | общие `ResultActions` + `start_worker_thread` | S |
-| `tests/` | 3 скрипта + bridge, не pytest-идиома | поэтапный переезд, фикстуры `conftest.py` | M |
-| `app/ui/theme.py` | QSS ~17 КБ одним куском | разбить по компонентам, токены размеров/цветов | M |
+| `app/services.py` | монолит 1250 строк | ✅ разделён на пакет `app/services/` (v2.5.2) | S–M |
+| `app/ui/pages/*` | дублирование карточки результата и QThread-обвязки | ✅ общие `ResultActions` + `start_worker_thread` | S |
+| `tests/` | 3 скрипта + bridge, не pytest-идиома | ✅ переезд завершён, bridge удалён (v2.5.2) | M |
+| `app/ui/theme.py` | QSS ~17 КБ одним куском | ✅ вынесен в `theme_qss.py`, 18 частей, байт-в-байт (v2.5.2) | M |
 | `app/converters/documents.py` | COM-хост хрупок (SEH/RPC) | watchdog + LibreOffice fallback + ретраи | M |
-| типы | pyright в CI информационно | включить как gate после чистки `# type: ignore` | M |
+| типы | pyright в CI информационно | ✅ включён как gate: `pyrightconfig.json`, 0 ошибок (v2.5.2) | M |
 | docs | только ARCHITECTURE.md | держать ROADMAP + чек-лист релиза актуальными | S |
 
 ---
