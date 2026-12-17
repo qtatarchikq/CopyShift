@@ -583,6 +583,7 @@ class ConvertPage(QWidget):
         self._btn_res_open.clicked.connect(self._open_last_primary)
 
         self._btn_res_preview = QPushButton("Просмотр")
+        self._btn_res_preview.setToolTip("Посмотреть все файлы результата (стрелки ← → для переключения)")
         self._btn_res_preview.setObjectName("SecondaryBtn")
         self._btn_res_preview.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_res_preview.clicked.connect(self._preview_last_primary)
@@ -1458,10 +1459,11 @@ class ConvertPage(QWidget):
         open_path_in_os(artifacts[0])
 
     def _preview_last_primary(self) -> None:
-        p = self._get_last_primary_path()
-        if p:
-            dlg = NativePreviewDialog(p, parent=self)
-            dlg.exec()
+        artifacts = self._get_last_artifacts()
+        if not artifacts:
+            return
+        dlg = NativePreviewDialog(artifacts[0], parent=self, files=artifacts)
+        dlg.exec()
 
     def _save_last_primary(self) -> None:
         artifacts = self._get_last_artifacts()

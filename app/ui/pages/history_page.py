@@ -314,7 +314,10 @@ class HistoryPage(QWidget):
         btn_prev.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_prev.setEnabled(can_preview)
         if can_preview and primary_path is not None:
-            btn_prev.clicked.connect(lambda _c, p=primary_path: NativePreviewDialog(p, parent=self).exec())
+            preview_files = all_files if len(all_files) > 1 else None
+            btn_prev.clicked.connect(
+                lambda _c, p=primary_path, fs=preview_files: NativePreviewDialog(p, parent=self, files=fs).exec()
+            )
         else:
             btn_prev.setToolTip("Встроенный просмотр доступен для PDF и изображений")
 

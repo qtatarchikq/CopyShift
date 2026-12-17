@@ -981,7 +981,7 @@ def main() -> None:
                 multi_artifacts = []
                 for page_no in range(1, 4):
                     fpath = multi_out_dir / f"документ_p{page_no:02d}.jpg"
-                    fpath.write_bytes(b"\xff\xd8\xff\xe0" + bytes(64))
+                    Image.new("RGB", (120, 90), (200, 150, 100)).save(fpath, "JPEG")
                     multi_artifacts.append(
                         OutputArtifact(
                             name=fpath.name,
@@ -1014,8 +1014,22 @@ def main() -> None:
                 assert "ещё 2" in win.convert_page._res_title.text()
                 assert "3" in win.convert_page._res_badge.text()
                 assert "документ_p02.jpg" in win.convert_page._res_title.toolTip()
+
+                # Preview dialog must page through every artifact (prev/next), not just the first
+                from app.ui.dialogs import NativePreviewDialog
+
+                dlg = NativePreviewDialog(multi_artifacts[0].rel_path and (multi_out_dir / multi_artifacts[0].name), parent=win, files=[multi_out_dir / a.name for a in multi_artifacts])
+                assert dlg._file_index == 0 and len(dlg._files) == 3
+                assert dlg._page_lbl.text() == "1 / 3"
+                dlg._go_forward()
+                assert dlg._file_index == 1 and dlg._path.name == "документ_p02.jpg"
+                assert dlg._page_lbl.text() == "2 / 3"
+                assert dlg._next_btn.isEnabled() is True and dlg._prev_btn.isEnabled() is True
+                dlg._go_file(99)
+                assert dlg._file_index == 2 and not dlg._next_btn.isEnabled()
+                dlg.close()
                 win.convert_page._last_job = None
-                print("  [OK] Result card exposes all per-page artifacts (title, badge, tooltip)")
+                print("  [OK] Result card exposes all per-page artifacts + preview dialog pages through them")
                 win.navigate_to("id_photo")
                 win.id_photo_page.load_photo(portrait_path)
                 assert win.id_photo_page._canvas.effective_dpi() >= 250

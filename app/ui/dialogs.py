@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional, Sequence
 
 from PIL import Image
 from PySide6.QtCore import Qt
@@ -47,9 +47,21 @@ def _is_parent_dark(parent: Optional[QWidget]) -> bool:
 class NativePreviewDialog(QDialog):
     """Zero-WebView native preview dialog rendering images and multi-page PDFs via PyMuPDF."""
 
-    def __init__(self, file_path: Path, title: Optional[str] = None, parent: Optional[QWidget] = None) -> None:
+    def __init__(
+        self,
+        file_path: Path,
+        title: Optional[str] = None,
+        parent: Optional[QWidget] = None,
+        files: Optional[Sequence[Path]] = None,
+    ) -> None:
         super().__init__(parent)
         self._path = Path(file_path)
+        self._files: Optional[List[Path]] = None
+        self._file_index = 0
+        if files:
+            self._files = [Path(f) for f in files if str(f)]
+            if self._files and self._path in self._files:
+                self._file_index = self._files.index(self._path)
         self._ext = self._path.suffix.lower().lstrip(".")
         self._dark = _is_parent_dark(parent)
         self._pdf_doc = None
@@ -84,7 +96,7 @@ class NativePreviewDialog(QDialog):
         self._prev_btn = QPushButton("← Пред.")
         self._prev_btn.setObjectName("SecondaryBtn")
         self._prev_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._prev_btn.clicked.connect(lambda: self._go_page(self._page_index - 1))
+        self._prev_btn.clicked.connect(self._go_back)
 
         self._page_lbl = QLabel("1 / 1")
         self._page_lbl.setObjectName("PillNeutral")
@@ -92,7 +104,7 @@ class NativePreviewDialog(QDialog):
         self._next_btn = QPushButton("След. →")
         self._next_btn.setObjectName("SecondaryBtn")
         self._next_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._next_btn.clicked.connect(lambda: self._go_page(self._page_index + 1))
+        self._next_btn.clicked.connect(self._go_forward)
 
         for w in (self._prev_btn, self._page_lbl, self._next_btn):
             w.setVisible(False)
@@ -174,6 +186,16 @@ class NativePreviewDialog(QDialog):
         apply_windows_dwm_style(self, dark_mode=self._dark)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
+        if self._files:
+            if event.key() in (Qt.Key.Key_Left, Qt.Key.Key_PageUp):
+                self._go_file(self._file_index - 1)
+                event.accept()
+                return
+            if event.key() in (Qt.Key.Key_Right, Qt.Key.Key_PageDown):
+                self._go_file(self._file_index + 1)
+                event.accept()
+                return
+            return super().keyPressEvent(event)
         if self._pdf_doc is not None and self._page_count > 1:
             if event.key() in (Qt.Key.Key_Left, Qt.Key.Key_PageUp):
                 self._go_page(self._page_index - 1)
@@ -185,7 +207,46 @@ class NativePreviewDialog(QDialog):
                 return
         super().keyPressEvent(event)
 
+    def _go_back(self) -> None:
+        if self._files:
+            self._go_file(self._file_index - 1)
+        else:
+            self._go_page(self._page_index - 1)
+
+    def _go_forward(self) -> None:
+        if self._files:
+            self._go_file(self._file_index + 1)
+        else:
+            self._go_page(self._page_index + 1)
+
+    def _go_file(self, idx: int) -> None:
+        if not self._files:
+            return
+        self._file_index = max(0, min(idx, len(self._files) - 1))
+        self._path = self._files[self._file_index]
+        self._ext = self._path.suffix.lower().lstrip(".")
+        if self._pdf_doc is not None:
+            try:
+                self._pdf_doc.close()
+            except Exception:
+                pass
+            self._pdf_doc = None
+        self._page_index = 0
+        self._page_count = 1
+        self._base_pixmap = None
+        size_str = format_bytes(self._path.stat().st_size) if self._path.is_file() else ""
+        full_title = f"{self._path.name}  ·  {size_str}" if size_str else self._path.name
+        self._name_lbl.setText(full_title)
+        self.setWindowTitle(f"Просмотр — {self._path.name}")
+        self._load_source()
+
     def _load_source(self) -> None:
+        if self._files:
+            self._page_lbl.setText(f"{self._file_index + 1} / {len(self._files)}")
+            for w in (self._prev_btn, self._page_lbl, self._next_btn):
+                w.setVisible(True)
+            self._prev_btn.setEnabled(self._file_index > 0)
+            self._next_btn.setEnabled(self._file_index < len(self._files) - 1)
         if not self._path.is_file():
             self._img_lbl.setText("Файл не найден на диске.")
             return
@@ -203,10 +264,18 @@ class NativePreviewDialog(QDialog):
                     return
                 self._pdf_doc = doc
                 self._page_count = len(self._pdf_doc)
-                show_nav = self._page_count > 1
-                self._prev_btn.setVisible(show_nav)
-                self._page_lbl.setVisible(show_nav)
-                self._next_btn.setVisible(show_nav)
+                if self._files:
+                    self._page_lbl.setText(f"{self._file_index + 1} / {len(self._files)}")
+                    self._prev_btn.setVisible(True)
+                    self._page_lbl.setVisible(True)
+                    self._next_btn.setVisible(True)
+                    self._prev_btn.setEnabled(self._file_index > 0)
+                    self._next_btn.setEnabled(self._file_index < len(self._files) - 1)
+                else:
+                    show_nav = self._page_count > 1
+                    self._prev_btn.setVisible(show_nav)
+                    self._page_lbl.setVisible(show_nav)
+                    self._next_btn.setVisible(show_nav)
                 self._render_pdf_page(0)
             else:
                 # Cap preview raster dimensions at 2400 px so zooming to 3.5x never allocates
@@ -219,6 +288,13 @@ class NativePreviewDialog(QDialog):
                     self._base_pixmap = pil_to_qpixmap(img)
                 finally:
                     img.close()
+                if self._files:
+                    self._page_lbl.setText(f"{self._file_index + 1} / {len(self._files)}")
+                    self._prev_btn.setVisible(True)
+                    self._page_lbl.setVisible(True)
+                    self._next_btn.setVisible(True)
+                    self._prev_btn.setEnabled(self._file_index > 0)
+                    self._next_btn.setEnabled(self._file_index < len(self._files) - 1)
                 self._update_display_pixmap()
         except Exception as exc:
             self._img_lbl.setText(f"Не удалось открыть предпросмотр:\n{exc}")
@@ -227,9 +303,14 @@ class NativePreviewDialog(QDialog):
         if self._pdf_doc is None or len(self._pdf_doc) == 0:
             return
         self._page_index = max(0, min(index, len(self._pdf_doc) - 1))
-        self._page_lbl.setText(f"{self._page_index + 1} / {self._page_count}")
-        self._prev_btn.setEnabled(self._page_index > 0)
-        self._next_btn.setEnabled(self._page_index < self._page_count - 1)
+        if self._files:
+            self._page_lbl.setText(f"{self._file_index + 1} / {len(self._files)}")
+            self._prev_btn.setEnabled(self._file_index > 0)
+            self._next_btn.setEnabled(self._file_index < len(self._files) - 1)
+        else:
+            self._page_lbl.setText(f"{self._page_index + 1} / {self._page_count}")
+            self._prev_btn.setEnabled(self._page_index > 0)
+            self._next_btn.setEnabled(self._page_index < self._page_count - 1)
         try:
             page = self._pdf_doc[self._page_index]
             pymupdf = _get_pymupdf()
