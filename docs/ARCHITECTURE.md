@@ -20,7 +20,7 @@ desktop_app.py            точка входа: single-instance, QApplication, 
    ├── app/updater.py     GitHub-обновления (скачивание, SHA256, delta)
    └── app/watcher.py     автопапка (QFileSystemWatcher-подобный поллинг)
           │
-app/services.py        CopyShiftCore — чистый Python-фасад: очередь, run_conversion, AI-батчи, housekeeping
+app/services/          CopyShiftCore — чистый Python-фасад: types, filesystem, queue, ai_ops, core
           │
 app/converters/*       движки: router, images, pdf_tools, documents, id_photo, ai_*
           │
@@ -39,7 +39,7 @@ URL-поля артефактов (`download_url`, `preview_url`, `zip_url`) —
 
 | Файл | Строк | Ответственность |
 |---|---|---|
-| `app/services.py` | ~1 100 | `CopyShiftCore` + housekeeping/пути/очистка |
+| `app/services/` | ~1 250 | пакет: `types.py`, `filesystem.py`, `queue.py`, `ai_ops.py`, `core.py` — `CopyShiftCore` + housekeeping/пути/очистка, фасад `__init__.py` |
 | `app/config.py` | ~170 | фасад: реэкспорт `paths`/`formats`/`settings_store`/`presets` + состояние выходной папки (`OUTPUT_DIR`, `get/set_output_dir`) и флаги UI (`last_seen_version`, `fat_warning_dismissed`) |
 | `app/paths.py` | 26 | `APP_DIR`, `BUNDLE_DIR`, `ASSETS_DIR`, `WORK_DIR`, `_SETTINGS_DIR` (frozen/исходники) |
 | `app/settings_store.py` | 253 | `settings.json` (атомарно + `.bak` + lock) и типизированные геттеры/сеттеры (тема, Mica, калибровка печати, окно, watch, обновления, AI-режим) |
@@ -147,7 +147,7 @@ $env:COPYSHIFT_COVERAGE='1'; .\.venv\Scripts\python.exe -m pytest -q   # pytest 
 
 1. Правка локальная: читать только затронутые файлы **и их потребителей/контракты** (grep по имени символа).
 2. Не трогать формат `settings.json`/`history.json` без миграции.
-3. Соблюдать направление зависимостей (раздел 2), не добавлять Qt в `converters/`, `services.py`.
+3. Соблюдать направление зависимостей (раздел 2), не добавлять Qt в `converters/`, `services/`.
 4. Каждое изменение — с прогоном smoke + затронутого набора тестов.
 5. Крупные структурные шаги — отдельными коммитами, чтобы `git stash`/revert был безопасным.
 
@@ -254,7 +254,7 @@ $env:COPYSHIFT_COVERAGE='1'; .\.venv\Scripts\python.exe -m pytest -q   # pytest 
   `_run_mode_b`, `_run_item`, `_claim_unique_out_path`, `_on_page_progress`, `_zip_results`,
   `_remove_empty_output_dir`. Сигнатура, имена файлов, порядок результатов, статусы, progress-события,
   COM-сессия и ZIP-настройки не менялись (дифференциальная проверка старый/новый код на 6 сценариях).
-  Важно: режимная логика (merged/parallel) исторически живёт в router, а не в services.
+Важно: режимная логика (merged/parallel) исторически живёт в router, а не в services/.
 - **`services.CopyShiftCore.run_conversion`:** оркестрация вынесена в `_new_conversion_job`,
   `_build_batch_inputs`, `_make_history_recorder`; сам метод — обёртка над `router.run_batch_job`.
   Очередь, статусы, `cancel_event`, progress-reporter, сигнатуры не изменились.

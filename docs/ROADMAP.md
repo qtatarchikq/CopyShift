@@ -57,12 +57,11 @@
 
 ### P2 — технический долг (высокий ROI)
 
-- [ ] **Дробление монолита `app/services.py` (~1250 строк)** на `services/queue.py`,
-      `services/conversion.py`, `services/ai.py`, `services/history_svc.py`, `services/updater.py`;
-      `CopyShiftCore` остаётся фасадом с тем же публичным API (тесты не трогаем).
-- [ ] **Единый виджет карточки результата**: кнопки «Открыть/Просмотр/Сохранить/Папка»
-      дублируются в convert/history/ai/id-страницах — вынести `ResultActions` (база:
-      `app/ui/result_actions.py`), подключить во всех страницах.
+- [x] **Дробление монолита `app/services.py` (~1250 строк)** — выполнено (v2.5.1+): пакет
+      `app/services/` = `types.py`, `filesystem.py`, `queue.py`, `ai_ops.py`, `core.py`,
+      фасад-`__init__.py` сохранил публичный API (тесты не менялись).
+- [x] **Единый виджет карточки результата**: кнопки «Открыть/Просмотр/Сохранить/Папка» — вынесены
+      в `app/ui/result_actions.py` + `widgets.start_worker_thread` и подключены во всех страницах.
 - [ ] **Переезд legacy-тестов на pytest**: сценарии `tests/test_conversions.py`,
       `tests/test_audit_regressions.py`, `tests/test_ai_studio.py` → pytest-функции с фикстурами
       (bridge и сюиты остаются до полного переезда).
