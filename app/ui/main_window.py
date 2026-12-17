@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QGuiApplication, QIcon, QKeySequence, QMouseEvent, QShortcut
+from PySide6.QtGui import QGuiApplication, QIcon, QKeySequence, QMouseEvent, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -44,7 +44,7 @@ from app.ui.pages.convert_page import ConvertPage
 from app.ui.sidebar import NAV_ITEMS, NavigationSidebar
 from app.ui.theme import ThemePalette, build_stylesheet, get_palette
 from app.ui.titlebar import CustomTitleBar
-from app.ui.widgets import ToastOverlay, apply_soft_shadow
+from app.ui.widgets import ToastOverlay
 from app.ui.win_dwm import (
     apply_windows_dwm_style,
     detect_windows_dark_theme,
@@ -109,6 +109,7 @@ class CopyShiftMainWindow(QMainWindow):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
         self.setMinimumSize(1020, 680)
         self.resize(1280, 820)
+        self._clamp_to_screen()
         self.setMouseTracking(True)
 
         icon_path = ASSETS_DIR / "copyshift.ico"
@@ -156,7 +157,6 @@ class CopyShiftMainWindow(QMainWindow):
         self._register_pages()
         ws_lay.addWidget(self._stack, 1)
 
-        apply_soft_shadow(self._workspace_sheet, blur=14.0, offset_y=1.0, color=QColor(0, 0, 0, 14))
         body.addWidget(self._workspace_sheet, 1)
 
         outer.addLayout(body, 1)
@@ -292,6 +292,7 @@ class CopyShiftMainWindow(QMainWindow):
     def _restore_window_state(self) -> None:
         st = get_window_state()
         if not st:
+            self._clamp_to_screen()
             return
         w = max(self.minimumWidth(), int(st.get("width", 1280)))
         h = max(self.minimumHeight(), int(st.get("height", 820)))
@@ -325,6 +326,16 @@ class CopyShiftMainWindow(QMainWindow):
                 self._auto_compact_updating = False
 
         self._start_maximized = bool(st.get("maximized", False))
+
+    def _clamp_to_screen(self) -> None:
+        """Clamp minimum/default window size to the primary screen's available area."""
+        screens = QGuiApplication.screens()
+        if not screens:
+            return
+        prim = QGuiApplication.primaryScreen() or screens[0]
+        g = prim.availableGeometry()
+        self.setMinimumSize(min(1020, g.width()), min(680, g.height()))
+        self.resize(min(1280, g.width()), min(820, g.height()))
 
     def _persist_window_state(self) -> None:
         if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
@@ -487,13 +498,13 @@ class CopyShiftMainWindow(QMainWindow):
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, self._mica_active)
         app = QApplication.instance()
         if app is not None:
-            app.setStyleSheet(
-                build_stylesheet(
-                    self._palette,
-                    font_family=self._font_family,
-                    mica_active=self._mica_active,
-                )
+            css = build_stylesheet(
+                self._palette,
+                font_family=self._font_family,
+                mica_active=self._mica_active,
             )
+            if app.styleSheet() != css:
+                app.setStyleSheet(css)
 
     def _apply_theme(self, theme_pref: str, persist: bool = True) -> None:
         pref = theme_pref if theme_pref in ("system", "light", "dark") else "system"
@@ -543,26 +554,28 @@ class CopyShiftMainWindow(QMainWindow):
                 self.showMaximized()
             QTimer.singleShot(0, self._maybe_warn_risky_output_disk)
             QTimer.singleShot(0, self._maybe_show_whats_new)
+            if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+                QTimer.singleShot(140, self._prewarm_pages)
         self._sync_responsive_sidebar()
-        prev_mica = self._mica_active
-        mica_active = apply_windows_dwm_style(
-            self,
-            dark_mode=self._palette.is_dark,
-            border_hex=self._palette.window_border,
-            mica=self._mica_enabled,
-        )
-        if bool(mica_active) != prev_mica:
-            self._mica_active = bool(mica_active)
-            self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, self._mica_active)
-            app = QApplication.instance()
-            if app is not None:
-                app.setStyleSheet(
-                    build_stylesheet(
-                        self._palette,
-                        font_family=self._font_family,
-                        mica_active=self._mica_active,
-                    )
-                )
+        self._sync_dwm_and_stylesheet()
+
+    def _prewarm_pages(self) -> None:
+        """Build the remaining tabs lazily, one per event-loop tick, so first navigation is instant."""
+        if getattr(self, "_prewarmed", False) or not self.isVisible():
+            return
+        self._prewarmed = True
+        order = ("history", "watch", "print_layouts", "help", "id_photo", "ai_tools", "settings")
+
+        def build_step(i: int) -> None:
+            if i >= len(order) or not self.isVisible():
+                return
+            try:
+                self._ensure_page(order[i])
+            except Exception:
+                pass
+            QTimer.singleShot(0, lambda: build_step(i + 1))
+
+        QTimer.singleShot(0, lambda: build_step(0))
 
     def _ui_quiet_mode(self) -> bool:
         """Startup popups (WhatsNew, disk warnings) must not run in headless tests."""

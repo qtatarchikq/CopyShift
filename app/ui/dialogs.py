@@ -20,7 +20,6 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
-    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -33,7 +32,7 @@ from app.services import copy_artifact_to_dest, format_bytes, open_path_in_os, r
 from app.ui.icons import svg_pixmap
 from app.ui.print_service import print_calibration_test_sheet
 from app.ui.theme import get_palette
-from app.ui.widgets import pil_to_qpixmap
+from app.ui.widgets import ElidedLabel, pil_to_qpixmap
 from app.ui.win_dwm import apply_windows_dwm_style
 
 
@@ -77,10 +76,7 @@ class NativePreviewDialog(QDialog):
 
         size_str = format_bytes(self._path.stat().st_size) if self._path.is_file() else ""
         full_title = f"{title or self._path.name}  ·  {size_str}" if size_str else (title or self._path.name)
-        self._name_lbl = QLabel(full_title)
-        self._name_lbl.setToolTip(str(self._path))
-        self._name_lbl.setMinimumWidth(0)
-        self._name_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._name_lbl = ElidedLabel(full_title)
         self._name_lbl.setStyleSheet("font-weight: 700; font-size: 13.5px;")
         top_lay.addWidget(self._name_lbl, 1)
 

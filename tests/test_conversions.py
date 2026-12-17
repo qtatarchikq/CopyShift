@@ -817,7 +817,7 @@ def main() -> None:
             assert "_MEIPASS2" not in clean_env and "QT_PLUGIN_PATH" not in clean_env and clean_env["KEEP"] == "1"
 
             setup_args = build_setup_install_args(tmp / "Setup.exe", install_dir=fake_inst_dir)
-            assert "/SILENT" in setup_args and "/AUTORESTART=1" in setup_args
+            assert "/VERYSILENT" in setup_args and "/SILENT" not in setup_args and "/AUTORESTART=1" in setup_args
             assert "/RESTARTAPPLICATIONS" not in setup_args  # one relaunch only, via [Run] --after-update
             assert f"/DIR={fake_inst_dir}" in setup_args
 

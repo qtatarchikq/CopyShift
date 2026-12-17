@@ -308,10 +308,14 @@ def build_setup_install_args(
     installer_path: Path,
     install_dir: Optional[Path] = None,
 ) -> List[str]:
-    """Build deterministic silent Inno Setup upgrade flags including explicit auto-restart."""
+    """Build deterministic fully-silent Inno Setup upgrade flags including explicit auto-restart.
+
+    `/VERYSILENT` (unlike `/SILENT`) hides even the installation progress window, so the
+    updater closes CopyShift quietly, installs in the background, and relaunches it.
+    """
     args = [
         str(installer_path),
-        "/SILENT",
+        "/VERYSILENT",
         "/SP-",
         "/SUPPRESSMSGBOXES",
         "/NORESTART",

@@ -65,6 +65,8 @@ from app.ui.print_service import print_id_photo_sheet
 from app.ui.result_actions import save_file_via_dialog
 from app.ui.theme import ThemePalette
 from app.ui.widgets import (
+    ElidedButton,
+    ElidedLabel,
     ModernSlider,
     SegmentedControl,
     ToggleSwitch,
@@ -146,18 +148,16 @@ class IdPhotoPage(QWidget):
         bar_lay.setContentsMargins(9, 6, 9, 6)
         bar_lay.setSpacing(6)
 
-        btn_pick = QPushButton("Выбрать фото")
+        btn_pick = ElidedButton("Выбрать фото")
         btn_pick.setObjectName("PrimaryBtn")
         btn_pick.setStyleSheet("padding: 5px 10px; font-size: 12px;")
         btn_pick.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_pick.clicked.connect(self._choose_photo)
 
-        self._file_lbl = QLabel("Фото не выбрано")
+        self._file_lbl = ElidedLabel("Фото не выбрано")
         self._file_lbl.setObjectName("MutedLabel")
-        self._file_lbl.setMinimumWidth(0)
-        self._file_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
-        self._btn_auto_gost = QPushButton("✦ Авто ГОСТ")
+        self._btn_auto_gost = ElidedButton("✦ Авто ГОСТ")
         self._btn_auto_gost.setObjectName("SecondaryBtn")
         self._btn_auto_gost.setStyleSheet("padding: 5px 9px; font-size: 12px; font-weight: 600;")
         self._btn_auto_gost.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -232,28 +232,28 @@ class IdPhotoPage(QWidget):
         adj_lay.setHorizontalSpacing(14)
         adj_lay.setVerticalSpacing(6)
 
-        self._lbl_zoom = QLabel("Масштаб: 100%")
+        self._lbl_zoom = ElidedLabel("Масштаб: 100%")
         self._lbl_zoom.setObjectName("FieldLabel")
         self._sld_zoom = ModernSlider(Qt.Orientation.Horizontal)
         self._sld_zoom.setRange(50, 500)
         self._sld_zoom.setValue(100)
         self._sld_zoom.valueChanged.connect(self._on_zoom_slider)
 
-        self._lbl_angle = QLabel("Наклон: +0.0°")
+        self._lbl_angle = ElidedLabel("Наклон: +0.0°")
         self._lbl_angle.setObjectName("FieldLabel")
         self._sld_angle = ModernSlider(Qt.Orientation.Horizontal)
         self._sld_angle.setRange(-150, 150)
         self._sld_angle.setValue(0)
         self._sld_angle.valueChanged.connect(self._on_angle_slider)
 
-        self._lbl_bright = QLabel("Яркость: 100%")
+        self._lbl_bright = ElidedLabel("Яркость: 100%")
         self._lbl_bright.setObjectName("FieldLabel")
         self._sld_bright = ModernSlider(Qt.Orientation.Horizontal)
         self._sld_bright.setRange(70, 140)
         self._sld_bright.setValue(100)
         self._sld_bright.valueChanged.connect(self._on_tone_slider)
 
-        self._lbl_contrast = QLabel("Контраст: 100%")
+        self._lbl_contrast = ElidedLabel("Контраст: 100%")
         self._lbl_contrast.setObjectName("FieldLabel")
         self._sld_contrast = ModernSlider(Qt.Orientation.Horizontal)
         self._sld_contrast.setRange(70, 140)
@@ -320,11 +320,9 @@ class IdPhotoPage(QWidget):
             "5x5": "Виза США",
         }
         for idx, pr in enumerate(ID_PHOTO_PRESETS):
-            btn = QPushButton(f"{pr['name']}\n{short_subs.get(pr['id'], '')}")
+            btn = ElidedButton(f"{pr['name']}\n{short_subs.get(pr['id'], '')}")
             btn.setObjectName("FormatCardBtn")
             btn.setCheckable(True)
-            btn.setMinimumWidth(0)
-            btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setMinimumHeight(46)
             btn.setToolTip(pr["subtitle"])

@@ -274,7 +274,9 @@ $env:COPYSHIFT_COVERAGE='1'; .\.venv\Scripts\python.exe -m pytest -q   # pytest 
   `installer/CopyShift.iss` при `IncludeModels=0` не трогает `models/` (`[InstallDelete]` — только
   `{app}\_internal`), поэтому модели переживают delta-обновление.
 - **Один перезапуск:** из `build_setup_install_args` убран `/RESTARTAPPLICATIONS`; перезапуск — только
-  `/AUTORESTART=1` + `[Run] --after-update`.
+  `/AUTORESTART=1` + `[Run] --after-update`. Установка полностью тихая: `/VERYSILENT` (вместо
+  `/SILENT`) не показывает даже окно прогресса — CopyShift закрывается, обновляется в фоне и
+  перезапускается.
 - **Preflight прав:** `is_dir_writable()` проверяет запись в папку установки до `Popen`; при отказе —
   понятная ошибка вместо молчаливого провала тихой установки Inno.
 - **Тесты:** `tests/test_conversions.py` (Test 20: аргументы установки, preflight, cancel на idle) и

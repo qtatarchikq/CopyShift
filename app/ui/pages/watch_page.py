@@ -14,7 +14,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QScrollArea,
-    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -23,7 +22,7 @@ from app.config import get_all_presets
 from app.models import HistoryEntry, WatchFolderStatus
 from app.services import CopyShiftCore, format_bytes, open_path_in_os, resolve_artifact_path, reveal_in_explorer
 from app.ui.theme import ThemePalette
-from app.ui.widgets import ToggleSwitch, clear_layout
+from app.ui.widgets import ElidedLabel, ToggleSwitch, clear_layout
 from app.watcher import validate_watch_directory
 
 
@@ -186,9 +185,7 @@ class WatchPage(QWidget):
         lay.setSpacing(2)
         t = QLabel(label)
         t.setObjectName("MutedLabel")
-        v = QLabel(initial)
-        v.setMinimumWidth(0)
-        v.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        v = ElidedLabel(initial)
         v.setStyleSheet("font-size: 15px; font-weight: 700;")
         lay.addWidget(t)
         lay.addWidget(v)
@@ -334,18 +331,12 @@ class WatchPage(QWidget):
 
             col = QVBoxLayout()
             col.setSpacing(2)
-            disp_title = entry.title if len(entry.title) <= 46 else f"{entry.title[:43]}…"
-            t = QLabel(disp_title)
-            t.setMinimumWidth(0)
-            t.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            t = ElidedLabel(entry.title)
             t.setStyleSheet("font-weight: 700; font-size: 13px;")
-            t.setToolTip(entry.title)
-            meta = QLabel(
+            meta = ElidedLabel(
                 f"{entry.timestamp.replace('T', ' ')}  ·  {entry.preset_label or 'Авто'}  ·  {format_bytes(entry.total_output_bytes)}"
             )
             meta.setObjectName("MutedLabel")
-            meta.setMinimumWidth(0)
-            meta.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             col.addWidget(t)
             col.addWidget(meta)
             row.addLayout(col, 1)

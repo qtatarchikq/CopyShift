@@ -63,7 +63,17 @@ from app.ui.pages.ai_studio_canvases import (
 from app.ui.pages.deepseek_panel import DeepSeekStudioPanel
 from app.ui.result_actions import save_file_via_dialog
 from app.ui.theme import ThemePalette
-from app.ui.widgets import ModernSlider, SegmentedControl, ToggleSwitch, clear_layout, pil_to_qpixmap, safe_stop_thread, start_worker_thread
+from app.ui.widgets import (
+    ElidedButton,
+    ElidedLabel,
+    ModernSlider,
+    SegmentedControl,
+    ToggleSwitch,
+    clear_layout,
+    pil_to_qpixmap,
+    safe_stop_thread,
+    start_worker_thread,
+)
 
 
 class AiStudioPage(QWidget):
@@ -89,6 +99,7 @@ class AiStudioPage(QWidget):
         self._preview_cache: Optional[Tuple[str, int, Tuple[int, int], QPixmap]] = None
         self._last_result: Optional[AiBatchResult] = None
         self._scan_show_result: bool = False
+        self._models_ui_signature: Any = None
 
         self._busy: bool = False
         self._cancel_event: Optional[threading.Event] = None
@@ -214,10 +225,8 @@ class AiStudioPage(QWidget):
         btn_pick.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_pick.clicked.connect(self._choose_files)
 
-        self._file_lbl = QLabel("Фото не выбраны · перетащите файлы или целую папку")
+        self._file_lbl = ElidedLabel("Фото не выбраны · перетащите файлы или целую папку")
         self._file_lbl.setObjectName("MutedLabel")
-        self._file_lbl.setMinimumWidth(0)
-        self._file_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
         self._dim_pill = QLabel("")
         self._dim_pill.setObjectName("PillNeutral")
@@ -534,12 +543,10 @@ class AiStudioPage(QWidget):
             ("warp_only", "Только углы\nБез цветокоррекции", "Только выравнивание перспективы листа"),
         ]
         for idx, (mid, caption, tip) in enumerate(cards):
-            btn = QPushButton(caption)
+            btn = ElidedButton(caption)
             btn.setObjectName("FormatCardBtn")
             btn.setCheckable(True)
-            btn.setMinimumWidth(0)
             btn.setMinimumHeight(48)
-            btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setToolTip(tip)
             btn.clicked.connect(lambda _c, m=mid: self._select_scan_mode(m))
@@ -797,6 +804,20 @@ class AiStudioPage(QWidget):
 
     def refresh_models_ui(self) -> None:
         st = get_ai_models_status()
+        sig = (
+            st["onnx_available"],
+            st["installed_count"],
+            st["total_count"],
+            st["bundled_count"],
+            st["total_installed_bytes"],
+            tuple(
+                (m.get("id"), bool(m.get("installed")), int(m.get("size_bytes", 0)), m.get("status"))
+                for m in sorted(st["models"], key=lambda m: m.get("id", ""))
+            ),
+        )
+        if sig == self._models_ui_signature:
+            return
+        self._models_ui_signature = sig
         self._refresh_missing_models_banner(st)
         inst = st["installed_count"]
         tot = st["total_count"]

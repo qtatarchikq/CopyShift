@@ -9,7 +9,6 @@ import tempfile
 from pathlib import Path
 from typing import Optional
 
-import pymupdf
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPageLayout, QPageSize, QPainter, QPen, QPixmap
 from PySide6.QtPrintSupport import QPrintDialog, QPrinter
@@ -23,6 +22,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
@@ -88,7 +88,16 @@ class PrintPage(QWidget):
         return btn
 
     def _build_ui(self) -> None:
-        root = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        host = QWidget()
+        root = QVBoxLayout(host)
         root.setContentsMargins(28, 24, 28, 24)
         root.setSpacing(16)
 
@@ -175,11 +184,11 @@ class PrintPage(QWidget):
         self._sp_gap.setSingleStep(1.0)
         self._sp_gap.valueChanged.connect(self._on_layout_changed)
         row3.addWidget(self._sp_gap)
-        self._chk_border = QCheckBox("Тонкие рамки вокруг страниц")
-        self._chk_border.toggled.connect(self._on_layout_changed)
-        row3.addWidget(self._chk_border)
         row3.addStretch(1)
         lay.addLayout(row3)
+        self._chk_border = QCheckBox("Тонкие рамки вокруг страниц")
+        self._chk_border.toggled.connect(self._on_layout_changed)
+        lay.addWidget(self._chk_border)
         root.addWidget(layout_card)
 
         preview_card = QFrame()
@@ -207,6 +216,9 @@ class PrintPage(QWidget):
         actions.addWidget(self._btn_save)
         actions.addStretch(1)
         root.addLayout(actions)
+
+        scroll.setWidget(host)
+        outer.addWidget(scroll)
 
         self._on_layout_changed()
 
@@ -237,6 +249,8 @@ class PrintPage(QWidget):
     def set_pdf(self, path: Path) -> None:
         """Load a PDF and refresh the page count / preview."""
         try:
+            import pymupdf
+
             with pymupdf.open(str(path)) as doc:
                 count = doc.page_count
                 src_land = bool(count > 0 and doc[0].rect.width > doc[0].rect.height)
@@ -370,6 +384,8 @@ class PrintPage(QWidget):
             with tempfile.TemporaryDirectory(prefix="copyshift_print_", ignore_cleanup_errors=True) as tmp_dir:
                 imposed = Path(tmp_dir) / "print_job.pdf"
                 plan = impose_pdf(self._source, imposed, spec)
+                import pymupdf
+
                 with pymupdf.open(str(imposed)) as doc:
                     painter = QPainter(printer)
                     if not painter.isActive():
@@ -432,4 +448,3 @@ class PrintPage(QWidget):
 
     def shutdown(self) -> None:
         self._source = None
-

@@ -53,6 +53,8 @@ from app.ui.theme import ThemePalette
 from app.ui.widgets import (
     AmbientDropZone,
     CollapsibleSection,
+    ElidedButton,
+    ElidedLabel,
     FannedFormatArtwork,
     ModernSlider,
     ToggleSwitch,
@@ -180,17 +182,13 @@ class _PresetCardButton(QPushButton):
             "compress_gosuslugi": "Сжать PDF",
             "pdf_to_jpg_300": "PDF → JPG",
         }
-        self._title = QLabel(short_titles.get(str(preset.get("id")), preset["name"]))
-        self._title.setMinimumWidth(0)
-        self._title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._title = ElidedLabel(short_titles.get(str(preset.get("id")), preset["name"]))
         self._title.setStyleSheet("font-weight: 700; font-size: 12px;")
         self._title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 
         short_sub = self._short_subtitle(preset)
-        self._sub = QLabel(short_sub)
+        self._sub = ElidedLabel(short_sub)
         self._sub.setObjectName("MutedLabel")
-        self._sub.setMinimumWidth(0)
-        self._sub.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._sub.setStyleSheet("font-size: 10.5px;")
         self._sub.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 
@@ -280,11 +278,8 @@ class _QueueRowWidget(QFrame):
         info.setContentsMargins(0, 0, 0, 0)
         info.setSpacing(2)
 
-        name_lbl = QLabel(qf.original_name)
-        name_lbl.setMinimumWidth(0)
-        name_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        name_lbl = ElidedLabel(qf.original_name)
         name_lbl.setStyleSheet("font-weight: 600; font-size: 12.5px;")
-        name_lbl.setToolTip(str(qf.path))
 
         meta_parts = [qf.ext.upper(), format_bytes(qf.size_bytes)]
         if qf.page_count:
@@ -293,10 +288,8 @@ class _QueueRowWidget(QFrame):
             meta_parts.insert(1, f"{qf.width}×{qf.height}")
         if qf.rotation:
             meta_parts.append(f"Поворот {qf.rotation}°")
-        meta_lbl = QLabel("  ·  ".join(meta_parts))
+        meta_lbl = ElidedLabel("  ·  ".join(meta_parts))
         meta_lbl.setObjectName("MutedLabel")
-        meta_lbl.setMinimumWidth(0)
-        meta_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         meta_lbl.setStyleSheet("font-size: 11px;")
 
         info.addWidget(name_lbl)
@@ -383,10 +376,8 @@ class ConvertPage(QWidget):
         pres_hdr.setSpacing(8)
         pres_title = QLabel("Быстрые сценарии")
         pres_title.setObjectName("SectionTitle")
-        self._pres_hint = QLabel("нажмите, чтобы настроить")
+        self._pres_hint = ElidedLabel("нажмите, чтобы настроить")
         self._pres_hint.setObjectName("MutedLabel")
-        self._pres_hint.setMinimumWidth(0)
-        self._pres_hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
         self._btn_save_preset = QPushButton("+ Свой сценарий")
         self._btn_save_preset.setObjectName("GhostBtn")
@@ -459,7 +450,9 @@ class ConvertPage(QWidget):
         pick_row.addWidget(btn_pick_folder)
 
         # 3-step visual workflow strip
-        steps_row = QHBoxLayout()
+        self._steps_wrap = QWidget()
+        steps_row = QHBoxLayout(self._steps_wrap)
+        steps_row.setContentsMargins(0, 0, 0, 0)
         steps_row.setAlignment(Qt.AlignmentFlag.AlignCenter)
         steps_row.setSpacing(10)
         for num, txt in (
@@ -475,7 +468,7 @@ class ConvertPage(QWidget):
             n_lbl = QLabel(num)
             n_lbl.setObjectName("StepNum")
             n_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            t_lbl = QLabel(txt)
+            t_lbl = ElidedLabel(txt)
             t_lbl.setStyleSheet("font-size: 11.5px; font-weight: 500;")
             p_lay.addWidget(n_lbl)
             p_lay.addWidget(t_lbl)
@@ -488,7 +481,7 @@ class ConvertPage(QWidget):
         empty_lay.addSpacing(4)
         empty_lay.addLayout(pick_row)
         empty_lay.addSpacing(10)
-        empty_lay.addLayout(steps_row)
+        empty_lay.addWidget(self._steps_wrap)
 
         # Loaded queue view
         self._queue_box = QWidget()
@@ -501,22 +494,22 @@ class ConvertPage(QWidget):
         q_hdr.setSpacing(6)
         self._queue_count_lbl = QLabel("Очередь: 0")
         self._queue_count_lbl.setStyleSheet("font-weight: 700; font-size: 13.5px;")
-        self._q_drag_hint = QLabel("перетаскивайте для порядка")
+        self._q_drag_hint = ElidedLabel("перетаскивайте для порядка")
         self._q_drag_hint.setObjectName("MutedLabel")
 
-        btn_add_more = QPushButton("+ Добавить файлы")
+        btn_add_more = ElidedButton("+ Добавить файлы")
         btn_add_more.setObjectName("SecondaryBtn")
         btn_add_more.setStyleSheet("padding: 4px 8px; font-size: 12px;")
         btn_add_more.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_add_more.clicked.connect(self._choose_files)
 
-        btn_add_dir = QPushButton("+ Добавить папку")
+        btn_add_dir = ElidedButton("+ Добавить папку")
         btn_add_dir.setObjectName("SecondaryBtn")
         btn_add_dir.setStyleSheet("padding: 4px 8px; font-size: 12px;")
         btn_add_dir.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_add_dir.clicked.connect(self._choose_folder)
 
-        btn_clear_q = QPushButton("Очистить очередь")
+        btn_clear_q = ElidedButton("Очистить очередь")
         btn_clear_q.setToolTip("Убрать все файлы из очереди конвертации")
         btn_clear_q.setObjectName("GhostBtn")
         btn_clear_q.setStyleSheet("padding: 4px 7px; font-size: 12px;")
@@ -555,9 +548,7 @@ class ConvertPage(QWidget):
         res_lay.setSpacing(8)
 
         res_top = QHBoxLayout()
-        self._res_title = QLabel("Готово")
-        self._res_title.setMinimumWidth(0)
-        self._res_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._res_title = ElidedLabel("Готово")
         self._res_title.setStyleSheet("font-weight: 700; font-size: 13px;")
         self._res_badge = QLabel("")
         self._res_badge.setObjectName("PillSuccess")
@@ -625,6 +616,7 @@ class ConvertPage(QWidget):
         panel = QFrame()
         panel.setObjectName("InspectorPane")
         panel.setFixedWidth(332)
+        self._panel = panel
         p_root = QVBoxLayout(panel)
         p_root.setContentsMargins(16, 16, 16, 16)
         p_root.setSpacing(12)
@@ -661,11 +653,9 @@ class ConvertPage(QWidget):
         fmt_grid = QGridLayout()
         fmt_grid.setSpacing(7)
         for idx, (fmt_key, title_txt, sub_txt) in enumerate(PRIMARY_FORMATS):
-            btn = QPushButton(f"{title_txt} · {sub_txt}")
+            btn = ElidedButton(f"{title_txt} · {sub_txt}")
             btn.setObjectName("FormatCardBtn")
             btn.setCheckable(True)
-            btn.setMinimumWidth(0)
-            btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             btn.setMinimumHeight(36)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(lambda _c, k=fmt_key: self._select_format(k, user_triggered=True))
@@ -678,11 +668,9 @@ class ConvertPage(QWidget):
         sec_grid = QGridLayout()
         sec_grid.setSpacing(5)
         for idx, (fmt_key, title_txt) in enumerate(SECONDARY_FORMATS):
-            btn = QPushButton(title_txt)
+            btn = ElidedButton(title_txt)
             btn.setObjectName("FormatCardBtn")
             btn.setCheckable(True)
-            btn.setMinimumWidth(0)
-            btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(lambda _c, k=fmt_key: self._select_format(k, user_triggered=True))
             self._format_buttons[fmt_key] = btn
@@ -709,16 +697,16 @@ class ConvertPage(QWidget):
         q_lay_in = self._sec_quality.content_layout
 
         row_dpi = QHBoxLayout()
-        lbl_dpi = QLabel("Чёткость печати:")
+        lbl_dpi = QLabel("Чёткость:")
         lbl_dpi.setToolTip("Плотность точек при печати (DPI): 300 — стандарт для принтера, 600 — для фото, 150 — для отправки по почте")
         row_dpi.addWidget(lbl_dpi)
         self._cmb_dpi = QComboBox()
         self._cmb_dpi.setToolTip("Плотность точек при печати (DPI): 300 — стандарт для принтера, 600 — для фото, 150 — для отправки по почте")
         for val, lbl in (
-            (150, "Экран / почта (150 DPI)"),
+            (150, "Экран (150 DPI)"),
             (200, "Эконом (200 DPI)"),
-            (300, "Стандарт печати (300 DPI)"),
-            (600, "Макс. для фото (600 DPI)"),
+            (300, "Печать (300 DPI)"),
+            (600, "Фото (600 DPI)"),
         ):
             self._cmb_dpi.addItem(lbl, val)
         self._cmb_dpi.setCurrentIndex(2)
@@ -760,7 +748,7 @@ class ConvertPage(QWidget):
         self._cmb_target_kb = QComboBox()
         for val, lbl in (
             (0, "Без ограничения"),
-            (200, "≤ 200 КБ (почта)"),
+            (200, "200 КБ (почта)"),
             (500, "≤ 500 КБ"),
             (1000, "≤ 1 МБ"),
             (2000, "≤ 2 МБ"),
@@ -1516,6 +1504,8 @@ class ConvertPage(QWidget):
             return
         self._pres_hint.setVisible(lw >= 520)
         self._q_drag_hint.setVisible(lw >= 645)
+        self._steps_wrap.setVisible(lw >= 620)
+        self._panel.setFixedWidth(min(332, max(272, self.width() * 31 // 100)))
         want_cols = 4 if lw >= 485 else 2
         if want_cols != self._preset_cols:
             self._preset_cols = want_cols

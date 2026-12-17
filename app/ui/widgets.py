@@ -44,6 +44,79 @@ from shiboken6 import isValid as qt_is_valid
 from app.ui.icons import svg_pixmap
 
 
+class ElidedLabel(QLabel):
+    """QLabel that shortens long text with '…' instead of clipping it, with full text in tooltip."""
+
+    def __init__(self, text: str = "", parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._full_text = text
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._apply_elide()
+
+    def setText(self, text: str) -> None:  # type: ignore[override]
+        self._full_text = text
+        self._apply_elide()
+
+    def fullText(self) -> str:
+        return self._full_text
+
+    def _apply_elide(self) -> None:
+        self.setToolTip(self._full_text)
+        width = self.width()
+        if width <= 0:
+            super().setText(self._full_text)
+            return
+        elided = self.fontMetrics().elidedText(self._full_text, Qt.TextElideMode.ElideRight, max(0, width - 2))
+        super().setText(elided)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._apply_elide()
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._apply_elide()
+
+
+class ElidedButton(QPushButton):
+    """QPushButton that shortens its label with '…' instead of clipping it, with full text in tooltip."""
+
+    def __init__(self, text: str = "", parent: Optional[QWidget] = None) -> None:
+        super().__init__(text, parent)
+        self._full_text = text
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.setToolTip(text)
+        self._apply_elide()
+
+    def setText(self, text: str) -> None:  # type: ignore[override]
+        self._full_text = text
+        self.setToolTip(text)
+        self._apply_elide()
+
+    def _apply_elide(self) -> None:
+        width = self.width()
+        if width <= 0:
+            super().setText(self._full_text)
+            return
+        avail = max(0, width - 20)
+        fm = self.fontMetrics()
+        elided = "\n".join(fm.elidedText(line, Qt.TextElideMode.ElideRight, avail) for line in self._full_text.split("\n"))
+        if super().text() != elided:
+            super().setText(elided)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._apply_elide()
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._apply_elide()
+
+
 def clear_layout(layout: QLayout) -> None:
     """Immediately detach, hide, and schedule deletion of all widgets/sublayouts (zero Qt ghosting)."""
     while layout.count():
@@ -177,8 +250,11 @@ class ToggleSwitch(QWidget):
             self._track_spacer.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
             self._lbl = QLabel(text)
             self._lbl.setStyleSheet("font-size: 12.5px; font-weight: 500;")
+            self._lbl.setWordWrap(True)
+            self._lbl.setMinimumWidth(0)
+            self._lbl.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
             self._lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-            lay.addWidget(self._track_spacer)
+            lay.addWidget(self._track_spacer, 0, Qt.AlignmentFlag.AlignVCenter)
             lay.addWidget(self._lbl, 1)
         else:
             self.setFixedSize(40, 20)
@@ -352,7 +428,7 @@ class SegmentedControl(QWidget):
         return int(seg_w * n + 8)
 
     def minimumSizeHint(self) -> QSize:
-        return QSize(self._compute_natural_width(), 32)
+        return QSize(min(self._compute_natural_width(), 150), 32)
 
     def sizeHint(self) -> QSize:
         return QSize(self._compute_natural_width() + 16, 32)
@@ -640,13 +716,39 @@ class CollapsibleSection(QFrame):
 
         root.addWidget(self._header_btn)
         root.addWidget(self._body)
+        self._summary_text = summary
+        self._title_text = title
+        self._header_btn.setToolTip(f"{title} — {summary}" if summary else title)
 
     @property
     def content_layout(self) -> QVBoxLayout:
         return self._body_layout
 
     def set_summary(self, text: str) -> None:
-        self._summary_lbl.setText(text)
+        self._summary_text = text
+        self._header_btn.setToolTip(f"{self._title_text} — {text}" if text else self._title_text)
+        self._update_elided()
+
+    def _update_elided(self) -> None:
+        available = self._header_btn.width() - 12 - 14 - 3 * 6 - 6
+        if available <= 0:
+            return
+        fm_title = self._title_lbl.fontMetrics()
+        title_w = fm_title.horizontalAdvance(self._title_text)
+        if title_w > int(available * 0.6):
+            title_w = int(available * 0.6)
+        elided_title = fm_title.elidedText(self._title_text, Qt.TextElideMode.ElideRight, max(0, title_w))
+        self._title_lbl.setText(elided_title)
+        summary_avail = available - fm_title.horizontalAdvance(elided_title) - 6
+        if summary_avail < 24 or not self._summary_text:
+            self._summary_lbl.setText("")
+            return
+        fm_sum = self._summary_lbl.fontMetrics()
+        self._summary_lbl.setText(fm_sum.elidedText(self._summary_text, Qt.TextElideMode.ElideRight, summary_avail))
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._update_elided()
 
     def is_expanded(self) -> bool:
         return self._expanded

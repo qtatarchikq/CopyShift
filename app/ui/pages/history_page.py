@@ -14,7 +14,6 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
-    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -37,7 +36,7 @@ from app.services import (
 from app.ui.dialogs import NativePreviewDialog
 from app.ui.result_actions import save_file_via_dialog, save_files_into_folder
 from app.ui.theme import ThemePalette
-from app.ui.widgets import SegmentedControl, clear_layout
+from app.ui.widgets import ElidedLabel, SegmentedControl, clear_layout
 
 _PREVIEWABLE_SUFFIXES = IMAGE_INPUTS | PDF_INPUTS
 
@@ -283,12 +282,10 @@ class HistoryPage(QWidget):
 
         ts = entry.timestamp.replace("T", " ")
         sec = entry.duration_ms / 1000.0
-        meta = QLabel(
+        meta = ElidedLabel(
             f"{ts}  ·  Выходных файлов: {entry.output_count} ({format_bytes(entry.total_output_bytes)})  ·  {sec:.1f} с"
         )
         meta.setObjectName("MutedLabel")
-        meta.setMinimumWidth(0)
-        meta.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
         info.addLayout(top_line)
         info.addWidget(meta)

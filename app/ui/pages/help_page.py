@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -149,6 +150,9 @@ class HelpPage(QWidget):
         title.setObjectName("PageTitle")
         sub = QLabel(f"Краткая шпаргалка по работе с CopyShift v{APP_VERSION} на смене · горячая клавиша F1")
         sub.setObjectName("PageSubtitle")
+        sub.setWordWrap(True)
+        sub.setMinimumWidth(0)
+        sub.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         t_col.addWidget(title)
         t_col.addWidget(sub)
         hdr.addLayout(t_col, 1)
@@ -156,9 +160,10 @@ class HelpPage(QWidget):
         self._search = QLineEdit()
         self._search.setPlaceholderText("Поиск (паспорт, 3×4, ИИ, печать…)")
         self._search.setClearButtonEnabled(True)
-        self._search.setFixedWidth(295)
+        self._search.setMinimumWidth(0)
+        self._search.setMaximumWidth(360)
         self._search.textChanged.connect(self._filter_sections)
-        hdr.addWidget(self._search, 0, Qt.AlignmentFlag.AlignVCenter)
+        hdr.addWidget(self._search, 1, Qt.AlignmentFlag.AlignVCenter)
         root.addLayout(hdr)
 
         # Quick-start 3-step banner
@@ -182,6 +187,9 @@ class HelpPage(QWidget):
             tc.setSpacing(1)
             h_lbl = QLabel(heading)
             h_lbl.setStyleSheet("font-weight: 700; font-size: 12.5px;")
+            h_lbl.setWordWrap(True)
+            h_lbl.setMinimumWidth(0)
+            h_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             d_lbl = QLabel(desc)
             d_lbl.setObjectName("MutedLabel")
             d_lbl.setStyleSheet("font-size: 11px;")
@@ -234,6 +242,9 @@ class HelpPage(QWidget):
 
         self._empty_lbl = QLabel("По вашему запросу разделы инструкции не найдены.")
         self._empty_lbl.setObjectName("MutedLabel")
+        self._empty_lbl.setWordWrap(True)
+        self._empty_lbl.setMinimumWidth(0)
+        self._empty_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._empty_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._empty_lbl.setStyleSheet("padding: 20px;")
         self._empty_lbl.setVisible(False)
@@ -249,6 +260,9 @@ class HelpPage(QWidget):
         sc_hdr = QHBoxLayout()
         sc_title = QLabel("Горячие клавиши и быстрые переходы")
         sc_title.setObjectName("SectionTitle")
+        sc_title.setWordWrap(True)
+        sc_title.setMinimumWidth(0)
+        sc_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         btn_conv = QPushButton("Перейти к конвертации →")
         btn_conv.setObjectName("SecondaryBtn")
         btn_conv.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -262,10 +276,14 @@ class HelpPage(QWidget):
         btn_ai.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_ai.clicked.connect(lambda: self.navigate_requested.emit("ai_tools"))
         sc_hdr.addWidget(sc_title, 1)
-        sc_hdr.addWidget(btn_conv)
-        sc_hdr.addWidget(btn_id)
-        sc_hdr.addWidget(btn_ai)
         scl.addLayout(sc_hdr)
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+        btn_row.addWidget(btn_conv)
+        btn_row.addWidget(btn_id)
+        btn_row.addWidget(btn_ai)
+        btn_row.addStretch(1)
+        scl.addLayout(btn_row)
 
         sc_grid = QGridLayout()
         sc_grid.setHorizontalSpacing(10)

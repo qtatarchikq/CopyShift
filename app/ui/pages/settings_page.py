@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from typing import Optional
 
 from PySide6.QtCore import Qt, QUrl, Signal
@@ -18,6 +19,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -67,12 +69,17 @@ class SettingsPage(QWidget):
     storage_cleaned = Signal()
     deepseek_config_changed = Signal()
     _ds_balance_ready = Signal(bool, str)
+    engines_ready = Signal(object)
 
     def __init__(self, core: CopyShiftCore, palette: ThemePalette, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._core = core
         self._palette = palette
         self._ds_balance_ready.connect(self._on_ds_balance_ready)
+        self._engines_payload = None
+        self._engines_loading = False
+        self._engines_run_at = 0.0
+        self.engines_ready.connect(self._on_engines_ready)
         self._build_ui()
         self.apply_theme(palette)
         self.refresh_engines()
@@ -84,6 +91,7 @@ class SettingsPage(QWidget):
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         host = QWidget()
         root = QVBoxLayout(host)
         root.setContentsMargins(20, 16, 20, 20)
@@ -93,6 +101,9 @@ class SettingsPage(QWidget):
         t.setObjectName("PageTitle")
         sub = QLabel("Папка сохранения, оформление интерфейса, локальные движки и обновления с GitHub.")
         sub.setObjectName("PageSubtitle")
+        sub.setWordWrap(True)
+        sub.setMinimumWidth(0)
+        sub.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         root.addWidget(t)
         root.addWidget(sub)
 
@@ -192,6 +203,9 @@ class SettingsPage(QWidget):
         if not mica_ok:
             mica_note = QLabel("На Windows 10 используется стандартное оформление.")
             mica_note.setObjectName("MutedLabel")
+            mica_note.setWordWrap(True)
+            mica_note.setMinimumWidth(0)
+            mica_note.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             mica_note.setStyleSheet("font-size: 11px;")
             tl.addWidget(mica_note)
 
@@ -297,6 +311,9 @@ class SettingsPage(QWidget):
         eh.setSpacing(10)
         et = QLabel("Компоненты программы и скорость ИИ")
         et.setObjectName("SectionTitle")
+        et.setWordWrap(True)
+        et.setMinimumWidth(0)
+        et.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._lbl_ai_perf = QLabel("Нагрузка на процессор:")
         self._lbl_ai_perf.setObjectName("MutedLabel")
         self._lbl_ai_perf.setStyleSheet("font-size: 11.5px; font-weight: 600;")
@@ -304,19 +321,22 @@ class SettingsPage(QWidget):
             [("eco", "Тихо"), ("auto", "Оптимально"), ("max", "Максимум")],
             initial=get_ai_perf_mode(),
         )
-        self._seg_ai_perf.setMinimumWidth(250)
+        self._seg_ai_perf.setMinimumWidth(0)
         self._seg_ai_perf.setToolTip("Сколько мощности процессора отдавать встроенным нейросетям")
         self._seg_ai_perf.changed.connect(self._on_ai_perf_changed)
         b_models = QPushButton("Папка модулей")
         b_models.setObjectName("GhostBtn")
         b_models.setCursor(Qt.CursorShape.PointingHandCursor)
         b_models.clicked.connect(self._open_models_dir)
-        eh.addWidget(et)
-        eh.addStretch(1)
-        eh.addWidget(self._lbl_ai_perf)
-        eh.addWidget(self._seg_ai_perf)
-        eh.addWidget(b_models)
+        eh.addWidget(et, 1)
         el.addLayout(eh)
+        ctl_row = QHBoxLayout()
+        ctl_row.setSpacing(10)
+        ctl_row.addWidget(self._lbl_ai_perf)
+        ctl_row.addWidget(self._seg_ai_perf)
+        ctl_row.addWidget(b_models)
+        ctl_row.addStretch(1)
+        el.addLayout(ctl_row)
 
         self._eng_grid = QGridLayout()
         self._eng_grid.setSpacing(8)
@@ -336,6 +356,9 @@ class SettingsPage(QWidget):
         ds_hdr = QHBoxLayout()
         ds_t = QLabel("Облачный ИИ для документов (DeepSeek · по желанию)")
         ds_t.setObjectName("SectionTitle")
+        ds_t.setWordWrap(True)
+        ds_t.setMinimumWidth(0)
+        ds_t.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._ds_badge = QLabel("Ключ сохранён" if ds_has_key else "Не подключён (без интернета)")
         self._ds_badge.setObjectName("PillSuccess" if ds_has_key else "PillNeutral")
         ds_hdr.addWidget(ds_t)
@@ -390,7 +413,7 @@ class SettingsPage(QWidget):
             [("deepseek-flash", "Быстрый (Фото+Текст)"), ("deepseek-v4-pro", "Макс. умный (Текст)")],
             initial=str(ds_cfg.get("model") or "deepseek-flash"),
         )
-        self._seg_ds_model.setMinimumWidth(280)
+        self._seg_ds_model.setMinimumWidth(0)
         self._seg_ds_model.changed.connect(self._on_ds_model_changed)
 
         self._btn_ds_check = QPushButton("Проверить ключ и баланс")
@@ -569,15 +592,50 @@ class SettingsPage(QWidget):
             "info",
         )
 
-    def refresh_engines(self) -> None:
+    def refresh_engines(self, force: bool = False) -> None:
         self._edit_out.setText(str(get_output_dir()))
         self.refresh_storage_summary()
         self._seg_ai_perf.set_value(get_ai_perf_mode(), emit=False)
-        clear_layout(self._eng_grid)
 
-        caps = detect_capabilities()
-        ai = get_ai_models_status()
-        ort_info = get_onnx_runtime_info()
+        now = time.monotonic()
+        if self._engines_payload is not None and not force and now - self._engines_run_at < 3.0:
+            return
+        if self._engines_loading:
+            return
+        self._engines_loading = True
+        self._engines_run_at = now
+
+        clear_layout(self._eng_grid)
+        box = QFrame()
+        box.setObjectName("TonalCard")
+        bl = QHBoxLayout(box)
+        bl.setContentsMargins(10, 8, 10, 8)
+        lbl = QLabel("Проверяем окружение…")
+        lbl.setObjectName("MutedLabel")
+        bl.addWidget(lbl, 1)
+        self._eng_grid.addWidget(box, 0, 0)
+
+        threading.Thread(target=self._refresh_engines_worker, name="copyshift-engine-detect", daemon=True).start()
+
+    def _refresh_engines_worker(self) -> None:
+        try:
+            payload = {
+                "caps": detect_capabilities(),
+                "ai": get_ai_models_status(),
+                "ort": get_onnx_runtime_info(),
+            }
+        except Exception:
+            payload = None
+        self.engines_ready.emit(payload)
+
+    def _on_engines_ready(self, payload) -> None:
+        self._engines_loading = False
+        if payload is None:
+            return
+        self._engines_payload = payload
+        caps = payload["caps"]
+        ai = payload["ai"]
+        ort_info = payload["ort"]
         installed_cnt = int(ai["installed_count"])
         total_cnt = int(ai["total_count"])
         sz_txt = format_bytes(int(ai["total_installed_bytes"]))
@@ -596,6 +654,10 @@ class SettingsPage(QWidget):
             ),
             ("Автообновление", "Проверка и установка с защитой подлинности", True),
         ]
+        self._render_engine_rows(rows)
+
+    def _render_engine_rows(self, rows) -> None:
+        clear_layout(self._eng_grid)
         for idx, (title, detail, ok) in enumerate(rows):
             box = QFrame()
             box.setObjectName("TonalCard")
