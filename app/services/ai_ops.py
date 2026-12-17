@@ -1,0 +1,623 @@
+"""AI/id-photo batch operations implemented as a mixin for CopyShiftCore."""
+from __future__ import annotations
+
+import shutil
+import threading
+import time
+import uuid
+import zipfile
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+from app.config import get_output_dir
+from app.converters.ai_bg import (
+    DEFAULT_BG_MODEL,
+    remove_background_to_file,
+    remove_background_to_rgba,
+)
+from app.converters.ai_scan import (
+    PointNorm,
+    process_scan_image,
+    save_scan_image_file,
+)
+from app.converters.ai_upscale import upscale_file_ai
+from app.converters.id_photo import (
+    generate_id_photo_bundle,
+    get_id_photo_preset,
+)
+from app.converters.images import load_image
+from app.converters.pdf_tools import release_pdf_memory
+from app.converters.router import sanitize_filename
+from app.history import record_job_history
+from app.models import (
+    AiBgBatchOptions,
+    AiScanOptions,
+    AiUpscaleOptions,
+    ConversionOptions,
+    FileConversionResult,
+    IdPhotoGenerateRequest,
+    JobStatus,
+    OutputArtifact,
+)
+from app.services.filesystem import NOBG_DIR
+from app.services.types import AiBatchResult, IdPhotoBundleResult
+from app.usage_stats import track_feature
+
+
+class _AiOperationsMixin:
+    """AI cutout / ID photo / background removal / scan / upscale batch operations."""
+
+    _lock: threading.Lock
+    _id_photo_nobg_cache: Dict[Tuple[str, str], Path]
+
+    def get_or_create_ai_cutout(
+        self,
+        src_path: Path,
+        model_id: str = DEFAULT_BG_MODEL,
+        on_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> Path:
+        """Compute (or retrieve cached) high-resolution RGBA portrait cutout via local ONNX."""
+        resolved = src_path.resolve()
+        try:
+            st = resolved.stat()
+            cache_key = (f"{resolved}:{st.st_size}:{st.st_mtime_ns}", model_id)
+        except OSError:
+            cache_key = (str(resolved), model_id)
+
+        with self._lock:
+            existing = self._id_photo_nobg_cache.get(cache_key)
+        if existing and existing.is_file():
+            return existing
+
+        NOBG_DIR.mkdir(parents=True, exist_ok=True)
+        out_rgba_path = NOBG_DIR / f"cutout_{uuid.uuid4().hex[:10]}_{model_id}.png"
+
+        raw = load_image(resolved, dpi=300)
+        try:
+            rgba = remove_background_to_rgba(
+                raw,
+                model_id=model_id,
+                on_progress=on_progress,
+                cancel_event=cancel_event,
+            )
+            try:
+                rgba.save(out_rgba_path, format="PNG", compress_level=3)
+            finally:
+                rgba.close()
+        except Exception:
+            out_rgba_path.unlink(missing_ok=True)
+            raise
+        finally:
+            raw.close()
+
+        evicted_paths: List[Path] = []
+        with self._lock:
+            prev = self._id_photo_nobg_cache.get(cache_key)
+            if prev is not None and prev != out_rgba_path:
+                evicted_paths.append(prev)
+            self._id_photo_nobg_cache[cache_key] = out_rgba_path
+            while len(self._id_photo_nobg_cache) > 12:
+                oldest_key = next(iter(self._id_photo_nobg_cache))
+                if oldest_key == cache_key:
+                    break
+                evicted = self._id_photo_nobg_cache.pop(oldest_key, None)
+                if evicted is not None:
+                    evicted_paths.append(evicted)
+        for p in evicted_paths:
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                pass
+        return out_rgba_path
+
+    def get_cached_ai_cutout(self, src_path: Path, model_id: str) -> Optional[Path]:
+        try:
+            resolved = src_path.resolve()
+            st = resolved.stat()
+            cache_key = (f"{resolved}:{st.st_size}:{st.st_mtime_ns}", model_id)
+        except OSError:
+            return None
+        with self._lock:
+            p = self._id_photo_nobg_cache.get(cache_key)
+        return p if (p and p.is_file()) else None
+
+    def generate_id_photo(
+        self,
+        src_path: Path,
+        req: IdPhotoGenerateRequest,
+        nobg_cache_path: Optional[Path] = None,
+    ) -> IdPhotoBundleResult:
+        """Generate a millimeter-exact ID photo sheet bundle and record it in Shift History."""
+        t0 = time.perf_counter()
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        job_id = f"idphoto_{stamp}_{uuid.uuid4().hex[:5]}"
+        job_out_dir = get_output_dir() / job_id
+
+        if req.bg_replace and nobg_cache_path is None:
+            nobg_cache_path = self.get_cached_ai_cutout(src_path, req.bg_model_id)
+
+        try:
+            artifacts, zip_url, layout = generate_id_photo_bundle(
+                src_path=src_path,
+                original_name=src_path.name,
+                job_out_dir=job_out_dir,
+                job_id=job_id,
+                req=req,
+                nobg_cache_path=nobg_cache_path,
+            )
+        except Exception:
+            shutil.rmtree(job_out_dir, ignore_errors=True)
+            raise
+        duration_ms = int((time.perf_counter() - t0) * 1000)
+
+        preset = get_id_photo_preset(req.preset_id)
+        from app.converters.id_photo import get_sheet_spec
+        sheet_label = get_sheet_spec(req.sheet_size)["short_label"]
+        preset_label = f"Фото {preset['name']} ({req.count} шт · {sheet_label})"
+        track_feature("id_photo", files=len(artifacts))
+        cal_note = f" · калибр. {layout.scale_x * 100:.1f}%×{layout.scale_y * 100:.1f}%" if layout.is_calibrated else ""
+        sheet_summary = (
+            f"{layout.cols}×{layout.rows} на листе {layout.sheet_w_mm:g}×{layout.sheet_h_mm:g} мм"
+            f" ({req.dpi} DPI{cal_note})"
+        )
+        primary = artifacts[0]
+        zip_path: Optional[Path] = None
+        if zip_url:
+            cand_zip = job_out_dir / f"CopyShift_{job_id[:8]}.zip"
+            if cand_zip.is_file():
+                zip_path = cand_zip
+
+        job = JobStatus(
+            job_id=job_id,
+            status="done",
+            total_files=1,
+            completed_files=1,
+            failed_files=0,
+            merged_mode=False,
+            output_dir=str(job_out_dir),
+            zip_url=zip_url,
+            total_duration_ms=duration_ms,
+            results=[
+                FileConversionResult(
+                    file_id="idphoto",
+                    original_name=src_path.name,
+                    status="done",
+                    target_format=primary.ext,
+                    original_size=src_path.stat().st_size if src_path.is_file() else 0,
+                    output_size=sum(a.size_bytes for a in artifacts),
+                    duration_ms=duration_ms,
+                    engine="ID Photo Studio" + (" + ONNX AI" if req.bg_replace else ""),
+                    outputs=artifacts,
+                )
+            ],
+            merged_output=primary if len(artifacts) == 1 else None,
+        )
+        entry = record_job_history(job, source="manual", preset_label=preset_label)
+
+        return IdPhotoBundleResult(
+            job_id=job_id,
+            title=primary.name,
+            preset_label=preset_label,
+            sheet_summary=sheet_summary,
+            duration_ms=duration_ms,
+            output_dir=job_out_dir,
+            primary=primary,
+            outputs=artifacts,
+            zip_path=zip_path,
+            layout=layout,
+            history_entry=entry,
+        )
+
+    @staticmethod
+    def _unique_stem(raw_name: str, used: set[str]) -> str:
+        base = sanitize_filename(Path(raw_name).stem) or "image"
+        cand = base
+        idx = 2
+        while cand.lower() in used:
+            cand = f"{base}_{idx}"
+            idx += 1
+        used.add(cand.lower())
+        return cand
+
+    @staticmethod
+    def _build_ai_zip(job_out_dir: Path, job_id: str, output_paths: Sequence[Path]) -> Tuple[Optional[Path], Optional[str]]:
+        if len(output_paths) < 2:
+            return None, None
+        zip_name = f"CopyShift_{job_id[:8]}.zip"
+        zip_path = job_out_dir / zip_name
+        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+            for p in output_paths:
+                if p.is_file():
+                    zf.write(p, arcname=p.name)
+        return zip_path, zip_path.name
+
+    def _record_ai_batch(
+        self,
+        job_id: str,
+        tool_name: str,
+        preset_label: str,
+        engine_label: str,
+        job_out_dir: Path,
+        src_paths: Sequence[Path],
+        out_paths: Sequence[Path],
+        duration_ms: int,
+        summary: str,
+        extra: Optional[Dict[str, Any]] = None,
+    ) -> AiBatchResult:
+        artifacts: List[OutputArtifact] = []
+        for p in out_paths:
+            rel = p.relative_to(job_out_dir).as_posix()
+            artifacts.append(
+                OutputArtifact(
+                    name=p.name,
+                    rel_path=rel,
+                    size_bytes=p.stat().st_size if p.is_file() else 0,
+                    ext=p.suffix.lower().lstrip("."),
+                    download_url=rel,
+                )
+            )
+
+        zip_path, zip_url = self._build_ai_zip(job_out_dir, job_id, out_paths)
+        primary = artifacts[0]
+        is_merged = len(src_paths) > 1 and len(artifacts) == 1
+
+        job = JobStatus(
+            job_id=job_id,
+            status="done",
+            total_files=len(src_paths),
+            completed_files=len(src_paths),
+            failed_files=0,
+            merged_mode=is_merged,
+            output_dir=str(job_out_dir),
+            zip_url=zip_url,
+            total_duration_ms=duration_ms,
+            results=[
+                FileConversionResult(
+                    file_id=f"ai_{idx}",
+                    original_name=src.name,
+                    status="done",
+                    target_format=primary.ext,
+                    original_size=src.stat().st_size if src.is_file() else 0,
+                    output_size=artifacts[idx].size_bytes if idx < len(artifacts) else 0,
+                    duration_ms=duration_ms,
+                    engine=engine_label,
+                    outputs=[artifacts[idx]] if idx < len(artifacts) else [],
+                )
+                for idx, src in enumerate(src_paths)
+            ],
+            merged_output=primary if len(artifacts) == 1 else None,
+        )
+        entry = record_job_history(job, source="manual", preset_label=preset_label)
+        return AiBatchResult(
+            job_id=job_id,
+            tool_name=tool_name,
+            title=primary.name if len(artifacts) == 1 else f"{len(artifacts)} файлов ({primary.ext.upper()})",
+            summary=summary,
+            duration_ms=duration_ms,
+            output_dir=job_out_dir,
+            primary=primary,
+            outputs=artifacts,
+            zip_path=zip_path,
+            history_entry=entry,
+            extra=dict(extra or {}),
+        )
+
+    def run_ai_bg_batch(
+        self,
+        paths: Sequence[Path],
+        options: AiBgBatchOptions,
+        on_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> AiBatchResult:
+        """Batch or single ONNX AI background removal with Shift History recording."""
+        if not paths:
+            raise ValueError("Выберите хотя бы одно изображение.")
+        t0 = time.perf_counter()
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        job_id = f"aibg_{stamp}_{uuid.uuid4().hex[:5]}"
+        job_out_dir = get_output_dir() / job_id
+        job_out_dir.mkdir(parents=True, exist_ok=True)
+
+        used_stems: set[str] = set()
+        out_paths: List[Path] = []
+        total = len(paths)
+
+        try:
+            for idx, src in enumerate(paths):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise InterruptedError("Обработка отменена пользователем.")
+                if on_progress:
+                    on_progress(
+                        {
+                            "file_index": idx + 1,
+                            "total_files": total,
+                            "filename": src.name,
+                            "progress_pct": int((idx / max(1, total)) * 100),
+                            "detail": f"Вырезаем фон ({idx + 1}/{total}): {src.name}",
+                        }
+                    )
+                stem = self._unique_stem(src.name, used_stems)
+                saved, _sz = remove_background_to_file(
+                    src_path=src,
+                    out_dir=job_out_dir,
+                    stem=stem,
+                    model_id=options.model_id,
+                    bg_mode=options.bg_mode,
+                    bg_color=options.bg_color,
+                    output_format=options.output_format,
+                    auto_trim=options.auto_trim,
+                    padding_pct=options.padding_pct,
+                    edge_softness=options.edge_softness,
+                    quality=options.quality,
+                    on_progress=on_progress,
+                    cancel_event=cancel_event,
+                )
+                out_paths.append(saved)
+        except Exception:
+            shutil.rmtree(job_out_dir, ignore_errors=True)
+            raise
+
+        if on_progress:
+            on_progress({"file_index": total, "total_files": total, "filename": "", "progress_pct": 100, "detail": "Готово"})
+
+        duration_ms = int((time.perf_counter() - t0) * 1000)
+        mode_lbl = "Прозрачный" if options.bg_mode == "transparent" and options.output_format != "jpg" else f"Фон {options.bg_color}"
+        preset_label = f"ИИ-фон ({mode_lbl} · {options.output_format.upper()})"
+        summary = f"Обработано: {total} · {mode_lbl} · {options.output_format.upper()}"
+        track_feature("ai_bg", files=total)
+        return self._record_ai_batch(
+            job_id=job_id,
+            tool_name="bg",
+            preset_label=preset_label,
+            engine_label=f"ONNX AI ({options.model_id})",
+            job_out_dir=job_out_dir,
+            src_paths=paths,
+            out_paths=out_paths,
+            duration_ms=duration_ms,
+            summary=summary,
+        )
+
+    def run_ai_scan_batch(
+        self,
+        paths: Sequence[Path],
+        options: AiScanOptions,
+        corners_map: Optional[Dict[str, List[PointNorm]]] = None,
+        on_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> AiBatchResult:
+        """Clean one or more phone photos / document scans (DocAligner perspective + shadow removal + A4 PDF)."""
+        if not paths:
+            raise ValueError("Выберите хотя бы одно фото документа или скан.")
+        t0 = time.perf_counter()
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        job_id = f"aiscan_{stamp}_{uuid.uuid4().hex[:5]}"
+        job_out_dir = get_output_dir() / job_id
+
+        used_stems: set[str] = set()
+        out_paths: List[Path] = []
+        detected_corners: Dict[str, List[PointNorm]] = {}
+        total = len(paths)
+        merge_into_pdf = options.output_format == "pdf" and options.merge_pdf and total > 1
+
+        merged_pdf_doc = None
+        merged_pdf_opts = None
+
+        try:
+            job_out_dir.mkdir(parents=True, exist_ok=True)
+            if merge_into_pdf:
+                from app.converters.images import append_image_page_to_pdf
+                from app.converters.pdf_tools import _get_pymupdf
+
+                merged_pdf_doc = _get_pymupdf().open()
+                merged_pdf_opts = ConversionOptions(
+                    target_format="pdf",
+                    dpi=300,
+                    quality=options.quality,
+                    page_size="a4_auto",
+                    fit_mode="contain",
+                    page_margin_mm=5,
+                )
+
+            for idx, src in enumerate(paths):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise InterruptedError("Обработка отменена пользователем.")
+                if on_progress:
+                    on_progress(
+                        {
+                            "file_index": idx + 1,
+                            "total_files": total,
+                            "filename": src.name,
+                            "progress_pct": int((idx / max(1, total)) * 100),
+                            "detail": f"Очистка скана ({idx + 1}/{total}): {src.name}",
+                        }
+                    )
+                key = str(src.resolve())
+                manual_quad = (corners_map or {}).get(key)
+                raw = load_image(src, dpi=300)
+                try:
+                    cleaned, used_quad, _conf = process_scan_image(
+                        raw,
+                        corners_norm=manual_quad,
+                        auto_perspective=options.auto_perspective,
+                        model_id=options.model_id,
+                        lock_a4=options.lock_a4,
+                        clean_mode=options.clean_mode,
+                        strength=options.strength,
+                        sharpen=options.sharpen,
+                        on_progress=on_progress,
+                        cancel_event=cancel_event,
+                    )
+                finally:
+                    raw.close()
+
+                detected_corners[key] = used_quad
+                try:
+                    if merge_into_pdf and merged_pdf_doc is not None and merged_pdf_opts is not None:
+                        # Stream each cleaned page straight into the PDF and release PIL memory immediately
+                        append_image_page_to_pdf(merged_pdf_doc, cleaned, merged_pdf_opts)
+                    else:
+                        stem = self._unique_stem(src.name, used_stems)
+                        saved = save_scan_image_file(
+                            cleaned,
+                            out_dir=job_out_dir,
+                            stem=stem,
+                            output_format=options.output_format,
+                            quality=options.quality,
+                        )
+                        out_paths.append(saved)
+                finally:
+                    cleaned.close()
+
+            if merge_into_pdf and merged_pdf_doc is not None:
+                first_stem = self._unique_stem(paths[0].name, used_stems)
+                merged_path = job_out_dir / f"{first_stem}_scans_A4.pdf"
+                merged_pdf_doc.save(str(merged_path), garbage=4, deflate=True)
+                out_paths.append(merged_path)
+        except Exception:
+            if merged_pdf_doc is not None:
+                try:
+                    merged_pdf_doc.close()
+                except Exception:
+                    pass
+                merged_pdf_doc = None
+            shutil.rmtree(job_out_dir, ignore_errors=True)
+            raise
+        finally:
+            if merged_pdf_doc is not None:
+                try:
+                    merged_pdf_doc.close()
+                except Exception:
+                    pass
+            if merge_into_pdf:
+                release_pdf_memory()
+
+        if on_progress:
+            on_progress({"file_index": total, "total_files": total, "filename": "", "progress_pct": 100, "detail": "Готово"})
+
+        duration_ms = int((time.perf_counter() - t0) * 1000)
+        mode_names = {
+            "color_clean": "Чистый цвет",
+            "bw_scanner": "Ч/Б сканер",
+            "soft_shadow": "Мягкий свет",
+            "warp_only": "Перспектива",
+        }
+        mlbl = mode_names.get(options.clean_mode, options.clean_mode)
+        fmt_lbl = "A4 PDF" if options.output_format == "pdf" else options.output_format.upper()
+        preset_label = f"ИИ-скан ({mlbl} → {fmt_lbl})"
+        summary = f"{total} стр. · {mlbl} · {fmt_lbl}"
+        track_feature("ai_scan", files=total)
+        return self._record_ai_batch(
+            job_id=job_id,
+            tool_name="scan",
+            preset_label=preset_label,
+            engine_label=f"DocAligner + ScanClean ({options.model_id})",
+            job_out_dir=job_out_dir,
+            src_paths=paths,
+            out_paths=out_paths,
+            duration_ms=duration_ms,
+            summary=summary,
+            extra={"corners": detected_corners},
+        )
+
+    def run_ai_upscale_batch(
+        self,
+        paths: Sequence[Path],
+        options: AiUpscaleOptions,
+        on_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> AiBatchResult:
+        """Batch or single tiled ONNX photo super-resolution (Real-ESRGAN 4× / SPAN 2×)."""
+        if not paths:
+            raise ValueError("Выберите хотя бы одно изображение для апскейла.")
+        t0 = time.perf_counter()
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        job_id = f"aiup_{stamp}_{uuid.uuid4().hex[:5]}"
+        job_out_dir = get_output_dir() / job_id
+        job_out_dir.mkdir(parents=True, exist_ok=True)
+
+        used_stems: set[str] = set()
+        out_paths: List[Path] = []
+        infos: List[Dict[str, Any]] = []
+        total = len(paths)
+
+        try:
+            for idx, src in enumerate(paths):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise InterruptedError("Апскейл отменён пользователем.")
+
+                def _tile_prog(st: Dict[str, Any], _i: int = idx, _name: str = src.name) -> None:
+                    if not on_progress:
+                        return
+                    if st.get("downloading"):
+                        on_progress(st)
+                        return
+                    tile_pct = float(st.get("progress_pct", 0))
+                    overall = int(round(((_i + tile_pct / 100.0) / max(1, total)) * 100))
+                    done_t = st.get("done_tiles", 0)
+                    tot_t = st.get("total_tiles", 1)
+                    on_progress(
+                        {
+                            "file_index": _i + 1,
+                            "total_files": total,
+                            "filename": _name,
+                            "progress_pct": min(99, overall),
+                            "detail": f"Апскейл ({_i + 1}/{total}): {_name} · тайл {done_t}/{tot_t}",
+                        }
+                    )
+
+                if on_progress:
+                    on_progress(
+                        {
+                            "file_index": idx + 1,
+                            "total_files": total,
+                            "filename": src.name,
+                            "progress_pct": int((idx / max(1, total)) * 100),
+                            "detail": f"Апскейл ({idx + 1}/{total}): {src.name}…",
+                        }
+                    )
+                stem = self._unique_stem(src.name, used_stems)
+                saved, info = upscale_file_ai(
+                    src_path=src,
+                    out_dir=job_out_dir,
+                    stem=stem,
+                    model_id=options.model_id,
+                    output_format=options.output_format,
+                    quality=options.quality,
+                    sharpen_pct=options.sharpen_pct,
+                    tile_size=options.tile_size,
+                    on_progress=_tile_prog,
+                    cancel_event=cancel_event,
+                )
+                out_paths.append(saved)
+                infos.append(info)
+        except Exception:
+            shutil.rmtree(job_out_dir, ignore_errors=True)
+            raise
+
+        if on_progress:
+            on_progress({"file_index": total, "total_files": total, "filename": "", "progress_pct": 100, "detail": "Готово"})
+
+        duration_ms = int((time.perf_counter() - t0) * 1000)
+        scale = infos[0]["scale"] if infos else 4
+        if total == 1 and infos:
+            iw, ih = infos[0]["input_size"]
+            ow, oh = infos[0]["output_size"]
+            summary = f"{iw}×{ih} → {ow}×{oh} ({scale}× · {options.output_format.upper()})"
+        else:
+            summary = f"{total} фото · {scale}× · {options.output_format.upper()}"
+        preset_label = f"ИИ-апскейл {scale}× ({options.output_format.upper()})"
+        track_feature("ai_upscale", files=total)
+        return self._record_ai_batch(
+            job_id=job_id,
+            tool_name="upscale",
+            preset_label=preset_label,
+            engine_label=f"ONNX SuperRes ({options.model_id})",
+            job_out_dir=job_out_dir,
+            src_paths=paths,
+            out_paths=out_paths,
+            duration_ms=duration_ms,
+            summary=summary,
+            extra={"infos": infos},
+        )
