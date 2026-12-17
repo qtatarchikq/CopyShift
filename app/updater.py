@@ -44,6 +44,23 @@ _PYINSTALLER_ENV_KEYS = (
     "TK_LIBRARY",
 )
 
+_API_TIMEOUT_SECONDS = 10.0
+_DOWNLOAD_SOCKET_TIMEOUT_SECONDS = 30.0
+_DOWNLOAD_CHUNK_SIZE = 128 * 1024
+_SHA256_CHUNK_SIZE = 1024 * 1024
+_MIN_INSTALLER_FILE_BYTES = 1024 * 1024
+_SECONDS_PER_HOUR = 3600.0
+_STALE_PART_MAX_AGE_SECONDS = 3600.0
+
+_SETUP_SILENT_FLAGS = (
+    "/VERYSILENT",
+    "/SP-",
+    "/SUPPRESSMSGBOXES",
+    "/NORESTART",
+    "/CLOSEAPPLICATIONS",
+    "/AUTORESTART=1",
+)
+
 
 def parse_semver(raw: str) -> Tuple[int, int, int]:
     """Parse version strings like 'v2.0.1', '2.0.1-rc1', '2.0' into a 3-tuple of ints."""
@@ -72,7 +89,7 @@ def cleanup_old_updates(
     *,
     updates_dir: Optional[Path] = None,
     max_age_hours: float = 24.0,
-    part_max_age_seconds: float = 3600.0,
+    part_max_age_seconds: float = _STALE_PART_MAX_AGE_SECONDS,
 ) -> Tuple[int, int]:
     """
     Safely remove leftover updater installers, partial downloads, and swap scripts from %TEMP%\\CopyShift_Updates.
@@ -86,7 +103,7 @@ def cleanup_old_updates(
         return 0, 0
 
     now_ts = time.time()
-    max_age_sec = max(0.0, float(max_age_hours)) * 3600.0
+    max_age_sec = max(0.0, float(max_age_hours)) * _SECONDS_PER_HOUR
     part_age_sec = max(0.0, float(part_max_age_seconds))
     cur_ver = parse_semver(current_version)
 
@@ -259,7 +276,7 @@ def _compute_sha256(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
         while True:
-            chunk = f.read(1024 * 1024)
+            chunk = f.read(_SHA256_CHUNK_SIZE)
             if not chunk:
                 break
             h.update(chunk)
@@ -314,15 +331,7 @@ def build_setup_install_args(
     `/VERYSILENT` (unlike `/SILENT`) hides even the installation progress window, so the
     updater closes CopyShift quietly, installs in the background, and relaunches it.
     """
-    args = [
-        str(installer_path),
-        "/VERYSILENT",
-        "/SP-",
-        "/SUPPRESSMSGBOXES",
-        "/NORESTART",
-        "/CLOSEAPPLICATIONS",
-        "/AUTORESTART=1",
-    ]
+    args = [str(installer_path), *_SETUP_SILENT_FLAGS]
     if install_dir is not None:
         args.append(f"/DIR={install_dir}")
     return args
@@ -493,7 +502,7 @@ class GitHubUpdaterService:
             now_str = datetime.now().strftime("%H:%M")
 
             try:
-                with urllib.request.urlopen(req, timeout=10.0) as resp:
+                with urllib.request.urlopen(req, timeout=_API_TIMEOUT_SECONDS) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
             except urllib.error.HTTPError as exc:
                 if exc.code == 404:
@@ -700,7 +709,7 @@ class GitHubUpdaterService:
             now_ts = time.time()
             for old_part in update_dir.glob("*.part"):
                 try:
-                    if now_ts - old_part.stat().st_mtime > 3600:
+                    if now_ts - old_part.stat().st_mtime > _STALE_PART_MAX_AGE_SECONDS:
                         old_part.unlink(missing_ok=True)
                 except OSError:
                     pass
@@ -724,7 +733,7 @@ class GitHubUpdaterService:
                             "Cache-Control": "no-cache",
                         },
                     )
-                    with urllib.request.urlopen(chk_req, timeout=10.0) as resp:
+                    with urllib.request.urlopen(chk_req, timeout=_API_TIMEOUT_SECONDS) as resp:
                         if not is_trusted_github_url(resp.geturl()):
                             raise ValueError("Перенаправление SHA256SUMS.txt на недоверенный адрес.")
                         expected_sha256 = parse_sha256_for_file(
@@ -744,7 +753,7 @@ class GitHubUpdaterService:
 
             req = urllib.request.Request(dl_url, headers={"User-Agent": f"{APP_NAME}/{self._current_version}"})
             last_emit = 0.0
-            with urllib.request.urlopen(req, timeout=30.0) as resp:
+            with urllib.request.urlopen(req, timeout=_DOWNLOAD_SOCKET_TIMEOUT_SECONDS) as resp:
                 if not is_trusted_github_url(resp.geturl()):
                     raise ValueError("Перенаправление на недоверенный адрес заблокировано.")
                 try:
@@ -758,7 +767,7 @@ class GitHubUpdaterService:
                             raise InterruptedError("Загрузка обновления отменена.")
                         if self._shutdown_event.is_set():
                             raise InterruptedError("Загрузка обновления прервана при закрытии программы.")
-                        chunk = resp.read(128 * 1024)
+                        chunk = resp.read(_DOWNLOAD_CHUNK_SIZE)
                         if not chunk:
                             break
                         out_f.write(chunk)
@@ -779,7 +788,7 @@ class GitHubUpdaterService:
                 return
 
             # Validate Windows PE header ('MZ') and non-trivial file size
-            if not part_path.is_file() or part_path.stat().st_size < 1024 * 1024:
+            if not part_path.is_file() or part_path.stat().st_size < _MIN_INSTALLER_FILE_BYTES:
                 raise ValueError("Файл обновления скачался не полностью.")
             with part_path.open("rb") as f:
                 if f.read(2) != b"MZ":

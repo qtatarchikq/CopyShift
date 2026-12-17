@@ -10,6 +10,14 @@ from PIL import Image, ImageFilter
 from app.converters.ai_models import DEFAULT_UPSCALE_MODEL, get_model_meta, get_onnx_session, resolve_model_id
 from app.converters.images import flatten_to_rgb, load_image
 
+_MSG_UPSCALE_CANCELLED = "Апскейл отменён пользователем."
+# Edge weight of the linear feather ramp so overlapping upscaled tiles blend with zero visible seams
+_FEATHER_EDGE_WEIGHT = 0.05
+_SAVE_DPI = 300
+_PNG_COMPRESS_LEVEL = 6
+_JPG_QUALITY_FLOOR = 75
+_JPG_SUBSAMPLING_THRESHOLD = 90
+
 
 def _build_feather_mask(
     h: int,
@@ -27,16 +35,16 @@ def _build_feather_mask(
 
     if fade_left > 0:
         n = min(fade_left, w)
-        wx[:n] = np.linspace(0.05, 1.0, n, dtype=np.float32)
+        wx[:n] = np.linspace(_FEATHER_EDGE_WEIGHT, 1.0, n, dtype=np.float32)
     if fade_right > 0:
         n = min(fade_right, w)
-        wx[w - n :] = np.minimum(wx[w - n :], np.linspace(1.0, 0.05, n, dtype=np.float32))
+        wx[w - n :] = np.minimum(wx[w - n :], np.linspace(1.0, _FEATHER_EDGE_WEIGHT, n, dtype=np.float32))
     if fade_top > 0:
         n = min(fade_top, h)
-        wy[:n] = np.linspace(0.05, 1.0, n, dtype=np.float32)
+        wy[:n] = np.linspace(_FEATHER_EDGE_WEIGHT, 1.0, n, dtype=np.float32)
     if fade_bottom > 0:
         n = min(fade_bottom, h)
-        wy[h - n :] = np.minimum(wy[h - n :], np.linspace(1.0, 0.05, n, dtype=np.float32))
+        wy[h - n :] = np.minimum(wy[h - n :], np.linspace(1.0, _FEATHER_EDGE_WEIGHT, n, dtype=np.float32))
 
     return wy[:, None] * wx[None, :]
 
@@ -73,7 +81,7 @@ def upscale_image_ai(
     scale = int(meta.get("scale", 2))
 
     if cancel_event is not None and cancel_event.is_set():
-        raise InterruptedError("Апскейл отменён пользователем.")
+        raise InterruptedError(_MSG_UPSCALE_CANCELLED)
 
     session = get_onnx_session(mid, on_progress=on_progress, cancel_event=cancel_event)
     input_name = session.get_inputs()[0].name
@@ -128,7 +136,7 @@ def upscale_image_ai(
 
         if total_tiles == 1:
             if cancel_event is not None and cancel_event.is_set():
-                raise InterruptedError("Апскейл отменён пользователем.")
+                raise InterruptedError(_MSG_UPSCALE_CANCELLED)
             inp = np.ascontiguousarray(arr.transpose((2, 0, 1))[None, :, :, :], dtype=np.float32)
             del arr
             pred = session.run(None, {input_name: inp})[0]
@@ -153,7 +161,7 @@ def upscale_image_ai(
                 y1 = min(in_h, y0 + eff_tile)
                 for ix, x0 in enumerate(xs):
                     if cancel_event is not None and cancel_event.is_set():
-                        raise InterruptedError("Апскейл отменён пользователем.")
+                        raise InterruptedError(_MSG_UPSCALE_CANCELLED)
 
                     x1 = min(in_w, x0 + eff_tile)
                     tile = arr[y0:y1, x0:x1, :]
@@ -279,12 +287,18 @@ def upscale_file_ai(
     try:
         if fmt == "png":
             # ``optimize=True`` only brute-forces row filters (≈4x slower, same size).
-            up_img.save(out_path, format="PNG", optimize=False, compress_level=6, dpi=(300, 300))
+            up_img.save(
+                out_path,
+                format="PNG",
+                optimize=False,
+                compress_level=_PNG_COMPRESS_LEVEL,
+                dpi=(_SAVE_DPI, _SAVE_DPI),
+            )
         elif fmt == "webp":
             up_img.save(
                 out_path,
                 format="WEBP",
-                quality=max(75, min(100, int(quality))),
+                quality=max(_JPG_QUALITY_FLOOR, min(100, int(quality))),
                 method=4,
                 lossless=(quality >= 100),
             )
@@ -295,10 +309,10 @@ def upscale_file_ai(
                 rgb.save(
                     out_path,
                     format="JPEG",
-                    quality=max(75, min(100, int(quality))),
+                    quality=max(_JPG_QUALITY_FLOOR, min(100, int(quality))),
                     optimize=True,
-                    subsampling=0 if quality >= 90 else 2,
-                    dpi=(300, 300),
+                    subsampling=0 if quality >= _JPG_SUBSAMPLING_THRESHOLD else 2,
+                    dpi=(_SAVE_DPI, _SAVE_DPI),
                 )
             finally:
                 if rgb is not up_img:

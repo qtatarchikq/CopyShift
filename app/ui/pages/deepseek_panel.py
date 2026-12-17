@@ -30,11 +30,12 @@ from app.config import get_deepseek_config, has_deepseek_api_key, save_deepseek_
 from app.services import format_bytes, open_path_in_os, resolve_artifact_path, reveal_in_explorer
 from app.ui.result_actions import save_file_via_dialog
 from app.ui.theme import ThemePalette
+from app.ui.ui_constants import ALL_FILES_FILTER, TOAST_DONE, TOAST_SAVED
 from app.ui.widgets import SegmentedControl, ToggleSwitch, clear_layout, safe_stop_thread, start_worker_thread
 
 _SUPPORTED_FILTER = (
     "Документы и фото (*.pdf *.docx *.doc *.txt *.md *.csv *.xlsx *.jpg *.jpeg *.png *.webp *.tif *.tiff *.bmp *.heic);;"
-    "Все файлы (*.*)"
+    + ALL_FILES_FILTER
 )
 
 
@@ -546,10 +547,10 @@ class DeepSeekStudioPanel(QWidget):
         pii_note = f" · скрыто личных данных: {res.pii_masked_count}" if res.pii_masked_count else ""
         tok_note = f" · {tok} ток." if tok else ""
         self._lbl_meta.setText(f"{res.model_used} · {sec:.1f} с{tok_note}{pii_note}")
-        self._res_lbl.setText(f"Готово: {res.primary.name} ({format_bytes(res.primary.size_bytes)})")
+        self._res_lbl.setText(f"{TOAST_DONE}{res.primary.name} ({format_bytes(res.primary.size_bytes)})")
         self._res_box.setVisible(True)
         self.history_changed.emit()
-        self.toast_requested.emit(f"Готово: {res.primary.name}", "success")
+        self.toast_requested.emit(f"{TOAST_DONE}{res.primary.name}", "success")
 
     def _on_failed(self, err: str) -> None:
         self._finish_busy()
@@ -578,7 +579,7 @@ class DeepSeekStudioPanel(QWidget):
             return
         saved, err = save_file_via_dialog(self, p, title="Сохранить результат DeepSeek")
         if saved:
-            self.toast_requested.emit(f"Сохранено: {saved.name}", "success")
+            self.toast_requested.emit(f"{TOAST_SAVED}{saved.name}", "success")
         elif err:
             self.toast_requested.emit(f"Ошибка сохранения: {err}", "error")
 

@@ -12,6 +12,8 @@ if str(ROOT) not in sys.path:
 
 from app.converters.ai_models import AI_MODELS, download_ai_model, resolve_model_id, verify_file_checksum
 
+_BYTES_PER_MIB = 1024 * 1024
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Download and verify all CopyShift preinstalled ONNX models.")
@@ -54,7 +56,7 @@ def main() -> int:
         if out_path.is_file() and out_path.stat().st_size >= int(meta.get("min_bytes", 500_000)):
             try:
                 verify_file_checksum(out_path, sha256=meta.get("sha256"), md5=meta.get("md5"))
-                mb = out_path.stat().st_size / (1024 * 1024)
+                mb = out_path.stat().st_size / _BYTES_PER_MIB
                 print(f"  [{idx}/{len(target_ids)}] OK (cached)  {mid:<16} {mb:6.1f} MB  {meta['filename']}")
                 continue
             except Exception as exc:
@@ -73,11 +75,11 @@ def main() -> int:
                 print(f"      ... {mid}: {pct}%", flush=True)
 
         saved = download_ai_model(mid, on_progress=_prog, dest_dir=dest_dir, force=True)
-        mb = saved.stat().st_size / (1024 * 1024)
+        mb = saved.stat().st_size / _BYTES_PER_MIB
         print(f"  [{idx}/{len(target_ids)}] DONE         {mid:<16} {mb:6.1f} MB  ({time.perf_counter() - t0:.1f}s)")
 
     elapsed = time.perf_counter() - t_all
-    total_actual_mb = sum((dest_dir / AI_MODELS[m]["filename"]).stat().st_size for m in target_ids) / (1024 * 1024)
+    total_actual_mb = sum((dest_dir / AI_MODELS[m]["filename"]).stat().st_size for m in target_ids) / _BYTES_PER_MIB
     print(f"[CopyShift Models] All {len(target_ids)} models ready ({total_actual_mb:.1f} MB) in {elapsed:.1f}s.")
     return 0
 

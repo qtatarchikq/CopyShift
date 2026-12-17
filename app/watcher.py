@@ -27,6 +27,11 @@ _IGNORED_TEMP_EXTS = {
     "tmp", "temp", "part", "crdownload", "opdownload", "download", "partial", "bak",
 }
 
+DEFAULT_POLL_INTERVAL_SECONDS = 0.85
+MIN_POLL_INTERVAL_SECONDS = 0.05
+_MAX_FILES_PER_SCAN = 1000
+_STOP_JOIN_TIMEOUT_SECONDS = 2.5
+
 
 def _is_relative_to(child: Path, parent: Path) -> bool:
     try:
@@ -94,10 +99,10 @@ class WatchFolderService:
 
     def __init__(
         self,
-        poll_interval: float = 0.85,
+        poll_interval: float = DEFAULT_POLL_INTERVAL_SECONDS,
         on_status_change: Optional[Callable[[WatchFolderStatus, Optional[HistoryEntry]], None]] = None,
     ) -> None:
-        self._poll_interval = max(0.05, float(poll_interval))
+        self._poll_interval = max(MIN_POLL_INTERVAL_SECONDS, float(poll_interval))
         self._on_status_change = on_status_change
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
@@ -219,7 +224,7 @@ class WatchFolderService:
                     base = Path(dirpath)
                     for fname in filenames:
                         visited += 1
-                        if len(found) >= 1000 or visited >= max_visit:
+                        if len(found) >= _MAX_FILES_PER_SCAN or visited >= max_visit:
                             truncated = True
                             break
                         item = base / fname
@@ -233,7 +238,7 @@ class WatchFolderService:
             else:
                 for item in root.iterdir():
                     visited += 1
-                    if len(found) >= 1000 or visited >= max_visit:
+                    if len(found) >= _MAX_FILES_PER_SCAN or visited >= max_visit:
                         truncated = True
                         break
                     try:
@@ -374,7 +379,7 @@ class WatchFolderService:
             self._thread = None
             self._running = False
         if t and t.is_alive() and t is not threading.current_thread():
-            t.join(timeout=2.5)
+            t.join(timeout=_STOP_JOIN_TIMEOUT_SECONDS)
         if persist:
             cfg = get_watch_config()
             cfg["enabled"] = False

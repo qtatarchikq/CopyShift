@@ -20,6 +20,13 @@ from app.models import IdPhotoGenerateRequest, OutputArtifact
 CORNER_FADE_RADIUS_RATIO = 0.28
 CORNER_FADE_BLUR_RATIO = 0.032
 
+_WHITE_RGB: Tuple[int, int, int] = (255, 255, 255)
+_SHEET_JPEG_QUALITY = 96
+_ZIP_COMPRESSLEVEL = 6
+_BASE_LINE_DPI = 300.0  # baseline for the 1 px sheet line width
+# Inner gap cross-ticks sit this far inside the photo block (strictly within white gutters)
+_GUTTER_TICK_INSET_MM = 0.35
+
 # Real physical paper formats (4x6" = 101.6×152.4 mm matches standard Epson/Canon/HP/Lomond photo paper!)
 ID_SHEET_SIZES: Dict[str, Dict[str, Any]] = {
     "4x6": {
@@ -519,16 +526,16 @@ def compute_exterior_cut_segments_mm(
     if gx >= 1.1:
         col_xs = sorted({(round(r[0], 3), round(r[2], 3)) for r in rects})
         for i in range(len(col_xs) - 1):
-            xa = col_xs[i][1] + 0.35
-            xb = col_xs[i + 1][0] - 0.35
+            xa = col_xs[i][1] + _GUTTER_TICK_INSET_MM
+            xb = col_xs[i + 1][0] - _GUTTER_TICK_INSET_MM
             if xb > xa + 0.25:
                 for y in ys:
                     segments.append((xa, y, xb, y, False))
     if gy >= 1.1:
         row_ys = sorted({(round(r[1], 3), round(r[3], 3)) for r in rects})
         for i in range(len(row_ys) - 1):
-            ya = row_ys[i][1] + 0.35
-            yb = row_ys[i + 1][0] - 0.35
+            ya = row_ys[i][1] + _GUTTER_TICK_INSET_MM
+            yb = row_ys[i + 1][0] - _GUTTER_TICK_INSET_MM
             if yb > ya + 0.25:
                 for x in xs:
                     segments.append((x, ya, x, yb, False))
@@ -556,7 +563,7 @@ def _apply_corner_fade(img: Image.Image, side: str) -> Image.Image:
     mask.close()
     try:
         out = img.copy()
-        white = Image.new(out.mode, (w, h), 255 if out.mode == "L" else (255, 255, 255))
+        white = Image.new(out.mode, (w, h), 255 if out.mode == "L" else _WHITE_RGB)
         try:
             out.paste(white, (0, 0), mask=soft_mask)
         finally:
@@ -579,7 +586,7 @@ def render_cropped_id_photo(
     out_w = max(60, int(round(preset["width_mm"] * req.dpi / 25.4)))
     out_h = max(60, int(round(preset["height_mm"] * req.dpi / 25.4)))
 
-    bg_fill = parse_hex_rgb(req.bg_color, (255, 255, 255)) if req.bg_replace else (255, 255, 255)
+    bg_fill = parse_hex_rgb(req.bg_color, _WHITE_RGB) if req.bg_replace else _WHITE_RGB
 
     raw_img: Optional[Image.Image] = None
     work_rgb: Optional[Image.Image] = None
@@ -702,6 +709,11 @@ def _draw_dashed_line_pil(
         pos += step
 
 
+def _ruler_draw_label(label: str) -> str:
+    """ASCII-safe ruler caption for PIL/PDF text drawing."""
+    return label.replace("мм", "mm").replace("·", "|")
+
+
 def _draw_control_ruler_pil(
     draw: ImageDraw.ImageDraw,
     ruler: ControlRulerSpec,
@@ -709,7 +721,7 @@ def _draw_control_ruler_pil(
     dpi: int,
 ) -> None:
     col = (70, 82, 98)
-    lw = max(1, int(round(dpi / 300.0)))
+    lw = max(1, int(round(dpi / _BASE_LINE_DPI)))
     maj_h = max(4, int(round(1.8 * mm_to_px)))
     min_h = max(2, int(round(1.0 * mm_to_px)))
     steps = int(round(ruler.nominal_mm / 5.0))
@@ -730,7 +742,7 @@ def _draw_control_ruler_pil(
             tx = (ruler.x0_mm + i * step_mm) * mm_to_px
             h = maj_h if (i % 2 == 0) else min_h
             draw.line((tx, y - h, tx, y + h * 0.4), fill=col, width=lw)
-        pil_label = ruler.label.replace("мм", "mm").replace("·", "|")
+        pil_label = _ruler_draw_label(ruler.label)
         bbox = draw.textbbox((0, 0), pil_label, font=font)
         tw = float(bbox[2] - bbox[0])
         th = float(bbox[3] - bbox[1])
@@ -777,7 +789,7 @@ def _draw_control_ruler_pdf(page: Any, ruler: ControlRulerSpec, pymupdf: Any) ->
             shape.draw_line(pymupdf.Point(tx, y - h), pymupdf.Point(tx, y + h * 0.35))
         shape.finish(color=col, width=0.55)
         shape.commit()
-        pdf_label = ruler.label.replace("мм", "mm").replace("·", "|")
+        pdf_label = _ruler_draw_label(ruler.label)
         tw = float(pymupdf.get_text_length(pdf_label, fontname="helv", fontsize=6.5))
         tx_pos = x1 + 2.2 * MM_TO_PT
         ty_pos = y + 1.8
@@ -827,7 +839,7 @@ def _render_sheet_jpg(
     sheet_h_px = max(100, int(round(layout.sheet_h_mm * mm_to_px)))
     photo_rgb = photo_img.convert("RGB") if photo_img.mode != "RGB" else photo_img
 
-    sheet = Image.new("RGB", (sheet_w_px, sheet_h_px), (255, 255, 255))
+    sheet = Image.new("RGB", (sheet_w_px, sheet_h_px), _WHITE_RGB)
     try:
         rects_mm = layout.slot_rects_mm()
         for x0_mm, y0_mm, x1_mm, y1_mm in rects_mm:
@@ -845,7 +857,7 @@ def _render_sheet_jpg(
         draw = ImageDraw.Draw(sheet)
         if cut_lines:
             line_col = (140, 150, 165)
-            lw = max(1, int(round(dpi / 300.0)))
+            lw = max(1, int(round(dpi / _BASE_LINE_DPI)))
             dash_px = max(5, int(round(1.5 * mm_to_px)))
             gap_px = max(4, int(round(1.3 * mm_to_px)))
             for x0_mm, y0_mm, x1_mm, y1_mm, dashed in compute_exterior_cut_segments_mm(layout, cut_style):
@@ -864,7 +876,7 @@ def _render_sheet_jpg(
         sheet.save(
             out_path,
             format="JPEG",
-            quality=96,
+            quality=_SHEET_JPEG_QUALITY,
             subsampling=0,
             optimize=True,
             progressive=False,
@@ -893,7 +905,12 @@ def _render_sheet_pdf(
     buf = io.BytesIO()
     doc = pymupdf.open()
     try:
-        save_kw: Dict[str, Any] = {"format": "JPEG", "quality": 96, "optimize": True, "progressive": False}
+        save_kw: Dict[str, Any] = {
+            "format": "JPEG",
+            "quality": _SHEET_JPEG_QUALITY,
+            "optimize": True,
+            "progressive": False,
+        }
         if photo_enc.mode == "RGB":
             save_kw["subsampling"] = 0
         photo_enc.save(buf, **save_kw)
@@ -1129,7 +1146,7 @@ def generate_id_photo_bundle(
             try:
                 single_kw: Dict[str, Any] = {
                     "format": "JPEG",
-                    "quality": 96,
+                    "quality": _SHEET_JPEG_QUALITY,
                     "optimize": True,
                     "progressive": False,
                     "dpi": (req.dpi, req.dpi),
@@ -1149,7 +1166,7 @@ def generate_id_photo_bundle(
     zip_url: Optional[str] = None
     if len(out_paths) >= 2:
         zip_path = job_out_dir / f"CopyShift_{job_id[:8]}.zip"
-        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=_ZIP_COMPRESSLEVEL) as zf:
             for p in out_paths:
                 zf.write(p, arcname=p.name)
         zip_url = zip_path.name

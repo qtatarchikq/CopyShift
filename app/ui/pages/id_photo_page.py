@@ -64,6 +64,7 @@ from app.ui.pages.id_photo_canvas import (
 from app.ui.print_service import print_id_photo_sheet
 from app.ui.result_actions import save_file_via_dialog
 from app.ui.theme import ThemePalette
+from app.ui.ui_constants import ALL_FILES_FILTER, BTN_PREVIEW, TOAST_DONE, TOAST_SAVED
 from app.ui.widgets import (
     ElidedButton,
     ElidedLabel,
@@ -499,7 +500,7 @@ class IdPhotoPage(QWidget):
         b_open.setStyleSheet("padding: 5px 9px; font-size: 12px;")
         b_open.setCursor(Qt.CursorShape.PointingHandCursor)
         b_open.clicked.connect(self._open_result)
-        b_prev = QPushButton("Просмотр")
+        b_prev = QPushButton(BTN_PREVIEW)
         b_prev.setObjectName("SecondaryBtn")
         b_prev.setStyleSheet("padding: 5px 8px; font-size: 12px;")
         b_prev.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -545,7 +546,7 @@ class IdPhotoPage(QWidget):
             self,
             "Выберите портретное фото",
             "",
-            f"Изображения ({exts});;Все файлы (*.*)",
+            f"Изображения ({exts});;{ALL_FILES_FILTER}",
         )
         if chosen:
             self.load_photo(Path(chosen))
@@ -1337,7 +1338,7 @@ class IdPhotoPage(QWidget):
         self._btn_generate.setEnabled(True)
         self._btn_generate.setText("Собрать лист")
         self._last_result = res
-        self._res_lbl.setText(f"Готово: {res.title} ({res.sheet_summary})")
+        self._res_lbl.setText(f"{TOAST_DONE}{res.title} ({res.sheet_summary})")
         self._res_box.setVisible(True)
         self.history_changed.emit()
         self.toast_requested.emit(f"Лист собран за {res.duration_ms / 1000:.1f} с и добавлен в Историю", "success")
@@ -1371,7 +1372,7 @@ class IdPhotoPage(QWidget):
         if error:
             self.toast_requested.emit(error, "error")
         elif saved is not None:
-            self.toast_requested.emit(f"Сохранено: {saved.name}", "success")
+            self.toast_requested.emit(f"{TOAST_SAVED}{saved.name}", "success")
 
     def apply_theme(self, palette: ThemePalette) -> None:
         self._palette = palette

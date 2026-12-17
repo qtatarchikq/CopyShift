@@ -13,11 +13,12 @@ from PySide6.QtWidgets import QFileDialog, QWidget
 
 from app.config import get_output_dir
 from app.services import copy_artifact_to_dest
+from app.ui.ui_constants import ALL_FILES_FILTER
 
 
 def file_filter_for(path: Path) -> str:
     ext = path.suffix.lstrip(".")
-    return f"Файл .{ext.upper()} (*.{ext});;Все файлы (*.*)" if ext else "Все файлы (*.*)"
+    return f"Файл .{ext.upper()} (*.{ext});;{ALL_FILES_FILTER}" if ext else ALL_FILES_FILTER
 
 
 def save_file_via_dialog(

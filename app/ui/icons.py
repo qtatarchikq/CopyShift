@@ -8,6 +8,8 @@ from PySide6.QtCore import QByteArray, QRectF, Qt
 from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
+from app.ui.ui_constants import ACCENT_BLUE
+
 _SVGS: Dict[str, str] = {
     "brand": """<svg viewBox="0 0 28 28" fill="none">
       <defs>
@@ -178,7 +180,7 @@ _SVGS: Dict[str, str] = {
 
 
 @lru_cache(maxsize=256)
-def svg_pixmap(name: str, color: str = "#334155", size: int = 18, accent: str = "#0067C0") -> QPixmap:
+def svg_pixmap(name: str, color: str = "#334155", size: int = 18, accent: str = ACCENT_BLUE) -> QPixmap:
     tpl = _SVGS.get(name, _SVGS["file"])
     xml = tpl.format(color=color, accent=accent).encode("utf-8")
     renderer = QSvgRenderer(QByteArray(xml))
@@ -194,7 +196,7 @@ def svg_pixmap(name: str, color: str = "#334155", size: int = 18, accent: str = 
     return pm
 
 
-def svg_icon(name: str, color: str = "#334155", size: int = 18, accent: str = "#0067C0") -> QIcon:
+def svg_icon(name: str, color: str = "#334155", size: int = 18, accent: str = ACCENT_BLUE) -> QIcon:
     return QIcon(svg_pixmap(name, color=color, size=size, accent=accent))
 
 

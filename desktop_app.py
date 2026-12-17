@@ -19,6 +19,10 @@ if sys.stderr is None:
     sys.stderr = open(os.devnull, "w", encoding="utf-8")
 os.environ.setdefault("NO_PROXY", "127.0.0.1,localhost")
 
+_STARTUP_UPDATE_CHECK_DELAY_SECONDS = 4.0
+_POST_UPDATE_INSTANCE_WAIT_SECONDS = 5.0
+_POST_UPDATE_INSTANCE_POLL_SECONDS = 0.15
+
 from app.config import IS_FROZEN, WORK_DIR, get_output_dir
 from app.converters.ai_models import get_ai_models_status, is_onnx_available
 from app.converters.capabilities import detect_capabilities
@@ -174,9 +178,9 @@ def main() -> None:
         if not acquired and after_update:
             # Wait briefly for the previous CopyShift instance to finish exiting after self-update
             import time as _time
-            deadline = _time.monotonic() + 5.0
+            deadline = _time.monotonic() + _POST_UPDATE_INSTANCE_WAIT_SECONDS
             while _time.monotonic() < deadline:
-                _time.sleep(0.15)
+                _time.sleep(_POST_UPDATE_INSTANCE_POLL_SECONDS)
                 if instance_guard.acquire():
                     acquired = True
                     break
@@ -269,7 +273,7 @@ def main() -> None:
 
         core.watch_service.start_if_auto_enabled()
         if not os.environ.get("COPYSHIFT_DISABLE_AUTO_UPDATE"):
-            core.update_service.check_in_background_if_enabled(delay_sec=4.0)
+            core.update_service.check_in_background_if_enabled(delay_sec=_STARTUP_UPDATE_CHECK_DELAY_SECONDS)
 
         threading.Thread(target=_warm_engines_async, name="copyshift-warmup", daemon=True).start()
 

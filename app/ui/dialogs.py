@@ -32,6 +32,7 @@ from app.services import copy_artifact_to_dest, format_bytes, open_path_in_os, r
 from app.ui.icons import svg_pixmap
 from app.ui.print_service import print_calibration_test_sheet
 from app.ui.theme import get_palette
+from app.ui.ui_constants import ALL_FILES_FILTER
 from app.ui.widgets import ElidedLabel, pil_to_qpixmap
 from app.ui.win_dwm import apply_windows_dwm_style
 
@@ -379,7 +380,7 @@ class NativePreviewDialog(QDialog):
 
     def _save_as(self) -> None:
         ext = self._path.suffix.lstrip(".")
-        filt = f"Файл .{ext.upper()} (*.{ext});;Все файлы (*.*)" if ext else "Все файлы (*.*)"
+        filt = f"Файл .{ext.upper()} (*.{ext});;{ALL_FILES_FILTER}" if ext else ALL_FILES_FILTER
         dest, _ = QFileDialog.getSaveFileName(
             self,
             "Сохранить файл как…",

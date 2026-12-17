@@ -63,6 +63,7 @@ from app.ui.pages.ai_studio_canvases import (
 from app.ui.pages.deepseek_panel import DeepSeekStudioPanel
 from app.ui.result_actions import save_file_via_dialog
 from app.ui.theme import ThemePalette
+from app.ui.ui_constants import ALL_FILES_FILTER, BTN_PREVIEW, TOAST_SAVED
 from app.ui.widgets import (
     ElidedButton,
     ElidedLabel,
@@ -390,7 +391,7 @@ class AiStudioPage(QWidget):
         r_btns.setSpacing(5)
         for text, cb in (
             ("Открыть", self._open_result),
-            ("Просмотр", self._preview_result),
+            (BTN_PREVIEW, self._preview_result),
             ("На флешку…", self._save_result),
             ("Папка", self._reveal_result),
         ):
@@ -981,7 +982,7 @@ class AiStudioPage(QWidget):
             self,
             "Выберите изображения для ИИ-обработки",
             str(Path.home()),
-            f"Изображения ({exts});;Все файлы (*.*)",
+            f"Изображения ({exts});;{ALL_FILES_FILTER}",
         )
         if files:
             self.add_paths([Path(f) for f in files])
@@ -1616,7 +1617,7 @@ class AiStudioPage(QWidget):
         if error:
             self.toast_requested.emit(error, "error")
         elif saved is not None:
-            self.toast_requested.emit(f"Сохранено: {saved.name}", "success")
+            self.toast_requested.emit(f"{TOAST_SAVED}{saved.name}", "success")
 
     def _reveal_result(self) -> None:
         if not self._last_result:

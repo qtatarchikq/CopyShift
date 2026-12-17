@@ -44,6 +44,12 @@ _WIN_RESERVED_NAMES = {
     *(f"lpt{i}" for i in range(1, 10)),
 }
 
+_MAX_FILENAME_CHARS = 140
+_UNIQUE_SUFFIX_START = 2
+_ZIP_COMPRESS_LEVEL = 6
+_ZIP_NAME_ID_CHARS = 8
+_PAGE_EMIT_MIN_INTERVAL_SEC = 0.25
+
 
 def sanitize_filename(name: str, fallback: str = "file") -> str:
     cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", name).strip(" .")
@@ -52,11 +58,11 @@ def sanitize_filename(name: str, fallback: str = "file") -> str:
     base_token = cleaned.split(".", 1)[0].strip().lower()
     if base_token in _WIN_RESERVED_NAMES:
         cleaned = f"_{cleaned}"
-    cleaned = cleaned[:140].strip(" .")
+    cleaned = cleaned[:_MAX_FILENAME_CHARS].strip(" .")
     if not cleaned:
         return fallback
     if cleaned.split(".", 1)[0].strip().lower() in _WIN_RESERVED_NAMES:
-        cleaned = f"_{cleaned}"[:140].strip(" .")
+        cleaned = f"_{cleaned}"[:_MAX_FILENAME_CHARS].strip(" .")
     return cleaned or fallback
 
 
@@ -65,7 +71,7 @@ def _unique_stem(base_stem: str, used: set[str]) -> str:
     if stem.lower() not in used:
         used.add(stem.lower())
         return stem
-    idx = 2
+    idx = _UNIQUE_SUFFIX_START
     while f"{stem}_{idx}".lower() in used:
         idx += 1
     candidate = f"{stem}_{idx}"
@@ -203,7 +209,7 @@ def _remove_empty_output_dir(job_out_dir: Path) -> None:
 
 
 def _zip_results(job: JobStatus, job_out_dir: Path, job_lock, all_output_paths: List[Path]) -> None:
-    zip_path = job_out_dir / f"CopyShift_{job.job_id[:8]}.zip"
+    zip_path = job_out_dir / f"CopyShift_{job.job_id[:_ZIP_NAME_ID_CHARS]}.zip"
     with zipfile.ZipFile(zip_path, "w") as zf:
         for p in all_output_paths:
             # JPEG/PNG pages are already compressed: deflating them again costs seconds
@@ -211,7 +217,7 @@ def _zip_results(job: JobStatus, job_out_dir: Path, job_lock, all_output_paths: 
             if p.suffix.lower() in _ALREADY_COMPRESSED_EXTENSIONS:
                 zf.write(p, arcname=p.name, compress_type=zipfile.ZIP_STORED)
             else:
-                zf.write(p, arcname=p.name, compress_type=zipfile.ZIP_DEFLATED, compresslevel=6)
+                zf.write(p, arcname=p.name, compress_type=zipfile.ZIP_DEFLATED, compresslevel=_ZIP_COMPRESS_LEVEL)
     with job_lock:
         job.zip_url = zip_path.name
 
@@ -382,7 +388,7 @@ class _BatchContext:
             return self.job_out_dir / base_name
         p_stem = src_file.stem
         p_suf = src_file.suffix
-        n = 2
+        n = _UNIQUE_SUFFIX_START
         while f"{p_stem}_{n}{p_suf}".lower() in self._used_output_names:
             n += 1
         cand = f"{p_stem}_{n}{p_suf}"
@@ -396,7 +402,7 @@ class _BatchContext:
             self.job.current_file = orig_name
             self.job.page_done = done
             self.job.page_total = total
-        if done >= total or now - self._last_page_emit >= 0.25:
+        if done >= total or now - self._last_page_emit >= _PAGE_EMIT_MIN_INTERVAL_SEC:
             self._last_page_emit = now
             self._emit()
 

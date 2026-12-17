@@ -22,6 +22,17 @@ ERROR_ALREADY_EXISTS = 183
 _INSTANCE_DIR = Path(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()) / "CopyShift"
 INSTANCE_STATE_FILE = _INSTANCE_DIR / "instance.json"
 
+_REQUEST_READ_TIMEOUT_SECONDS = 3.0
+_MAX_REQUEST_LINE_BYTES = 2 * 1024 * 1024
+_MAX_FORWARDED_PATHS = 500
+
+DEFAULT_FORWARD_TIMEOUT_SECONDS = 4.5
+_CONNECT_TIMEOUT_SECONDS = 1.8
+_RESPONSE_TIMEOUT_SECONDS = 2.0
+_MAX_RESPONSE_BYTES = 4096
+_RECV_CHUNK_BYTES = 1024
+_RETRY_DELAY_SECONDS = 0.12
+
 
 def generate_ipc_token() -> str:
     return secrets.token_hex(16)
@@ -168,8 +179,8 @@ class _LocalIPCHandler(socketserver.StreamRequestHandler):
                 pass
             return
         try:
-            self.request.settimeout(3.0)
-            raw = self.rfile.readline(2 * 1024 * 1024)
+            self.request.settimeout(_REQUEST_READ_TIMEOUT_SECONDS)
+            raw = self.rfile.readline(_MAX_REQUEST_LINE_BYTES)
             if not raw:
                 return
             payload = json.loads(raw.decode("utf-8"))
@@ -183,7 +194,7 @@ class _LocalIPCHandler(socketserver.StreamRequestHandler):
             raw_paths = payload.get("paths")
             paths: List[Path] = []
             if isinstance(raw_paths, list):
-                for item in raw_paths[:500]:
+                for item in raw_paths[:_MAX_FORWARDED_PATHS]:
                     try:
                         p = Path(str(item))
                         if p.exists():
@@ -254,7 +265,7 @@ class LocalIPCListener:
 def forward_to_running_instance(
     paths: List[Path],
     focus: bool = True,
-    timeout: float = 4.5,
+    timeout: float = DEFAULT_FORWARD_TIMEOUT_SECONDS,
     state_file: Path = INSTANCE_STATE_FILE,
 ) -> bool:
     """
@@ -278,12 +289,12 @@ def forward_to_running_instance(
                 + "\n"
             ).encode("utf-8")
             try:
-                with socket.create_connection(("127.0.0.1", int(info["port"])), timeout=1.8) as sock:
-                    sock.settimeout(2.0)
+                with socket.create_connection(("127.0.0.1", int(info["port"])), timeout=_CONNECT_TIMEOUT_SECONDS) as sock:
+                    sock.settimeout(_RESPONSE_TIMEOUT_SECONDS)
                     sock.sendall(packet)
                     resp_raw = b""
-                    while not resp_raw.endswith(b"\n") and len(resp_raw) < 4096:
-                        chunk = sock.recv(1024)
+                    while not resp_raw.endswith(b"\n") and len(resp_raw) < _MAX_RESPONSE_BYTES:
+                        chunk = sock.recv(_RECV_CHUNK_BYTES)
                         if not chunk:
                             break
                         resp_raw += chunk
@@ -295,5 +306,5 @@ def forward_to_running_instance(
                 pass
             except Exception:
                 pass
-        time.sleep(0.12)
+        time.sleep(_RETRY_DELAY_SECONDS)
     return False

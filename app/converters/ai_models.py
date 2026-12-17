@@ -231,6 +231,13 @@ _DOWNLOAD_STATE: Dict[str, Any] = {
     "error": "",
 }
 
+_HTTP_TIMEOUT_SEC = 45.0
+_DOWNLOAD_CHUNK_BYTES = 256 * 1024
+_DOWNLOAD_EMIT_INTERVAL_SEC = 0.18
+_DOWNLOAD_PROGRESS_CAP_PCT = 99
+_MB_BYTES = 1024 * 1024
+_CHECKSUM_PREFIX_CHARS = 12
+
 
 def resolve_model_id(model_id: str) -> str:
     """Resolve legacy aliases to current model IDs."""
@@ -470,7 +477,7 @@ def verify_file_checksum(path: Path, sha256: Optional[str] = None, md5: Optional
     h_md5 = hashlib.md5() if md5 else None
     with path.open("rb") as f:
         while True:
-            chunk = f.read(1024 * 1024)
+            chunk = f.read(_MB_BYTES)
             if not chunk:
                 break
             if h_sha is not None:
@@ -480,11 +487,11 @@ def verify_file_checksum(path: Path, sha256: Optional[str] = None, md5: Optional
     if h_sha is not None and sha256:
         actual = h_sha.hexdigest().lower()
         if actual != sha256.lower():
-            raise ValueError(f"Контрольная сумма SHA-256 не совпала ({actual[:12]} != {sha256[:12]}).")
+            raise ValueError(f"Контрольная сумма SHA-256 не совпала ({actual[:_CHECKSUM_PREFIX_CHARS]} != {sha256[:_CHECKSUM_PREFIX_CHARS]}).")
     if h_md5 is not None and md5:
         actual = h_md5.hexdigest().lower()
         if actual != md5.lower():
-            raise ValueError(f"Контрольная сумма MD5 не совпала ({actual[:12]} != {md5[:12]}).")
+            raise ValueError(f"Контрольная сумма MD5 не совпала ({actual[:_CHECKSUM_PREFIX_CHARS]} != {md5[:_CHECKSUM_PREFIX_CHARS]}).")
 
 
 def download_ai_model(
@@ -531,7 +538,7 @@ def download_ai_model(
                     "model_id": mid,
                     "progress_pct": 0,
                     "downloaded_bytes": 0,
-                    "total_bytes": int(meta["size_mb"] * 1024 * 1024),
+                    "total_bytes": int(meta["size_mb"] * _MB_BYTES),
                     "error": "",
                 }
             )
@@ -545,24 +552,24 @@ def download_ai_model(
                 raise InterruptedError("Загрузка модели отменена пользователем.")
             req = urllib.request.Request(url, headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"})
             last_emit = 0.0
-            with urllib.request.urlopen(req, timeout=45.0) as resp:
+            with urllib.request.urlopen(req, timeout=_HTTP_TIMEOUT_SEC) as resp:
                 if not is_trusted_model_url(resp.geturl()):
                     raise ValueError("Перенаправление загрузки модели на недоверенный адрес заблокировано.")
-                total = int(resp.headers.get("Content-Length") or (meta["size_mb"] * 1024 * 1024))
+                total = int(resp.headers.get("Content-Length") or (meta["size_mb"] * _MB_BYTES))
                 downloaded = 0
                 with part_path.open("wb") as out_f:
                     while True:
                         if cancel_event is not None and cancel_event.is_set():
                             raise InterruptedError("Загрузка модели отменена пользователем.")
-                        chunk = resp.read(256 * 1024)
+                        chunk = resp.read(_DOWNLOAD_CHUNK_BYTES)
                         if not chunk:
                             break
                         out_f.write(chunk)
                         downloaded += len(chunk)
                         now = time.monotonic()
-                        if now - last_emit >= 0.18:
+                        if now - last_emit >= _DOWNLOAD_EMIT_INTERVAL_SEC:
                             last_emit = now
-                            pct = min(99, int((downloaded / max(1, total)) * 100))
+                            pct = min(_DOWNLOAD_PROGRESS_CAP_PCT, int((downloaded / max(1, total)) * 100))
                             with _DOWNLOAD_LOCK:
                                 _DOWNLOAD_STATE.update(
                                     {

@@ -4,7 +4,6 @@ import gc
 import io
 import math
 import os
-import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -12,6 +11,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from PIL import Image
 
+from app.converters._constants import XML_ILLEGAL_RE
 from app.converters.images import (
     MM_TO_PT,
     enhance_bw_scan,
@@ -21,7 +21,23 @@ from app.converters.images import (
 from app.models import ConversionOptions
 
 _MUPDF_CONFIGURED = False
-_XML_ILLEGAL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+_MUPDF_STORE_MAX_BYTES = 64 * 1024 * 1024
+_MUPDF_STORE_SHRINK_PERCENT = 100
+_RENDER_MAX_PIXELS = 64_000_000.0
+_JPEG_THUMB_QUALITY = 82
+_PNG_COMPRESS_LEVEL = 6
+# PDF compression profile thresholds (see _compress_pdf_document)
+_COMPRESS_MAX_DPI = {"medium": 150, "strong": 110}
+_COMPRESS_JPEG_QUALITY = {"medium": 74, "strong": 56}
+_COMPRESS_MIN_IMAGE_BYTES = 24_000
+_COMPRESS_MAX_IMAGE_SIDE_IN = 11.7  # ≈ A4 short side, inches
+_COMPRESS_REPLACE_RATIO = 0.92
+# Grayscale re-render profile for pdf_to_pdf
+_BW_RENDER_DPI_MEDIUM = 200
+_BW_RENDER_DPI_FALLBACK = 300
+_BW_RENDER_DPI_STRONG = 140
+_BW_JPEG_Q_CAP_MEDIUM = 75
+_BW_JPEG_Q_CAP_STRONG = 58
 
 # Rendering a page is memory-hungry (A4@300 DPI ≈ 26 MB per bitmap), so the number
 # of pages encoded at the same time is capped process-wide even when several files
@@ -38,7 +54,7 @@ def _get_pymupdf():
         _MUPDF_CONFIGURED = True
         try:
             # Cap MuPDF internal decoded image cache at 64 MB instead of 256 MB default
-            pymupdf.TOOLS.store_maxsize = 64 * 1024 * 1024
+            pymupdf.TOOLS.store_maxsize = _MUPDF_STORE_MAX_BYTES
         except Exception:
             pass
     return pymupdf
@@ -49,7 +65,7 @@ def release_pdf_memory() -> None:
     if _MUPDF_CONFIGURED:
         try:
             import pymupdf
-            pymupdf.TOOLS.store_shrink(100)
+            pymupdf.TOOLS.store_shrink(_MUPDF_STORE_SHRINK_PERCENT)
         except Exception:
             pass
     gc.collect()
@@ -114,7 +130,7 @@ def create_pdf_thumbnail(src_path: Path, thumb_path: Path, max_size: int = 240) 
             img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
             del pix
             try:
-                img.save(thumb_path, format="JPEG", quality=82, optimize=True)
+                img.save(thumb_path, format="JPEG", quality=_JPEG_THUMB_QUALITY, optimize=True)
             finally:
                 img.close()
             return True
@@ -173,7 +189,7 @@ def _render_page_to_pil(page, dpi: int, color_mode: str, rotation: int) -> Image
     rect = page.rect
     pw, ph = max(1.0, float(rect.width)), max(1.0, float(rect.height))
     # Cap rendered pixel area at 64 MP so A4@600DPI & A3@300DPI stay full-res while A0 posters never OOM
-    max_scale = (64_000_000.0 / (pw * ph)) ** 0.5
+    max_scale = (_RENDER_MAX_PIXELS / (pw * ph)) ** 0.5
     scale = min(dpi / 72.0, max_scale)
     mat = pymupdf.Matrix(scale, scale)
     if color_mode == "grayscale":
@@ -201,6 +217,20 @@ def _page_encode_workers(total: int) -> int:
         return 1
     cpu = os.cpu_count() or 4
     return max(1, min(total, 8, max(2, cpu // 2)))
+
+
+def _page_num_pad(total_pages: int) -> int:
+    """Digits needed for 1-based page numbering, at least 2."""
+    return max(2, len(str(total_pages)))
+
+
+def _save_pdf_document(doc: Any, out_path: Path, options: ConversionOptions) -> bool:
+    """Save ``doc`` applying the requested compression level; True when compression ran."""
+    if options.pdf_compress != "none":
+        _compress_pdf_document(doc, out_path, options.pdf_compress)
+        return True
+    doc.save(str(out_path), garbage=4, deflate=True)
+    return False
 
 
 def _save_rendered_page(
@@ -231,7 +261,7 @@ def _save_rendered_page(
         elif fmt == "png":
             # ``optimize=True`` is a brute-force filter search: ~4-5x slower for the
             # same output size, so rely on the zlib level alone.
-            img.save(out_path, format="PNG", optimize=False, compress_level=6, dpi=dpi_tuple)
+            img.save(out_path, format="PNG", optimize=False, compress_level=_PNG_COMPRESS_LEVEL, dpi=dpi_tuple)
         elif fmt == "webp":
             webp_kwargs: Dict[str, Any] = {
                 "format": "WEBP",
@@ -361,7 +391,7 @@ def pdf_to_images(
                 for f in frames:
                     f.close()
 
-        pad = max(2, len(str(len(doc))))
+        pad = _page_num_pad(len(doc))
         total = len(indices)
         out_paths: List[Path] = [
             out_dir / f"{stem}{f'_p{idx + 1:0{pad}d}' if total > 1 else ''}.{fmt}" for idx in indices
@@ -392,8 +422,8 @@ def _compress_pdf_document(src_doc, out_path: Path, level: str) -> None:
         src_doc.save(str(out_path), garbage=4, deflate=True, clean=True)
         return
 
-    max_dpi = 150 if level == "medium" else 110
-    jpeg_q = 74 if level == "medium" else 56
+    max_dpi = _COMPRESS_MAX_DPI.get(level, _COMPRESS_MAX_DPI["strong"])
+    jpeg_q = _COMPRESS_JPEG_QUALITY.get(level, _COMPRESS_JPEG_QUALITY["strong"])
 
     processed_xrefs = set()
     for page in src_doc:
@@ -409,12 +439,12 @@ def _compress_pdf_document(src_doc, out_path: Path, level: str) -> None:
                 if base.get("smask", 0) != 0:
                     continue
                 orig_bytes = base["image"]
-                if len(orig_bytes) < 24_000:
+                if len(orig_bytes) < _COMPRESS_MIN_IMAGE_BYTES:
                     continue
                 with Image.open(io.BytesIO(orig_bytes)) as pil_img:
                     pil_img.load()
                     w, h = pil_img.size
-                    max_side = int(max_dpi * 11.7)
+                    max_side = int(max_dpi * _COMPRESS_MAX_IMAGE_SIDE_IN)
                     if max(w, h) > max_side:
                         pil_img.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
                     enc_img = pil_img if pil_img.mode in ("RGB", "L") else flatten_to_rgb(pil_img)
@@ -426,7 +456,7 @@ def _compress_pdf_document(src_doc, out_path: Path, level: str) -> None:
                         buf.close()
                         if enc_img is not pil_img:
                             enc_img.close()
-                    if len(new_bytes) < len(orig_bytes) * 0.92:
+                    if len(new_bytes) < len(orig_bytes) * _COMPRESS_REPLACE_RATIO:
                         page.replace_image(xref, stream=new_bytes)
             except Exception:
                 continue
@@ -452,9 +482,12 @@ def pdf_to_pdf(
         indices = parse_page_range(options.page_range, len(src_doc))
 
         if options.color_mode in ("grayscale", "bw_scan"):
-            render_dpi = min(options.dpi, 200 if options.pdf_compress == "medium" else 300)
+            render_dpi = min(
+                options.dpi,
+                _BW_RENDER_DPI_MEDIUM if options.pdf_compress == "medium" else _BW_RENDER_DPI_FALLBACK,
+            )
             if options.pdf_compress == "strong":
-                render_dpi = 140
+                render_dpi = _BW_RENDER_DPI_STRONG
 
             def _build_bw_doc(page_list: List[int], target_file: Path) -> None:
                 out_doc = pymupdf.open()
@@ -469,9 +502,9 @@ def pdf_to_pdf(
                             new_page = out_doc.new_page(width=pw, height=ph)
                             q = options.quality
                             if options.pdf_compress == "medium":
-                                q = min(q, 75)
+                                q = min(q, _BW_JPEG_Q_CAP_MEDIUM)
                             elif options.pdf_compress == "strong":
-                                q = min(q, 58)
+                                q = min(q, _BW_JPEG_Q_CAP_STRONG)
                             img.save(buf, format="JPEG", quality=q, optimize=True, progressive=False)
                             new_page.insert_image(pymupdf.Rect(0, 0, pw, ph), stream=buf.getvalue())
                         finally:
@@ -484,7 +517,7 @@ def pdf_to_pdf(
                     out_doc.close()
 
             if options.split_pdf_pages and len(indices) > 1:
-                pad = max(2, len(str(len(src_doc))))
+                pad = _page_num_pad(len(src_doc))
                 for idx in indices:
                     out_path = out_dir / f"{stem}_p{idx + 1:0{pad}d}.pdf"
                     _build_bw_doc([idx], out_path)
@@ -497,7 +530,7 @@ def pdf_to_pdf(
             return outputs, f"PyMuPDF (Ч/Б {render_dpi} DPI)"
 
         if options.split_pdf_pages and len(indices) > 1:
-            pad = max(2, len(str(len(src_doc))))
+            pad = _page_num_pad(len(src_doc))
             for idx in indices:
                 out_doc = pymupdf.open()
                 try:
@@ -507,10 +540,7 @@ def pdf_to_pdf(
                     if options.strip_metadata:
                         _strip_pdf_metadata(out_doc)
                     out_path = out_dir / f"{stem}_p{idx + 1:0{pad}d}.pdf"
-                    if options.pdf_compress != "none":
-                        _compress_pdf_document(out_doc, out_path, options.pdf_compress)
-                    else:
-                        out_doc.save(str(out_path), garbage=4, deflate=True)
+                    _save_pdf_document(out_doc, out_path, options)
                     outputs.append(out_path)
                 finally:
                     out_doc.close()
@@ -532,11 +562,9 @@ def pdf_to_pdf(
                 except Exception:
                     pass
             out_path = out_dir / f"{stem}.pdf"
-            if options.pdf_compress != "none":
-                _compress_pdf_document(out_doc, out_path, options.pdf_compress)
+            if _save_pdf_document(out_doc, out_path, options):
                 engine = f"PyMuPDF (Сжатие: {options.pdf_compress})"
             else:
-                out_doc.save(str(out_path), garbage=4, deflate=True)
                 engine = "PyMuPDF"
             outputs.append(out_path)
         finally:
@@ -617,7 +645,7 @@ def pdf_to_docx(
                     for line_idx, line in enumerate(block.get("lines", [])):
                         line_spans = []
                         for span in line.get("spans", []):
-                            txt = _XML_ILLEGAL_RE.sub("", span.get("text", ""))
+                            txt = XML_ILLEGAL_RE.sub("", span.get("text", ""))
                             if txt:
                                 line_spans.append((txt, span))
                         if not line_spans:
@@ -822,10 +850,7 @@ def impose_pdfs_onto_a4_sheets(
 
         if options.strip_metadata:
             _strip_pdf_metadata(merged)
-        if options.pdf_compress != "none":
-            _compress_pdf_document(merged, out_path, options.pdf_compress)
-        else:
-            merged.save(str(out_path), garbage=4, deflate=True)
+        _save_pdf_document(merged, out_path, options)
     finally:
         merged.close()
         combined.close()
@@ -852,10 +877,7 @@ def merge_pdf_files(
 
         if options.strip_metadata:
             _strip_pdf_metadata(merged)
-        if options.pdf_compress != "none":
-            _compress_pdf_document(merged, out_path, options.pdf_compress)
-        else:
-            merged.save(str(out_path), garbage=4, deflate=True)
+        _save_pdf_document(merged, out_path, options)
     finally:
         merged.close()
     return out_path

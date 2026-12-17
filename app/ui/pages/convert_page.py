@@ -50,6 +50,7 @@ from app.ui.dialogs import CustomPresetDialog, NativePreviewDialog
 from app.ui.icons import svg_icon, svg_pixmap
 from app.ui.result_actions import save_file_via_dialog, save_files_into_folder
 from app.ui.theme import ThemePalette
+from app.ui.ui_constants import ALL_FILES_FILTER, BTN_OPEN_FOLDER, BTN_PREVIEW, TOAST_DONE, TOAST_SAVED
 from app.ui.widgets import (
     AmbientDropZone,
     CollapsibleSection,
@@ -94,6 +95,8 @@ _PRESET_ICON_META: Dict[str, Tuple[str, str]] = {
     "pdf-images": ("image", "amber"),
     "custom": ("star", "purple"),
 }
+
+_DEFAULT_MERGED_NAME = "Документ_печать"
 
 
 class _IngestWorker(QObject):
@@ -582,7 +585,7 @@ class ConvertPage(QWidget):
         self._btn_res_open.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_res_open.clicked.connect(self._open_last_primary)
 
-        self._btn_res_preview = QPushButton("Просмотр")
+        self._btn_res_preview = QPushButton(BTN_PREVIEW)
         self._btn_res_preview.setToolTip("Посмотреть все файлы результата (стрелки ← → для переключения)")
         self._btn_res_preview.setObjectName("SecondaryBtn")
         self._btn_res_preview.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -594,7 +597,7 @@ class ConvertPage(QWidget):
         self._btn_res_save.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_res_save.clicked.connect(self._save_last_primary)
 
-        self._btn_res_folder = QPushButton("Открыть папку")
+        self._btn_res_folder = QPushButton(BTN_OPEN_FOLDER)
         self._btn_res_folder.setToolTip("Показать папку с результатами в Проводнике")
         self._btn_res_folder.setObjectName("GhostBtn")
         self._btn_res_folder.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -686,7 +689,7 @@ class ConvertPage(QWidget):
         mg_lay.setSpacing(7)
         self._chk_merge = ToggleSwitch("Объединить все в один PDF", checked=False)
         self._chk_merge.toggled.connect(self._on_option_changed)
-        self._edit_merged_name = QLineEdit("Документ_печать")
+        self._edit_merged_name = QLineEdit(_DEFAULT_MERGED_NAME)
         self._edit_merged_name.setPlaceholderText("Имя итогового PDF")
         self._edit_merged_name.setVisible(False)
         mg_lay.addWidget(self._chk_merge)
@@ -925,7 +928,7 @@ class ConvertPage(QWidget):
 
         self._select_format(str(s.get("target_format") or "pdf"), user_triggered=False)
         self._chk_merge.setChecked(bool(s.get("merge_to_single_pdf", False)))
-        self._edit_merged_name.setText(str(s.get("merged_filename") or "Документ_печать"))
+        self._edit_merged_name.setText(str(s.get("merged_filename") or _DEFAULT_MERGED_NAME))
         self._set_combo_value(self._cmb_dpi, int(s.get("dpi", 300)))
         self._set_combo_value(self._cmb_color, str(s.get("color_mode", "original")))
         self._sld_qual.setValue(int(s.get("quality", 92)))
@@ -955,7 +958,7 @@ class ConvertPage(QWidget):
             btn.set_selected(False)
         self._select_format("pdf", user_triggered=False)
         self._chk_merge.setChecked(False)
-        self._edit_merged_name.setText("Документ_печать")
+        self._edit_merged_name.setText(_DEFAULT_MERGED_NAME)
         self._set_combo_value(self._cmb_dpi, 300)
         self._set_combo_value(self._cmb_color, "original")
         self._sld_qual.setValue(92)
@@ -1110,7 +1113,7 @@ class ConvertPage(QWidget):
             split_pdf_pages=self._chk_split_pdf.isChecked(),
             pdf_compress=str(self._cmb_compress.currentData() or "none"),  # type: ignore[arg-type]
             merge_to_single_pdf=self._chk_merge.isChecked(),
-            merged_filename=self._edit_merged_name.text().strip() or "Документ_печать",
+            merged_filename=self._edit_merged_name.text().strip() or _DEFAULT_MERGED_NAME,
             fit_excel_width=self._chk_excel_fit.isChecked(),
             strip_metadata=self._chk_strip_meta.isChecked(),
             use_deepseek_ocr=self._chk_deepseek_ocr.isChecked() and self._target_format in ("docx", "txt"),
@@ -1145,7 +1148,7 @@ class ConvertPage(QWidget):
             self,
             "Выберите файлы для конвертации",
             "",
-            f"Поддерживаемые файлы ({exts});;Все файлы (*.*)",
+            f"Поддерживаемые файлы ({exts});;{ALL_FILES_FILTER}",
         )
         if files:
             self.add_paths([Path(f) for f in files])
@@ -1374,7 +1377,7 @@ class ConvertPage(QWidget):
                     "warning",
                 )
             else:
-                title_txt = f"Готово: {primary.name}{suffix}"
+                title_txt = f"{TOAST_DONE}{primary.name}{suffix}"
                 try:
                     total_size = sum(p.stat().st_size for p in artifacts) if artifacts else primary.stat().st_size
                     p_size = format_bytes(total_size)
@@ -1477,7 +1480,7 @@ class ConvertPage(QWidget):
         if error:
             self.toast_requested.emit(f"Не удалось сохранить: {error}", "error")
         elif saved is not None:
-            self.toast_requested.emit(f"Сохранено: {saved.name}", "success")
+            self.toast_requested.emit(f"{TOAST_SAVED}{saved.name}", "success")
 
     def _save_all_artifacts(self, artifacts: List[Path]) -> None:
         """Copy every result file (all pages of every input) into a user-chosen folder."""

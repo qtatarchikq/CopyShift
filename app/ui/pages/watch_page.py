@@ -22,6 +22,7 @@ from app.config import get_all_presets
 from app.models import HistoryEntry, WatchFolderStatus
 from app.services import CopyShiftCore, format_bytes, open_path_in_os, resolve_artifact_path, reveal_in_explorer
 from app.ui.theme import ThemePalette
+from app.ui.ui_constants import BTN_OPEN_FOLDER
 from app.ui.widgets import ElidedLabel, ToggleSwitch, clear_layout
 from app.watcher import validate_watch_directory
 
@@ -353,7 +354,7 @@ class WatchPage(QWidget):
             if primary_path:
                 btn_open.clicked.connect(lambda _c, p=primary_path: open_path_in_os(p))
 
-            btn_dir = QPushButton("Открыть папку")
+            btn_dir = QPushButton(BTN_OPEN_FOLDER)
             btn_dir.setToolTip("Показать файлы результата в Проводнике")
             btn_dir.setObjectName("GhostBtn")
             btn_dir.setCursor(Qt.CursorShape.PointingHandCursor)

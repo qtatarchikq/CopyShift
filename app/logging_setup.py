@@ -21,6 +21,8 @@ LOGS_DIR = _SETTINGS_DIR / "logs"
 LOG_FILE = LOGS_DIR / "copyshift.log"
 CRASH_FILE = LOGS_DIR / "crash_trace.log"
 
+DEFAULT_DIAGNOSTICS_LOG_LINES = 50
+
 _MAX_LOG_BYTES = 1_048_576  # 1 MB per file x 2 files = strict 2 MB ceiling
 _LOG_BACKUP_COUNT = 1
 _MAX_CRASH_BYTES = 262_144  # 256 KB cap on startup
@@ -88,8 +90,8 @@ def init_logging(
     global _INITIALIZED, _FAULT_HANDLE, _ACTIVE_LOG_FILE
 
     target_dir = logs_dir if logs_dir is not None else LOGS_DIR
-    log_path = target_dir / "copyshift.log"
-    crash_path = target_dir / "crash_trace.log"
+    log_path = target_dir / LOG_FILE.name
+    crash_path = target_dir / CRASH_FILE.name
 
     with _INIT_LOCK:
         if _INITIALIZED and logs_dir is None:
@@ -273,7 +275,7 @@ def shutdown_logging() -> None:
         _INITIALIZED = False
 
 
-def build_diagnostics_report(log_file: Optional[Path] = None, max_log_lines: int = 50) -> str:
+def build_diagnostics_report(log_file: Optional[Path] = None, max_log_lines: int = DEFAULT_DIAGNOSTICS_LOG_LINES) -> str:
     """Build a privacy-safe diagnostic summary (system, engines, AI runtime, and recent log tail)."""
     from app.converters.ai_models import get_ai_models_status, get_onnx_runtime_info
     from app.converters.capabilities import detect_capabilities

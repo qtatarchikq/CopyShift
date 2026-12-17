@@ -36,6 +36,7 @@ from app.services import (
 from app.ui.dialogs import NativePreviewDialog
 from app.ui.result_actions import save_file_via_dialog, save_files_into_folder
 from app.ui.theme import ThemePalette
+from app.ui.ui_constants import BTN_OPEN_FOLDER, BTN_PREVIEW, TOAST_SAVED
 from app.ui.widgets import ElidedLabel, SegmentedControl, clear_layout
 
 _PREVIEWABLE_SUFFIXES = IMAGE_INPUTS | PDF_INPUTS
@@ -309,7 +310,7 @@ class HistoryPage(QWidget):
             btn_open.clicked.connect(lambda _c, p=primary_path: open_path_in_os(p))
 
         can_preview = primary_path is not None and primary_path.suffix.lower().lstrip(".") in _PREVIEWABLE_SUFFIXES
-        btn_prev = QPushButton("Просмотр")
+        btn_prev = QPushButton(BTN_PREVIEW)
         btn_prev.setObjectName("SecondaryBtn")
         btn_prev.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_prev.setEnabled(can_preview)
@@ -331,7 +332,7 @@ class HistoryPage(QWidget):
         elif primary_path:
             btn_save.clicked.connect(lambda _c, p=primary_path: self._save_as(p))
 
-        btn_dir = QPushButton("Открыть папку")
+        btn_dir = QPushButton(BTN_OPEN_FOLDER)
         btn_dir.setToolTip("Показать файлы результата в Проводнике")
         btn_dir.setObjectName("GhostBtn")
         btn_dir.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -375,7 +376,7 @@ class HistoryPage(QWidget):
         if error:
             self.toast_requested.emit(error, "error")
         elif saved is not None:
-            self.toast_requested.emit(f"Сохранено: {saved.name}", "success")
+            self.toast_requested.emit(f"{TOAST_SAVED}{saved.name}", "success")
 
     def _delete_one(self, job_id: str) -> None:
         if delete_history_entry(job_id):

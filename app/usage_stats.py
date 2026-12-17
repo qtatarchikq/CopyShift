@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import os
 import threading
 import time
@@ -33,6 +34,8 @@ STATS_FILE: Path = _SETTINGS_DIR / "usage_stats.json"
 #: Flush cadence for the in-memory counters (inline flush, no background thread).
 FLUSH_INTERVAL_SECONDS = 30.0
 
+_SCHEMA_VERSION = 1
+
 _lock = threading.Lock()
 _state: Dict[str, Any] = {}
 _dirty = False
@@ -44,7 +47,7 @@ _session_counted = False
 
 def _default_state() -> Dict[str, Any]:
     return {
-        "schema": 1,
+        "schema": _SCHEMA_VERSION,
         "app_version": APP_VERSION,
         "first_seen": time.strftime("%Y-%m-%d"),
         "sessions": 0,
@@ -87,7 +90,7 @@ def init_usage_stats(stats_file: Optional[Path] = None) -> None:
                     state.update({k: v for k, v in loaded.items() if k != "schema" or v == state.get("schema")})
         except Exception:
             pass
-        state["schema"] = 1
+        state["schema"] = _SCHEMA_VERSION
         state["app_version"] = APP_VERSION
         _state = state
         _enabled = True
@@ -163,9 +166,9 @@ def track_log_record(levelname: str, levelno: int) -> None:
     global _dirty
     if not _enabled:
         return
-    if levelno < 30:  # WARNING = 30, ERROR = 40, CRITICAL = 50
+    if levelno < logging.WARNING:
         return
-    key = "errors" if levelno >= 40 else "warnings"
+    key = "errors" if levelno >= logging.ERROR else "warnings"
     with _lock:
         log = _state.setdefault("log", {"errors": 0, "warnings": 0})
         log[key] = int(log.get(key, 0)) + 1

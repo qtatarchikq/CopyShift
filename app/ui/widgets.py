@@ -42,6 +42,7 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid as qt_is_valid
 
 from app.ui.icons import svg_pixmap
+from app.ui.ui_constants import ACCENT_BLUE
 
 
 class ElidedLabel(QLabel):
@@ -54,7 +55,7 @@ class ElidedLabel(QLabel):
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._apply_elide()
 
-    def setText(self, text: str) -> None:  # type: ignore[override]
+    def setText(self, text: str) -> None:
         self._full_text = text
         self._apply_elide()
 
@@ -91,7 +92,7 @@ class ElidedButton(QPushButton):
         self.setToolTip(text)
         self._apply_elide()
 
-    def setText(self, text: str) -> None:  # type: ignore[override]
+    def setText(self, text: str) -> None:
         self._full_text = text
         self.setToolTip(text)
         self._apply_elide()
@@ -221,7 +222,7 @@ class ToggleSwitch(QWidget):
         self,
         text: str = "",
         checked: bool = False,
-        accent: str = "#0067C0",
+        accent: str = ACCENT_BLUE,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
@@ -405,7 +406,7 @@ class SegmentedControl(QWidget):
         self._pill_pos = float(self._index)
         self._hover_idx = -1
         self._dark = False
-        self._accent = QColor("#0067C0")
+        self._accent = QColor(ACCENT_BLUE)
 
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMouseTracking(True)
@@ -433,7 +434,7 @@ class SegmentedControl(QWidget):
     def sizeHint(self) -> QSize:
         return QSize(self._compute_natural_width() + 16, 32)
 
-    def set_theme(self, dark: bool, accent: str = "#0067C0") -> None:
+    def set_theme(self, dark: bool, accent: str = ACCENT_BLUE) -> None:
         self._dark = dark
         self._accent = QColor(accent)
         self.update()
@@ -568,11 +569,11 @@ class ModernSlider(QSlider):
         self._hovered = False
         self._pressed = False
         self._dark = False
-        self._accent = QColor("#0067C0")
+        self._accent = QColor(ACCENT_BLUE)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedHeight(24)
 
-    def set_theme(self, dark: bool, accent: str = "#0067C0") -> None:
+    def set_theme(self, dark: bool, accent: str = ACCENT_BLUE) -> None:
         self._dark = dark
         self._accent = QColor(accent)
         self.update()
@@ -841,10 +842,10 @@ class AmbientDropZone(QFrame):
         super().__init__(parent)
         self._dark = False
         self._drag_active = False
-        self._accent = QColor("#0067C0")
+        self._accent = QColor(ACCENT_BLUE)
         self.setObjectName("AmbientDropZone")
 
-    def set_theme(self, dark: bool, accent: str = "#0067C0") -> None:
+    def set_theme(self, dark: bool, accent: str = ACCENT_BLUE) -> None:
         self._dark = dark
         self._accent = QColor(accent)
         self.update()

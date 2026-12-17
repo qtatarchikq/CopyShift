@@ -15,6 +15,18 @@ from app.models import ConversionOptions
 PointNorm = Tuple[float, float]
 DEFAULT_FULL_QUAD: List[PointNorm] = [(0.02, 0.02), (0.98, 0.02), (0.98, 0.98), (0.02, 0.98)]
 
+# DocAligner ONNX models (FastViT-SA24 & LCNet-100) expect a fixed 256x256 RGB input
+_DOCALIGNER_INPUT_SIZE = 256
+# Rec. 601 luma coefficients for scanner-style luminance conversion
+_LUMA_COEFFS: Tuple[float, float, float] = (0.299, 0.587, 0.114)
+_A4_RATIO = 210.0 / 297.0  # ISO A4 width/height ratio
+# Saved scan output settings
+_SCAN_OUT_DPI = 300
+_PDF_PAGE_MARGIN_MM = 5
+_PNG_COMPRESS_LEVEL = 6
+_JPG_QUALITY_FLOOR = 75
+_JPG_SUBSAMPLING_THRESHOLD = 90
+
 SCAN_MODES: List[Tuple[str, str, str]] = [
     ("color_clean", "Чистый цвет (печать/подписи)", "Убирает тени и серую бумагу, сохраняя синие печати, штампы и подписи"),
     ("bw_scanner", "Ч/Б как сканер", "Белоснежный фон и чёткий чёрный текст — экономит тонер при печати"),
@@ -128,7 +140,7 @@ def detect_document_corners(
 
     session = get_onnx_session(mid, on_progress=on_progress, cancel_event=cancel_event)
     rgb = flatten_to_rgb(img)
-    resized = rgb.resize((256, 256), Image.Resampling.BILINEAR)
+    resized = rgb.resize((_DOCALIGNER_INPUT_SIZE, _DOCALIGNER_INPUT_SIZE), Image.Resampling.BILINEAR)
     try:
         # DocAligner ONNX models (FastViT-SA24 & LCNet-100) expect RGB float32 normalized to [-1..1] in NCHW
         arr_rgb = (np.asarray(resized, dtype=np.float32) / 127.5) - 1.0
@@ -214,7 +226,7 @@ def warp_document_perspective(
         dst_h = max(64.0, max(left_h, right_h))
 
         if lock_a4:
-            a4_ratio = 210.0 / 297.0
+            a4_ratio = _A4_RATIO
             if dst_w >= dst_h:
                 # Landscape A4
                 dst_h = dst_w * a4_ratio
@@ -280,6 +292,12 @@ def _estimate_illumination_field(rgb: Image.Image) -> Any:
         small.close()
 
 
+def _luma(arr: Any) -> Any:
+    """Rec. 601 luma of a channels-last RGB float array (pure NumPy)."""
+    r, g, b = _LUMA_COEFFS
+    return r * arr[:, :, 0] + g * arr[:, :, 1] + b * arr[:, :, 2]
+
+
 def clean_scan_image(
     img: Image.Image,
     mode: str = "color_clean",
@@ -316,10 +334,10 @@ def clean_scan_image(
             del out_u8
         elif mode == "bw_scanner":
             # Luminance from shadow-corrected RGB -> crisp scanner white/black level stretch
-            lum = 0.299 * div[:, :, 0] + 0.587 * div[:, :, 1] + 0.114 * div[:, :, 2]
+            lum = _luma(div)
             del div
             if s < 0.99:
-                orig_lum = 0.299 * src_arr[:, :, 0] + 0.587 * src_arr[:, :, 1] + 0.114 * src_arr[:, :, 2]
+                orig_lum = _luma(src_arr)
                 lum = orig_lum * (1.0 - s) + lum * s
                 del orig_lum
             del src_arr
@@ -351,7 +369,7 @@ def clean_scan_image(
             blended = src_arr * (1.0 - s) + div * s
             del src_arr, div
             # Gentle white-point lift: only near-neutral bright paper pixels snap to crisp white
-            lum = 0.299 * blended[:, :, 0] + 0.587 * blended[:, :, 1] + 0.114 * blended[:, :, 2]
+            lum = _luma(blended)
             chroma = np.max(blended, axis=2) - np.min(blended, axis=2)
             paper_mask = (lum > 218.0) & (chroma < 26.0)
             # Smoothly lift neutral paper to pure 255 without washing out colored stamps
@@ -437,11 +455,11 @@ def save_scan_image_file(
         out_path = out_dir / f"{stem}_scan.pdf"
         opts = ConversionOptions(
             target_format="pdf",
-            dpi=300,
+            dpi=_SCAN_OUT_DPI,
             quality=quality,
             page_size="a4_auto",
             fit_mode="contain",
-            page_margin_mm=5,
+            page_margin_mm=_PDF_PAGE_MARGIN_MM,
         )
         pdf_doc = pymupdf.open()
         try:
@@ -454,7 +472,13 @@ def save_scan_image_file(
     if fmt == "png":
         out_path = out_dir / f"{stem}_scan.png"
         # ``optimize=True`` only brute-forces row filters (≈4x slower, same size).
-        img.save(out_path, format="PNG", optimize=False, compress_level=6, dpi=(300, 300))
+        img.save(
+            out_path,
+            format="PNG",
+            optimize=False,
+            compress_level=_PNG_COMPRESS_LEVEL,
+            dpi=(_SCAN_OUT_DPI, _SCAN_OUT_DPI),
+        )
         return out_path
 
     out_path = out_dir / f"{stem}_scan.jpg"
@@ -463,42 +487,12 @@ def save_scan_image_file(
         rgb.save(
             out_path,
             format="JPEG",
-            quality=max(75, min(100, int(quality))),
+            quality=max(_JPG_QUALITY_FLOOR, min(100, int(quality))),
             optimize=True,
-            subsampling=0 if quality >= 90 else 2,
-            dpi=(300, 300),
+            subsampling=0 if quality >= _JPG_SUBSAMPLING_THRESHOLD else 2,
+            dpi=(_SCAN_OUT_DPI, _SCAN_OUT_DPI),
         )
     finally:
         if rgb is not img:
             rgb.close()
-    return out_path
-
-
-def save_scans_merged_pdf(
-    images: Sequence[Image.Image],
-    out_path: Path,
-    quality: int = 92,
-) -> Path:
-    """Save multiple cleaned scans into a single multi-page A4 PDF (300 DPI)."""
-    import pymupdf
-
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    opts = ConversionOptions(
-        target_format="pdf",
-        dpi=300,
-        quality=quality,
-        page_size="a4_auto",
-        fit_mode="contain",
-        page_margin_mm=5,
-    )
-    pdf_doc = pymupdf.open()
-    try:
-        for img in images:
-            append_image_page_to_pdf(pdf_doc, img, opts)
-        pdf_doc.save(str(out_path), garbage=4, deflate=True)
-    finally:
-        pdf_doc.close()
-        from app.converters.pdf_tools import release_pdf_memory
-
-        release_pdf_memory()
     return out_path

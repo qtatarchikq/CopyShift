@@ -30,6 +30,13 @@ AI_BG_MODELS: Dict[str, Dict[str, Any]] = {
     mid: meta for mid, meta in AI_MODELS.items() if meta.get("category") == "bg"
 }
 
+_BG_JPEG_WEBP_Q_MIN = 70
+_BG_JPEG_WEBP_Q_MAX = 100
+_BG_JPEG_SUBSAMPLING_THRESHOLD = 90
+_PNG_COMPRESS_LEVEL = 6
+_TRIM_PADDING_CAP_PCT = 25.0
+_TRIM_PAD_MIN_PX = 2
+
 __all__ = [
     "AI_BG_MODELS",
     "AI_MODELS_DIR",
@@ -220,12 +227,12 @@ def trim_rgba_canvas(
             return src.copy()
 
         cropped = src.crop(bbox)
-        pad_pct = max(0.0, min(25.0, float(padding_pct)))
+        pad_pct = max(0.0, min(_TRIM_PADDING_CAP_PCT, float(padding_pct)))
         if pad_pct <= 0.0:
             return cropped
 
         cw, ch = cropped.size
-        pad = max(2, int(round(max(cw, ch) * (pad_pct / 100.0))))
+        pad = max(_TRIM_PAD_MIN_PX, int(round(max(cw, ch) * (pad_pct / 100.0))))
         canvas = Image.new("RGBA", (cw + pad * 2, ch + pad * 2), (0, 0, 0, 0))
         try:
             canvas.paste(cropped, (pad, pad))
@@ -329,9 +336,9 @@ def remove_background_to_file(
                 rgb.save(
                     out_path,
                     format="JPEG",
-                    quality=max(70, min(100, int(quality))),
+                    quality=max(_BG_JPEG_WEBP_Q_MIN, min(_BG_JPEG_WEBP_Q_MAX, int(quality))),
                     optimize=True,
-                    subsampling=0 if quality >= 90 else 2,
+                    subsampling=0 if quality >= _BG_JPEG_SUBSAMPLING_THRESHOLD else 2,
                     dpi=(300, 300),
                 )
             finally:
@@ -341,14 +348,14 @@ def remove_background_to_file(
             res.save(
                 out_path,
                 format="WEBP",
-                quality=max(70, min(100, int(quality))),
+                quality=max(_BG_JPEG_WEBP_Q_MIN, min(_BG_JPEG_WEBP_Q_MAX, int(quality))),
                 method=4,
                 lossless=(quality >= 100),
             )
         else:
             out_path = out_dir / f"{stem}_nobg.png"
             # ``optimize=True`` only brute-forces row filters (≈4x slower, same size).
-            res.save(out_path, format="PNG", optimize=False, compress_level=6, dpi=(300, 300))
+            res.save(out_path, format="PNG", optimize=False, compress_level=_PNG_COMPRESS_LEVEL, dpi=(300, 300))
     finally:
         res.close()
 

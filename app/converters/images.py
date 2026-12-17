@@ -27,6 +27,29 @@ RESIZE_TARGETS = {
     "max_1920": (1920, 1920),
 }
 
+_SVG_HEAD_PROBE_BYTES = 4096
+_SVG_RENDER_MAX_SIDE = 8192.0
+_EXIF_TAG_ORIENTATION = 274
+_THUMB_LOAD_DPI = 150
+_THUMB_JPEG_QUALITY = 82
+# JPEG quality caps when re-encoding an image into a PDF page
+_PDF_EMBED_Q_CAP_MEDIUM = 76
+_PDF_EMBED_Q_CAP_STRONG = 60
+# ICO export limits
+_ICO_MAX_SIDE = 256
+_ICO_MIN_SIDE = 16
+_ICO_SIZES = (16, 24, 32, 48, 64, 128, 256)
+# Target-size encoder tuning (see save_with_target_size)
+_TARGET_SIZE_MIN_BYTES = 1024
+_QUALITY_FLOOR = 35
+_QUALITY_SEARCH_CAP = 95
+_QUALITY_DEFAULT = 92
+_JPEG_SUBSAMPLING_THRESHOLD = 90
+_FALLBACK_PROBE_QUALITY = 75
+_MAX_DOWNSAMPLE_ROUNDS = 4
+_MIN_EDGE_PX = 16
+_DOWNSAMPLE_RATIO_MARGIN = 0.97
+
 
 def load_image(src_path: Path, dpi: int = 300, *, max_side: Optional[int] = None) -> Image.Image:
     """Load any supported raster or SVG image with automatic EXIF orientation fix and minimal RAM.
@@ -43,7 +66,7 @@ def load_image(src_path: Path, dpi: int = 300, *, max_side: Optional[int] = None
         import pymupdf
 
         raw_svg = src_path.read_bytes()
-        head_lower = raw_svg[:4096].lower()
+        head_lower = raw_svg[:_SVG_HEAD_PROBE_BYTES].lower()
         if b"<!entity" in head_lower:
             raise ValueError("SVG содержит небезопасные XML-сущности (<!ENTITY>) и был отклонён.")
 
@@ -58,7 +81,7 @@ def load_image(src_path: Path, dpi: int = 300, *, max_side: Optional[int] = None
         try:
             page = pdf_doc[0]
             max_dim = max(1.0, float(page.rect.width), float(page.rect.height))
-            scale = max(0.05, min(max(1.0, dpi / 72.0), 8192.0 / max_dim))
+            scale = max(0.05, min(max(1.0, dpi / 72.0), _SVG_RENDER_MAX_SIDE / max_dim))
             pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=True)
             img = Image.frombytes("RGBA", [pix.width, pix.height], pix.samples)
             del pix
@@ -93,7 +116,7 @@ def probe_image(src_path: Path) -> Tuple[Optional[int], Optional[int]]:
             import pymupdf
 
             raw_svg = src_path.read_bytes()
-            if b"<!entity" in raw_svg[:4096].lower():
+            if b"<!entity" in raw_svg[:_SVG_HEAD_PROBE_BYTES].lower():
                 return None, None
             doc = pymupdf.open(stream=raw_svg, filetype="svg")
             try:
@@ -109,7 +132,7 @@ def probe_image(src_path: Path) -> Tuple[Optional[int], Optional[int]]:
         with Image.open(src_path) as raw:
             w, h = raw.size
             exif = raw.getexif()
-            orientation = exif.get(274, 1) if exif else 1
+            orientation = exif.get(_EXIF_TAG_ORIENTATION, 1) if exif else 1
             if orientation in (5, 6, 7, 8):
                 w, h = h, w
             return w, h
@@ -121,10 +144,10 @@ def create_image_thumbnail(src_path: Path, thumb_path: Path, max_size: int = 240
     img: Optional[Image.Image] = None
     rgb: Optional[Image.Image] = None
     try:
-        img = load_image(src_path, dpi=150, max_side=max_size)
+        img = load_image(src_path, dpi=_THUMB_LOAD_DPI, max_side=max_size)
         rgb = flatten_to_rgb(img)
         rgb.thumbnail((max_size, max_size), Image.Resampling.LANCZOS)
-        rgb.save(thumb_path, format="JPEG", quality=82, optimize=True)
+        rgb.save(thumb_path, format="JPEG", quality=_THUMB_JPEG_QUALITY, optimize=True)
         return True
     except Exception:
         return False
@@ -353,9 +376,9 @@ def append_image_page_to_pdf(
             else:
                 q = options.quality
                 if options.pdf_compress == "medium":
-                    q = min(q, 76)
+                    q = min(q, _PDF_EMBED_Q_CAP_MEDIUM)
                 elif options.pdf_compress == "strong":
-                    q = min(q, 60)
+                    q = min(q, _PDF_EMBED_Q_CAP_STRONG)
                 enc_img.save(buf, format="JPEG", quality=q, optimize=True, progressive=False)
             page.insert_image(target_rect, stream=buf.getvalue())
         finally:
@@ -374,8 +397,8 @@ def _extract_safe_metadata(raw_img: Image.Image) -> Tuple[Optional[bytes], Optio
         exif = raw_img.getexif()
         if exif:
             # Pixels are already rotated by exif_transpose(); keep Orientation=1 so viewers never double-rotate
-            if 274 in exif:
-                exif[274] = 1
+            if _EXIF_TAG_ORIENTATION in exif:
+                exif[_EXIF_TAG_ORIENTATION] = 1
             raw_exif = exif.tobytes()
             if raw_exif:
                 exif_bytes = raw_exif
@@ -411,6 +434,20 @@ def _has_alpha_channel(img: Image.Image) -> bool:
     return img.mode in ("RGBA", "LA", "PA", "RGBa") or (img.mode == "P" and "transparency" in img.info)
 
 
+def _attach_preserved_metadata(
+    kwargs: Dict[str, Any],
+    exif_bytes: Optional[bytes],
+    icc_bytes: Optional[bytes],
+    mode: str,
+) -> None:
+    """Add preserved EXIF/ICC profile to save kwargs; skip ICC incompatible with the output mode."""
+    if exif_bytes:
+        kwargs["exif"] = exif_bytes
+    safe_icc = _compatible_icc_profile(icc_bytes, mode)
+    if safe_icc:
+        kwargs["icc_profile"] = safe_icc
+
+
 def save_with_target_size(
     img: Image.Image,
     out_path: Path,
@@ -423,14 +460,14 @@ def save_with_target_size(
     Probes are encoded in memory so the final file is written exactly once; the
     quality floor of 35 keeps the result readable while the search stays O(log n).
     """
-    target_bytes = max(1024, int(target_kb) * 1024)
+    target_bytes = max(_TARGET_SIZE_MIN_BYTES, int(target_kb) * 1024)
     fmt_upper = "JPEG" if fmt in ("jpg", "jpeg") else "WEBP"
     kwargs = {k: v for k, v in save_kwargs.items() if k not in ("format", "quality", "subsampling")}
 
     def _probe(probe_img: Image.Image, quality: int) -> bytes:
         probe_kwargs = dict(kwargs)
         if fmt_upper == "JPEG" and probe_img.mode == "RGB":
-            probe_kwargs["subsampling"] = 0 if quality >= 90 else 2
+            probe_kwargs["subsampling"] = 0 if quality >= _JPEG_SUBSAMPLING_THRESHOLD else 2
         buf = io.BytesIO()
         try:
             probe_img.save(buf, format=fmt_upper, quality=quality, **probe_kwargs)
@@ -438,8 +475,8 @@ def save_with_target_size(
         finally:
             buf.close()
 
-    hi = max(35, min(95, int(save_kwargs.get("quality", 92))))
-    lo = 35
+    hi = max(_QUALITY_FLOOR, min(_QUALITY_SEARCH_CAP, int(save_kwargs.get("quality", _QUALITY_DEFAULT))))
+    lo = _QUALITY_FLOOR
     best: Optional[bytes] = None
     while lo <= hi:
         q = (lo + hi) // 2
@@ -454,24 +491,24 @@ def save_with_target_size(
         # proportionally until the encoded size fits, then fall back to q=35.
         work = img
         try:
-            for _ in range(4):
-                data = _probe(work, 75)
+            for _ in range(_MAX_DOWNSAMPLE_ROUNDS):
+                data = _probe(work, _FALLBACK_PROBE_QUALITY)
                 if len(data) <= target_bytes:
                     best = data
                     break
-                ratio = (target_bytes / max(1, len(data))) ** 0.5 * 0.97
+                ratio = (target_bytes / max(1, len(data))) ** 0.5 * _DOWNSAMPLE_RATIO_MARGIN
                 new_size = (
-                    max(16, int(work.width * ratio)),
-                    max(16, int(work.height * ratio)),
+                    max(_MIN_EDGE_PX, int(work.width * ratio)),
+                    max(_MIN_EDGE_PX, int(work.height * ratio)),
                 )
                 if new_size[0] >= work.width and new_size[1] >= work.height:
-                    new_size = (max(16, work.width - 1), max(16, work.height - 1))
+                    new_size = (max(_MIN_EDGE_PX, work.width - 1), max(_MIN_EDGE_PX, work.height - 1))
                 resized = work.resize(new_size, Image.Resampling.LANCZOS)
                 if work is not img:
                     work.close()
                 work = resized
             if best is None:
-                best = _probe(work, 35)
+                best = _probe(work, _QUALITY_FLOOR)
         finally:
             if work is not img:
                 work.close()
@@ -542,11 +579,7 @@ def convert_image_file(
             if options.quality >= 90 and out_img.mode == "RGB":
                 save_kwargs["subsampling"] = 0
             if not options.strip_metadata:
-                if exif_bytes:
-                    save_kwargs["exif"] = exif_bytes
-                safe_icc = _compatible_icc_profile(icc_bytes, out_img.mode)
-                if safe_icc:
-                    save_kwargs["icc_profile"] = safe_icc
+                _attach_preserved_metadata(save_kwargs, exif_bytes, icc_bytes, out_img.mode)
             if options.target_kb > 0:
                 save_with_target_size(out_img, out_path, "jpg", options.target_kb, save_kwargs)
             else:
@@ -572,11 +605,7 @@ def convert_image_file(
                 "dpi": dpi_tuple,
             }
             if not options.strip_metadata:
-                if exif_bytes:
-                    png_kwargs["exif"] = exif_bytes
-                safe_icc = _compatible_icc_profile(icc_bytes, out_img.mode)
-                if safe_icc:
-                    png_kwargs["icc_profile"] = safe_icc
+                _attach_preserved_metadata(png_kwargs, exif_bytes, icc_bytes, out_img.mode)
             out_img.save(out_path, **png_kwargs)
             return [out_path], "Pillow (PNG)"
 
@@ -597,11 +626,7 @@ def convert_image_file(
                 "lossless": (options.quality == 100),
             }
             if not options.strip_metadata:
-                if exif_bytes:
-                    webp_kwargs["exif"] = exif_bytes
-                safe_icc = _compatible_icc_profile(icc_bytes, out_img.mode)
-                if safe_icc:
-                    webp_kwargs["icc_profile"] = safe_icc
+                _attach_preserved_metadata(webp_kwargs, exif_bytes, icc_bytes, out_img.mode)
             if options.target_kb > 0:
                 webp_kwargs["lossless"] = False
                 save_with_target_size(out_img, out_path, "webp", options.target_kb, webp_kwargs)
@@ -625,11 +650,7 @@ def convert_image_file(
                 "dpi": dpi_tuple,
             }
             if not options.strip_metadata:
-                if exif_bytes:
-                    tiff_kwargs["exif"] = exif_bytes
-                safe_icc = _compatible_icc_profile(icc_bytes, out_img.mode)
-                if safe_icc:
-                    tiff_kwargs["icc_profile"] = safe_icc
+                _attach_preserved_metadata(tiff_kwargs, exif_bytes, icc_bytes, out_img.mode)
             out_img.save(out_path, **tiff_kwargs)
             return [out_path], "Pillow (TIFF)"
 
@@ -651,12 +672,12 @@ def convert_image_file(
             else:
                 out_img = img.convert("RGBA")
             # Downscale to max 256px BEFORE squaring to avoid allocating a huge temporary RGBA canvas
-            out_img.thumbnail((256, 256), Image.Resampling.LANCZOS)
-            side = max(16, max(out_img.width, out_img.height))
+            out_img.thumbnail((_ICO_MAX_SIDE, _ICO_MAX_SIDE), Image.Resampling.LANCZOS)
+            side = max(_ICO_MIN_SIDE, max(out_img.width, out_img.height))
             square = Image.new("RGBA", (side, side), (0, 0, 0, 0))
             try:
                 square.paste(out_img, ((side - out_img.width) // 2, (side - out_img.height) // 2))
-                sizes = [(s, s) for s in (16, 24, 32, 48, 64, 128, 256) if s <= side] or [(side, side)]
+                sizes = [(s, s) for s in _ICO_SIZES if s <= side] or [(side, side)]
                 square.save(out_path, format="ICO", sizes=sizes)
             finally:
                 square.close()
@@ -675,11 +696,7 @@ def convert_image_file(
                     _clear_image_info_metadata(out_img)
                 avif_kwargs: Dict[str, Any] = {"format": "AVIF", "quality": options.quality}
                 if not options.strip_metadata:
-                    if exif_bytes:
-                        avif_kwargs["exif"] = exif_bytes
-                    safe_icc = _compatible_icc_profile(icc_bytes, out_img.mode)
-                    if safe_icc:
-                        avif_kwargs["icc_profile"] = safe_icc
+                    _attach_preserved_metadata(avif_kwargs, exif_bytes, icc_bytes, out_img.mode)
                 out_img.save(out_path, **avif_kwargs)
                 return [out_path], "Pillow (AVIF)"
             raise ValueError("Кодирование в AVIF недоступно — используйте WebP или JPG.")
@@ -692,11 +709,7 @@ def convert_image_file(
                     _clear_image_info_metadata(out_img)
                 heif_kwargs: Dict[str, Any] = {"format": "HEIF", "quality": options.quality}
                 if not options.strip_metadata:
-                    if exif_bytes:
-                        heif_kwargs["exif"] = exif_bytes
-                    safe_icc = _compatible_icc_profile(icc_bytes, out_img.mode)
-                    if safe_icc:
-                        heif_kwargs["icc_profile"] = safe_icc
+                    _attach_preserved_metadata(heif_kwargs, exif_bytes, icc_bytes, out_img.mode)
                 out_img.save(out_path, **heif_kwargs)
                 return [out_path], "pillow-heif"
             raise ValueError("Кодирование в HEIC недоступно — установите pillow-heif.")

@@ -42,6 +42,15 @@ _LOG = get_logger("deepseek")
 DEEPSEEK_API_BASE = "https://api.deepseek.com"
 DEFAULT_DEEPSEEK_MODEL = "deepseek-flash"
 
+_JSON_MIME = "application/json"
+DEFAULT_API_TIMEOUT_SECONDS = 120.0
+_BALANCE_TIMEOUT_SECONDS = 12.0
+_OCR_PURPOSE_RICH = "rich_layout_recognition"
+_OCR_PURPOSE_TEXT = "text_recognition"
+_OCR_MAX_FILE_BYTES = 100 * 1024 * 1024
+_VISION_MAX_IMAGE_SIDE = 2048
+_MIN_CHAT_MAX_TOKENS = 256
+
 DEEPSEEK_MODELS: Dict[str, Dict[str, Any]] = {
     "deepseek-flash": {
         "id": "deepseek-flash",
@@ -328,11 +337,11 @@ def _require_api_key(api_key: Optional[str] = None) -> str:
     return key
 
 
-def _auth_headers(api_key: str, content_type: Optional[str] = "application/json") -> Dict[str, str]:
+def _auth_headers(api_key: str, content_type: Optional[str] = _JSON_MIME) -> Dict[str, str]:
     headers = {
         "Authorization": f"Bearer {api_key}",
         "User-Agent": f"{APP_NAME}/{APP_VERSION}",
-        "Accept": "application/json",
+        "Accept": _JSON_MIME,
     }
     if content_type:
         headers["Content-Type"] = content_type
@@ -342,7 +351,7 @@ def _auth_headers(api_key: str, content_type: Optional[str] = "application/json"
 # =============================================================================
 # Balance Endpoint (GET /user/balance)
 # =============================================================================
-def get_deepseek_balance(api_key: Optional[str] = None, timeout: float = 12.0) -> Dict[str, Any]:
+def get_deepseek_balance(api_key: Optional[str] = None, timeout: float = _BALANCE_TIMEOUT_SECONDS) -> Dict[str, Any]:
     """Query `GET https://api.deepseek.com/user/balance` and return parsed balance info."""
     key = _require_api_key(api_key)
     req = urllib.request.Request(
@@ -458,10 +467,10 @@ def _build_multipart_body(
 def run_deepseek_ocr(
     file_path: Path,
     *,
-    purpose: str = "rich_layout_recognition",
+    purpose: str = _OCR_PURPOSE_RICH,
     api_key: Optional[str] = None,
     cancel_event: Optional[threading.Event] = None,
-    timeout: float = 120.0,
+    timeout: float = DEFAULT_API_TIMEOUT_SECONDS,
 ) -> List[str]:
     """Recognize text & layout in a PDF, Office document, or image via `POST /v1/tools/ocr`."""
     if cancel_event is not None and cancel_event.is_set():
@@ -494,12 +503,12 @@ def run_deepseek_ocr(
         if ext not in _OCR_SUPPORTED_EXTS:
             raise ValueError(f"Формат .{ext} не поддерживается DeepSeek OCR API.")
         size = src.stat().st_size
-        if size > 100 * 1024 * 1024:
+        if size > _OCR_MAX_FILE_BYTES:
             raise ValueError("Файл превышает лимит 100 МБ для DeepSeek OCR API.")
         file_bytes = src.read_bytes()
         mime = mimetypes.guess_type(upload_name)[0] or "application/octet-stream"
 
-    valid_purpose = purpose if purpose in ("text_recognition", "rich_layout_recognition") else "rich_layout_recognition"
+    valid_purpose = purpose if purpose in (_OCR_PURPOSE_TEXT, _OCR_PURPOSE_RICH) else _OCR_PURPOSE_RICH
     body, ct = _build_multipart_body(
         fields={"purpose": valid_purpose},
         file_field="file",
@@ -542,7 +551,7 @@ def run_deepseek_ocr(
 # =============================================================================
 # Chat Completions with SSE Streaming & Vision (deepseek-flash / deepseek-v4-pro)
 # =============================================================================
-def _encode_image_for_vision(src_path: Path, max_side: int = 2048) -> str:
+def _encode_image_for_vision(src_path: Path, max_side: int = _VISION_MAX_IMAGE_SIDE) -> str:
     """Load, EXIF-orient, downscale if needed, and encode an image as a JPEG data URL for deepseek-flash."""
     raw = load_image(src_path, dpi=220, max_side=max_side)
     try:
@@ -577,7 +586,7 @@ def deepseek_chat_complete(
     api_key: Optional[str] = None,
     on_delta: Optional[Callable[[str], None]] = None,
     cancel_event: Optional[threading.Event] = None,
-    timeout: float = 120.0,
+    timeout: float = DEFAULT_API_TIMEOUT_SECONDS,
 ) -> Tuple[str, Dict[str, int]]:
     """Call `POST https://api.deepseek.com/chat/completions` with SSE streaming and cancel support."""
     if cancel_event is not None and cancel_event.is_set():
@@ -590,7 +599,7 @@ def deepseek_chat_complete(
         "messages": messages,
         "stream": True,
         "stream_options": {"include_usage": True},
-        "max_tokens": max(256, int(max_tokens)),
+        "max_tokens": max(_MIN_CHAT_MAX_TOKENS, int(max_tokens)),
         "thinking": {"type": "enabled" if thinking else "disabled"},
     }
     if thinking:
@@ -601,7 +610,7 @@ def deepseek_chat_complete(
     req = urllib.request.Request(
         f"{DEEPSEEK_API_BASE}/chat/completions",
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers=_auth_headers(key, content_type="application/json"),
+        headers=_auth_headers(key, content_type=_JSON_MIME),
         method="POST",
     )
 
@@ -912,7 +921,7 @@ def ocr_file_to_output(
     cancel_event: Optional[threading.Event] = None,
 ) -> Tuple[List[Path], str]:
     """Run DeepSeek Standalone OCR API on `src_path` and export clean `.docx` or `.txt`."""
-    purpose = "rich_layout_recognition" if rich_layout else "text_recognition"
+    purpose = _OCR_PURPOSE_RICH if rich_layout else _OCR_PURPOSE_TEXT
     pages = run_deepseek_ocr(src_path, purpose=purpose, api_key=api_key, cancel_event=cancel_event)
     joined = (
         "\n\n---\n\n".join(pages)
@@ -1091,7 +1100,7 @@ def run_deepseek_document_task(
                 _emit_prog(15 + int(70 * (idx - 1) / max(1, len(files))), f"Распознаём ({idx}/{len(files)}): {fpath.name}")
                 pages = run_deepseek_ocr(
                     fpath,
-                    purpose="rich_layout_recognition" if eff_rich else "text_recognition",
+                    purpose=_OCR_PURPOSE_RICH if eff_rich else _OCR_PURPOSE_TEXT,
                     api_key=key,
                     cancel_event=cancel_event,
                 )
@@ -1120,7 +1129,7 @@ def run_deepseek_document_task(
                 if ext in _VISION_IMAGE_EXTS:
                     has_images = True
                     _emit_prog(20, f"Подготавливаем изображение для Vision: {fpath.name}")
-                    data_url = _encode_image_for_vision(fpath, max_side=2048)
+                    data_url = _encode_image_for_vision(fpath, max_side=_VISION_MAX_IMAGE_SIDE)
                     content_parts.append(
                         {"type": "image_url", "image_url": {"url": data_url, "detail": "high"}}
                     )
@@ -1130,7 +1139,7 @@ def run_deepseek_document_task(
                         _emit_prog(25, f"Скан без текстового слоя — запускаем DeepSeek OCR: {fpath.name}")
                         ocr_pages = run_deepseek_ocr(
                             fpath,
-                            purpose="rich_layout_recognition" if eff_rich else "text_recognition",
+                            purpose=_OCR_PURPOSE_RICH if eff_rich else _OCR_PURPOSE_TEXT,
                             api_key=key,
                             cancel_event=cancel_event,
                         )
@@ -1140,7 +1149,7 @@ def run_deepseek_document_task(
 
             # Automatically switch to deepseek-flash when images are attached (v4-pro is text-only)
             if has_images and not DEEPSEEK_MODELS.get(eff_model, {}).get("vision", False):
-                model_used = "deepseek-flash"
+                model_used = DEFAULT_DEEPSEEK_MODEL
 
             user_text_parts: List[str] = []
             if clean_prompt:

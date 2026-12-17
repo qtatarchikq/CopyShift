@@ -8,7 +8,6 @@ import html as html_lib
 import io
 import os
 import queue
-import re
 import shutil
 import subprocess
 import tempfile
@@ -22,6 +21,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 import psutil
 
 from app.config import EXCEL_INPUTS, POWERPOINT_INPUTS, TEXT_INPUTS, WORD_INPUTS
+from app.converters._constants import XML_ILLEGAL_RE
 from app.converters.capabilities import detect_capabilities
 from app.converters.pdf_tools import _get_pymupdf, pdf_to_images, pdf_to_pdf
 from app.logging_setup import get_logger
@@ -31,11 +31,36 @@ _LOG = get_logger("documents")
 _OFFICE_COM_LOCK = threading.Lock()
 _OFFICE_COM_TIMEOUT_SEC = 60.0
 _NO_WINDOW_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
-_XML_ILLEGAL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+
+# Minimal output size (bytes) below which a produced PDF is treated as broken
+_MIN_CHROMIUM_PDF_BYTES = 200
+_MIN_PYMUPDF_PDF_BYTES = 100
+_PYMUPDF_STORY_MAX_PAGES = 300
+_PYMUPDF_STORY_MARGIN_PT = 36
+_HTML_CHROMIUM_TIMEOUT_SEC = 45
+_LO_TIMEOUT_SEC = 90
+_CSV_SNIFFER_SAMPLE_CHARS = 4096
+# COM host teardown and spawned-PID cleanup timings
+_COM_STOP_ACK_TIMEOUT_SEC = 4.0
+_COM_JOIN_TIMEOUT_SEC = 1.0
+_PID_EXIT_GRACE_SEC = 1.0
+_PID_EXIT_POLL_SLEEP_SEC = 0.08
+_KILL_WAIT_TIMEOUT_SEC = 3.0
+_HRESULT_MASK = 0xFFFFFFFF
+# MS Office COM SaveAs/ExportFormat IDs
+_WD_FORMAT_PDF = 17  # wdFormatPDF (ExportAsFixedFormat ExportFormat)
+_WD_FORMAT_DOCX = 16
+_WD_FORMAT_TXT = 7
+_WD_FORMAT_HTML = 10
+_XL_FORMAT_XLSX = 51
+_XL_FORMAT_CSV = 62
+_PP_FORMAT_PDF = 32  # ppSaveAsPDF
+_PP_ALERTS_NONE = 1
+_MSO_AUTOMATION_SECURITY_FORCE_DISABLE = 3
 
 
 def _clean_xml_str(text: str) -> str:
-    return _XML_ILLEGAL_RE.sub("", text)
+    return XML_ILLEGAL_RE.sub("", text)
 
 
 # Office COM failures worth one automatic host restart + retry:
@@ -49,13 +74,13 @@ def _hresult_of(exc: BaseException) -> Optional[int]:
     """Best-effort Windows HRESULT carried by a COM/OS exception, else None."""
     hresult = getattr(exc, "hresult", None)
     if isinstance(hresult, int):
-        return hresult & 0xFFFFFFFF
+        return hresult & _HRESULT_MASK
     winerror = getattr(exc, "winerror", None)
     if isinstance(winerror, int):
-        return winerror & 0xFFFFFFFF
+        return winerror & _HRESULT_MASK
     args = getattr(exc, "args", ())
     if args and isinstance(args[0], int) and not isinstance(args[0], bool):
-        return args[0] & 0xFFFFFFFF
+        return args[0] & _HRESULT_MASK
     return None
 
 
@@ -156,7 +181,7 @@ def _wrap_html(body: str, title: str = "Document") -> str:
     )
 
 
-def _html_to_pdf_chromium(html_content: str, out_pdf: Path, timeout_sec: int = 45) -> bool:
+def _html_to_pdf_chromium(html_content: str, out_pdf: Path, timeout_sec: int = _HTML_CHROMIUM_TIMEOUT_SEC) -> bool:
     caps = detect_capabilities()
     if not caps.chromium:
         return False
@@ -191,7 +216,7 @@ def _html_to_pdf_chromium(html_content: str, out_pdf: Path, timeout_sec: int = 4
                 check=False,
                 creationflags=_NO_WINDOW_FLAGS,
             )
-            return proc.returncode == 0 and out_pdf.is_file() and out_pdf.stat().st_size > 200
+            return proc.returncode == 0 and out_pdf.is_file() and out_pdf.stat().st_size > _MIN_CHROMIUM_PDF_BYTES
         except Exception:
             return False
 
@@ -204,10 +229,10 @@ def _html_to_pdf_pymupdf(html_content: str, out_pdf: Path) -> bool:
         story = pymupdf.Story(html=html_content)
         writer = pymupdf.DocumentWriter(str(out_pdf))
         mediabox = pymupdf.paper_rect("a4")
-        where = mediabox + (36, 36, -36, -36)
+        where = mediabox + (_PYMUPDF_STORY_MARGIN_PT, _PYMUPDF_STORY_MARGIN_PT, -_PYMUPDF_STORY_MARGIN_PT, -_PYMUPDF_STORY_MARGIN_PT)
         more = True
         pages = 0
-        while more and pages < 300:
+        while more and pages < _PYMUPDF_STORY_MAX_PAGES:
             dev = writer.begin_page(mediabox)
             more, _ = story.place(where)
             story.draw(dev)
@@ -215,7 +240,7 @@ def _html_to_pdf_pymupdf(html_content: str, out_pdf: Path) -> bool:
             pages += 1
         writer.close()
         writer = None
-        return out_pdf.is_file() and out_pdf.stat().st_size > 100
+        return out_pdf.is_file() and out_pdf.stat().st_size > _MIN_PYMUPDF_PDF_BYTES
     except Exception:
         return False
     finally:
@@ -234,7 +259,7 @@ def _render_html_to_pdf(html_content: str, out_pdf: Path) -> str:
     raise RuntimeError("Не удалось отрендерить HTML в PDF.")
 
 
-def _libreoffice_convert(src_path: Path, out_path: Path, target_ext: str, timeout_sec: int = 90) -> bool:
+def _libreoffice_convert(src_path: Path, out_path: Path, target_ext: str, timeout_sec: int = _LO_TIMEOUT_SEC) -> bool:
     caps = detect_capabilities()
     if not caps.libreoffice:
         return False
@@ -317,7 +342,7 @@ def _terminate_pid_safely(pid: Optional[int]) -> bool:
             return False
         proc.kill()
         try:
-            proc.wait(timeout=3.0)
+            proc.wait(timeout=_KILL_WAIT_TIMEOUT_SEC)
         except Exception:
             pass
         return True
@@ -369,10 +394,10 @@ class _OfficeComSessionHost:
             stop_q.put(("__STOP__", done_evt))
             if stop_t is not None and not stop_t.is_alive():
                 done_evt.set()
-            if not done_evt.wait(timeout=4.0):
+            if not done_evt.wait(timeout=_COM_STOP_ACK_TIMEOUT_SEC):
                 _LOG.debug("Office COM host did not acknowledge stop within 4s; continuing join")
         if stop_t is not None and stop_t.is_alive():
-            stop_t.join(timeout=1.0)
+            stop_t.join(timeout=_COM_JOIN_TIMEOUT_SEC)
 
     def run_task(
         self,
@@ -440,9 +465,9 @@ class _OfficeComSessionHost:
             stop_q.put(("__STOP__", done_evt))
             if stop_t is not None and not stop_t.is_alive():
                 done_evt.set()
-            done_evt.wait(timeout=4.0)
+            done_evt.wait(timeout=_COM_STOP_ACK_TIMEOUT_SEC)
         if stop_t is not None and stop_t.is_alive():
-            stop_t.join(timeout=1.0)
+            stop_t.join(timeout=_COM_JOIN_TIMEOUT_SEC)
 
     def _sta_loop(self, q: queue.Queue[Any]) -> None:
         import pythoncom
@@ -480,11 +505,11 @@ class _OfficeComSessionHost:
                 app_obj.AskToUpdateLinks = False
             elif kind == "powerpoint":
                 try:
-                    app_obj.DisplayAlerts = 1  # ppAlertsNone
+                    app_obj.DisplayAlerts = _PP_ALERTS_NONE
                 except Exception:
                     pass
             try:
-                app_obj.AutomationSecurity = 3  # msoAutomationSecurityForceDisable
+                app_obj.AutomationSecurity = _MSO_AUTOMATION_SECURITY_FORCE_DISABLE
             except Exception:
                 pass
 
@@ -534,9 +559,9 @@ class _OfficeComSessionHost:
                 gc.collect()
             # Ensure ONLY our own spawned hidden Office process does not linger as a zombie
             if is_owned and pid and psutil.pid_exists(pid):
-                deadline = time.monotonic() + 1.0
+                deadline = time.monotonic() + _PID_EXIT_GRACE_SEC
                 while time.monotonic() < deadline and psutil.pid_exists(pid):
-                    time.sleep(0.08)
+                    time.sleep(_PID_EXIT_POLL_SLEEP_SEC)
                 if psutil.pid_exists(pid):
                     _terminate_pid_safely(pid)
 
@@ -621,19 +646,18 @@ def _exec_word_doc(word_app: Any, src_path: Path, out_path: Path, target_ext: st
             Visible=False,
         )
         if target_ext == "pdf":
-            # 17 = wdFormatPDF
             doc.ExportAsFixedFormat(
                 OutputFileName=str(out_path.resolve()),
-                ExportFormat=17,
+                ExportFormat=_WD_FORMAT_PDF,
                 OpenAfterExport=False,
                 OptimizeFor=0,  # Print quality
             )
         elif target_ext == "docx":
-            doc.SaveAs2(str(out_path.resolve()), FileFormat=16)
+            doc.SaveAs2(str(out_path.resolve()), FileFormat=_WD_FORMAT_DOCX)
         elif target_ext == "txt":
-            doc.SaveAs2(str(out_path.resolve()), FileFormat=7)
+            doc.SaveAs2(str(out_path.resolve()), FileFormat=_WD_FORMAT_TXT)
         elif target_ext == "html":
-            doc.SaveAs2(str(out_path.resolve()), FileFormat=10)
+            doc.SaveAs2(str(out_path.resolve()), FileFormat=_WD_FORMAT_HTML)
         else:
             return False
         return out_path.is_file() and out_path.stat().st_size > 0
@@ -665,9 +689,9 @@ def _exec_excel_wb(excel_app: Any, src_path: Path, out_path: Path, target_ext: s
                         pass
             wb.ExportAsFixedFormat(0, str(out_path.resolve()))
         elif target_ext == "xlsx":
-            wb.SaveAs(str(out_path.resolve()), FileFormat=51)
+            wb.SaveAs(str(out_path.resolve()), FileFormat=_XL_FORMAT_XLSX)
         elif target_ext == "csv":
-            wb.SaveAs(str(out_path.resolve()), FileFormat=62)
+            wb.SaveAs(str(out_path.resolve()), FileFormat=_XL_FORMAT_CSV)
         else:
             return False
         return out_path.is_file() and out_path.stat().st_size > 0
@@ -688,7 +712,7 @@ def _exec_ppt_pres(ppt_app: Any, src_path: Path, out_path: Path) -> bool:
             Untitled=False,
             WithWindow=False,
         )
-        pres.SaveAs(str(out_path.resolve()), 32)  # 32 = ppSaveAsPDF
+        pres.SaveAs(str(out_path.resolve()), _PP_FORMAT_PDF)
         return out_path.is_file() and out_path.stat().st_size > 0
     finally:
         if pres is not None:
@@ -856,7 +880,7 @@ def _csv_read_rows(src_path: Path) -> List[List[str]]:
     text = _read_text_smart(src_path)
     if not text.strip():
         return []
-    sample = text[:4096]
+    sample = text[:_CSV_SNIFFER_SAMPLE_CHARS]
     try:
         dialect = csv.Sniffer().sniff(sample, delimiters=";,\t|")
     except Exception:
