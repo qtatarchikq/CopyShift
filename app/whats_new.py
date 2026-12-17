@@ -7,6 +7,12 @@ version lookup so a dialog is shown only when highlights for that version exist.
 from __future__ import annotations
 
 WHATS_NEW: dict[str, list[tuple[str, str]]] = {
+    "2.5.3": [
+        (
+            "Надёжность и качество",
+            "Внутренние проверки стали строже: тесты переведены на pytest, а контроль типов теперь обязателен при каждой сборке.",
+        ),
+    ],
     "2.5.2": [
         (
             "Внутренняя оптимизация и надёжность",

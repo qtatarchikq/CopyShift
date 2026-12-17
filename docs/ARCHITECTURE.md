@@ -96,15 +96,15 @@ URL-поля артефактов (`download_url`, `preview_url`, `zip_url`) —
 - Office: Word/Excel/PowerPoint через COM (`win32com`), выделенный STA-хост, `office_com_batch_session()`;
   fallback на LibreOffice; `capabilities.py` определяет доступность.
 - ONNX Runtime CPU, модели в `models/` (9 шт., реестр `ai_models.py`), скачивание с allowlist URL + checksum.
-- Тесты — нативные pytest-модули `tests/test_*.py` (мигрированы в v2.5.2: каждый легаси-сценарий
+- Тесты — нативные pytest-модули `tests/test_*.py` (мигрированы в v2.5.3: каждый легаси-сценарий
   стал отдельной test-функцией), требуют
   `QT_QPA_PLATFORM=offscreen`, `PYTHONPATH=.`, **`PYTHONUTF8=1`** (иначе cp1251-консоль падает на «×»).
   Для CI и локальных прогонов они теперь выполняются нативно как pytest-модули
-  (мост `tests/test_runner_bridge.py` удалён в v2.5.2); ruff-гейт задан в `pyproject.toml`,
+  (мост `tests/test_runner_bridge.py` удалён в v2.5.3); ruff-гейт задан в `pyproject.toml`,
   dev-зависимости — в `requirements-dev.txt`.
 - **Покрытие и типы:** `coverage` (секции `[tool.coverage]` в `pyproject.toml`). CI запускает
   `coverage run --parallel-mode -m pytest`, затем `coverage combine / report / xml`. Pyright —
-  гейт с v2.5.2: конфиг `pyrightconfig.json` (include `app/`, `desktop_app.py`, `scripts/`;
+  гейт с v2.5.3: конфиг `pyrightconfig.json` (include `app/`, `desktop_app.py`, `scripts/`;
   `basic`-режим, 0 ошибок), шаг CI падает при ошибках типов.
 
 ## 6. Карта рисков (горячие точки)
@@ -238,7 +238,7 @@ $env:COPYSHIFT_COVERAGE='1'; .\.venv\Scripts\python.exe -m pytest -q   # pytest 
 - **PNG-кодирование:** `optimize=False` также в `ai_bg`/`ai_scan`/`ai_upscale` (самое дорогое —
   `ai_upscale`).
 
-## 14. CI и покрытие (v2.5.2)
+## 14. CI и покрытие (v2.5.3)
 
 `ci.yml`: Python 3.14 (кэш pip) → `requirements-dev.txt` → `bump_version.py --check` + `compileall`
 → `fetch_models.py` → `ruff check` → `coverage run --parallel-mode -m pytest -q` (все наборы

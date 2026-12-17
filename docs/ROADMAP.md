@@ -1,6 +1,6 @@
 # Дорожная карта развития CopyShift
 
-> Статус кода: v2.5.2 (коммит `2fe2b65`). Документ описывает приоритеты развития кодовой базы
+> Статус кода: v2.5.3 (коммит `fe35474`). Документ описывает приоритеты развития кодовой базы
 > и продукта на ближайшие релизы. Обновляется вместе с `CHANGELOG.md` при каждом релизе.
 
 ---
@@ -57,12 +57,12 @@
 
 ### P2 — технический долг (высокий ROI)
 
-- [x] **Дробление монолита `app/services.py` (~1250 строк)** — выполнено (v2.5.2): пакет
+- [x] **Дробление монолита `app/services.py` (~1250 строк)** — выполнено (v2.5.3): пакет
       `app/services/` = `types.py`, `filesystem.py`, `queue.py`, `ai_ops.py`, `core.py`,
       фасад-`__init__.py` сохранил публичный API (тесты не менялись).
 - [x] **Единый виджет карточки результата**: кнопки «Открыть/Просмотр/Сохранить/Папка» — вынесены
       в `app/ui/result_actions.py` + `widgets.start_worker_thread` и подключены во всех страницах.
-- [x] **Переезд legacy-тестов на pytest** — выполнено (v2.5.2): `test_conversions.py` (40 тестов),
+- [x] **Переезд legacy-тестов на pytest** — выполнено (v2.5.3): `test_conversions.py` (40 тестов),
       `test_audit_regressions.py` (20), `test_ai_studio.py` (6) стали нативными pytest-модулями,
       `tests/test_runner_bridge.py` удалён, CI собирает покрытие единым `coverage run -m pytest`.
 - [ ] **pytest-qt для UI-регрессий**: клиппинг текста (ElidedLabel), навигация превью,
@@ -103,12 +103,12 @@
 
 | Место | Проблема | Действие | Объём |
 |---|---|---|---|
-| `app/services.py` | монолит 1250 строк | ✅ разделён на пакет `app/services/` (v2.5.2) | S–M |
+| `app/services.py` | монолит 1250 строк | ✅ разделён на пакет `app/services/` (v2.5.3) | S–M |
 | `app/ui/pages/*` | дублирование карточки результата и QThread-обвязки | ✅ общие `ResultActions` + `start_worker_thread` | S |
-| `tests/` | 3 скрипта + bridge, не pytest-идиома | ✅ переезд завершён, bridge удалён (v2.5.2) | M |
-| `app/ui/theme.py` | QSS ~17 КБ одним куском | ✅ вынесен в `theme_qss.py`, 18 частей, байт-в-байт (v2.5.2) | M |
+| `tests/` | 3 скрипта + bridge, не pytest-идиома | ✅ переезд завершён, bridge удалён (v2.5.3) | M |
+| `app/ui/theme.py` | QSS ~17 КБ одним куском | ✅ вынесен в `theme_qss.py`, 18 частей, байт-в-байт (v2.5.3) | M |
 | `app/converters/documents.py` | COM-хост хрупок (SEH/RPC) | watchdog + LibreOffice fallback + ретраи | M |
-| типы | pyright в CI информационно | ✅ включён как gate: `pyrightconfig.json`, 0 ошибок (v2.5.2) | M |
+| типы | pyright в CI информационно | ✅ включён как gate: `pyrightconfig.json`, 0 ошибок (v2.5.3) | M |
 | docs | только ARCHITECTURE.md | держать ROADMAP + чек-лист релиза актуальными | S |
 
 ---
