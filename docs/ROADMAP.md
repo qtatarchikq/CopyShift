@@ -62,9 +62,9 @@
       фасад-`__init__.py` сохранил публичный API (тесты не менялись).
 - [x] **Единый виджет карточки результата**: кнопки «Открыть/Просмотр/Сохранить/Папка» — вынесены
       в `app/ui/result_actions.py` + `widgets.start_worker_thread` и подключены во всех страницах.
-- [ ] **Переезд legacy-тестов на pytest**: сценарии `tests/test_conversions.py`,
-      `tests/test_audit_regressions.py`, `tests/test_ai_studio.py` → pytest-функции с фикстурами
-      (bridge и сюиты остаются до полного переезда).
+- [x] **Переезд legacy-тестов на pytest** — выполнено (v2.5.2): `test_conversions.py` (40 тестов),
+      `test_audit_regressions.py` (20), `test_ai_studio.py` (6) стали нативными pytest-модулями,
+      `tests/test_runner_bridge.py` удалён, CI собирает покрытие единым `coverage run -m pytest`.
 - [ ] **pytest-qt для UI-регрессий**: клиппинг текста (ElidedLabel), навигация превью,
       переключение тем — сейчас проверяется вручную/offscreen-пробами.
 

@@ -1,27 +1,27 @@
-"""Comprehensive unit, live ONNX inference, and PySide6 UI tests for CopyShift v2.1 AI Studio."""
+"""Native pytest module for CopyShift v2.1 AI Studio: model registry, live ONNX, batch services, UI.
+
+All six legacy scenarios keep their original checks (conditions, values, messages).
+Isolation: the autouse ``_isolated_user_settings`` fixture in ``tests/conftest.py``
+redirects the settings store, and this module uses ``tmp_path``/``monkeypatch`` for
+the output/history folders — real user folders are never touched and models are
+never downloaded. The module can still be launched directly (``python
+tests/test_ai_studio.py``): it re-enters pytest on itself, so
+``tests/test_runner_bridge.py`` keeps passing until the bridge is retired.
+"""
 from __future__ import annotations
 
 import os
-import sys
-import tempfile
 import threading
 import zipfile
 from pathlib import Path
 
 import numpy as np
 import pymupdf
+import pytest
 from PIL import Image, ImageDraw
-
-ROOT = Path(__file__).resolve().parent.parent
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-
-from _isolation import isolate_settings
 
 import app.config as app_config
 import app.history as app_history
-
-isolate_settings()
 from app.converters.ai_bg import (
     DEFAULT_BG_MODEL,
     composite_on_background,
@@ -243,66 +243,60 @@ def test_upscale_tiled_live_onnx() -> None:
     print("  [PASS] Live tiled ONNX upscaling (SPAN 2× + Real-ESRGAN 4× + cancel)")
 
 
-def test_core_batch_services_and_history() -> None:
-    with tempfile.TemporaryDirectory(prefix="copyshift_ai_test_") as tmp_s:
-        tmp = Path(tmp_s)
-        orig_out = app_config._CURRENT_OUTPUT_DIR
-        orig_hist = app_history._HISTORY_FILE
-        app_config._CURRENT_OUTPUT_DIR = tmp / "out"
-        app_history._HISTORY_FILE = tmp / "history.json"
-        core = CopyShiftCore()
+def test_core_batch_services_and_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(app_config, "_CURRENT_OUTPUT_DIR", tmp_path / "out")
+    monkeypatch.setattr(app_history, "_HISTORY_FILE", tmp_path / "history.json")
+    core = CopyShiftCore()
+    try:
+        p1 = tmp_path / "item_1.jpg"
+        p2 = tmp_path / "item_2.jpg"
+        _make_product_photo((240, 240)).save(p1, format="JPEG", quality=92)
+        _make_product_photo((240, 240)).save(p2, format="JPEG", quality=92)
+
+        # Batch BG removal -> 2 PNGs + ZIP + History
+        bg_res = core.run_ai_bg_batch(
+            [p1, p2],
+            AiBgBatchOptions(model_id="u2netp", bg_mode="transparent", output_format="png", auto_trim=True),
+        )
+        assert len(bg_res.outputs) == 2
+        assert bg_res.zip_path is not None and bg_res.zip_path.is_file()
+        with zipfile.ZipFile(bg_res.zip_path, "r") as zf:
+            assert len(zf.namelist()) == 2
+        assert bg_res.history_entry is not None
+
+        # Batch Scan cleanup merged into single multi-page A4 PDF
+        s1 = tmp_path / "doc_1.jpg"
+        s2 = tmp_path / "doc_2.jpg"
+        _make_phone_document_photo().save(s1, format="JPEG", quality=92)
+        _make_phone_document_photo().save(s2, format="JPEG", quality=92)
+        scan_res = core.run_ai_scan_batch(
+            [s1, s2],
+            AiScanOptions(model_id="docaligner_fast", clean_mode="color_clean", output_format="pdf", merge_pdf=True),
+        )
+        assert len(scan_res.outputs) == 1
+        pdf_file = scan_res.output_dir / scan_res.primary.rel_path
+        assert pdf_file.is_file()
+        doc = pymupdf.open(str(pdf_file))
         try:
-            p1 = tmp / "item_1.jpg"
-            p2 = tmp / "item_2.jpg"
-            _make_product_photo((240, 240)).save(p1, format="JPEG", quality=92)
-            _make_product_photo((240, 240)).save(p2, format="JPEG", quality=92)
-
-            # Batch BG removal -> 2 PNGs + ZIP + History
-            bg_res = core.run_ai_bg_batch(
-                [p1, p2],
-                AiBgBatchOptions(model_id="u2netp", bg_mode="transparent", output_format="png", auto_trim=True),
-            )
-            assert len(bg_res.outputs) == 2
-            assert bg_res.zip_path is not None and bg_res.zip_path.is_file()
-            with zipfile.ZipFile(bg_res.zip_path, "r") as zf:
-                assert len(zf.namelist()) == 2
-            assert bg_res.history_entry is not None
-
-            # Batch Scan cleanup merged into single multi-page A4 PDF
-            s1 = tmp / "doc_1.jpg"
-            s2 = tmp / "doc_2.jpg"
-            _make_phone_document_photo().save(s1, format="JPEG", quality=92)
-            _make_phone_document_photo().save(s2, format="JPEG", quality=92)
-            scan_res = core.run_ai_scan_batch(
-                [s1, s2],
-                AiScanOptions(model_id="docaligner_fast", clean_mode="color_clean", output_format="pdf", merge_pdf=True),
-            )
-            assert len(scan_res.outputs) == 1
-            pdf_file = scan_res.output_dir / scan_res.primary.rel_path
-            assert pdf_file.is_file()
-            doc = pymupdf.open(str(pdf_file))
-            try:
-                assert len(doc) == 2, f"Expected 2-page merged A4 PDF, got {len(doc)}"
-            finally:
-                doc.close()
-
-            # Single Upscale 2x
-            up_res = core.run_ai_upscale_batch(
-                [p1],
-                AiUpscaleOptions(model_id="span_2x", output_format="jpg", sharpen_pct=10),
-            )
-            assert len(up_res.outputs) == 1
-            out_up = up_res.output_dir / up_res.primary.rel_path
-            assert out_up.is_file()
-            with Image.open(out_up) as im:
-                assert im.size == (480, 480)
-
-            hist = app_history.list_history()
-            assert len(hist) == 3, f"Expected 3 AI jobs in Shift History, got {len(hist)}"
+            assert len(doc) == 2, f"Expected 2-page merged A4 PDF, got {len(doc)}"
         finally:
-            core.shutdown()
-            app_config._CURRENT_OUTPUT_DIR = orig_out
-            app_history._HISTORY_FILE = orig_hist
+            doc.close()
+
+        # Single Upscale 2x
+        up_res = core.run_ai_upscale_batch(
+            [p1],
+            AiUpscaleOptions(model_id="span_2x", output_format="jpg", sharpen_pct=10),
+        )
+        assert len(up_res.outputs) == 1
+        out_up = up_res.output_dir / up_res.primary.rel_path
+        assert out_up.is_file()
+        with Image.open(out_up) as im:
+            assert im.size == (480, 480)
+
+        hist = app_history.list_history()
+        assert len(hist) == 3, f"Expected 3 AI jobs in Shift History, got {len(hist)}"
+    finally:
+        core.shutdown()
     print("  [PASS] CopyShiftCore AI batch services, multi-page A4 PDF, ZIP & History")
 
 
@@ -337,11 +331,11 @@ def test_native_ai_studio_ui() -> None:
 
 
 if __name__ == "__main__":
+    # Direct-launch compatibility for `tests/test_runner_bridge.py` (being retired
+    # by the integration step): re-enter pytest on this module so the run uses the
+    # same fixtures and isolation as the native pytest invocation.
     print("Running CopyShift v2.1 AI Studio verification suite...")
-    test_model_registry_and_preinstalled()
-    test_bg_removal_live_onnx()
-    test_scan_perspective_and_shadow_clean_live()
-    test_upscale_tiled_live_onnx()
-    test_core_batch_services_and_history()
-    test_native_ai_studio_ui()
-    print("ALL AI STUDIO TESTS PASSED!")
+    exit_code = pytest.main([str(Path(__file__).resolve()), "-q"])
+    if exit_code == 0:
+        print("ALL AI STUDIO TESTS PASSED!")
+    raise SystemExit(exit_code)

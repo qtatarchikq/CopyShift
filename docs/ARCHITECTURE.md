@@ -96,15 +96,15 @@ URL-поля артефактов (`download_url`, `preview_url`, `zip_url`) —
 - Office: Word/Excel/PowerPoint через COM (`win32com`), выделенный STA-хост, `office_com_batch_session()`;
   fallback на LibreOffice; `capabilities.py` определяет доступность.
 - ONNX Runtime CPU, модели в `models/` (9 шт., реестр `ai_models.py`), скачивание с allowlist URL + checksum.
-- Тесты — скрипты `python tests/test_*.py` (не pytest), требуют
+- Тесты — нативные pytest-модули `tests/test_*.py` (мигрированы в v2.5.2: каждый легаси-сценарий
+  стал отдельной test-функцией), требуют
   `QT_QPA_PLATFORM=offscreen`, `PYTHONPATH=.`, **`PYTHONUTF8=1`** (иначе cp1251-консоль падает на «×»).
-  Для CI и локальных прогонов они обёрнуты в pytest через `tests/test_runner_bridge.py`
-  (`pytest -m "not slow"` — только быстрый audit-набор); ruff-гейт задан в `pyproject.toml`,
+  Для CI и локальных прогонов они теперь выполняются нативно как pytest-модули
+  (мост `tests/test_runner_bridge.py` удалён в v2.5.2); ruff-гейт задан в `pyproject.toml`,
   dev-зависимости — в `requirements-dev.txt`.
-- **Покрытие и типы:** `coverage` (секции `[tool.coverage]` в `pyproject.toml`). Мост запускает
-  скриптовые наборы под `coverage run --parallel-mode`, если выставлено `COPYSHIFT_COVERAGE=1`;
-  в CI после `pytest` идут `coverage combine / report / xml`. Pyright — информационный шаг
-  (`continue-on-error: true`, `[tool.pyright]`), не является гейтом.
+- **Покрытие и типы:** `coverage` (секции `[tool.coverage]` в `pyproject.toml`). CI запускает
+  `coverage run --parallel-mode -m pytest`, затем `coverage combine / report / xml`. Pyright —
+  отдельный шаг CI (см. раздел 7).
 
 ## 6. Карта рисков (горячие точки)
 
@@ -237,14 +237,12 @@ $env:COPYSHIFT_COVERAGE='1'; .\.venv\Scripts\python.exe -m pytest -q   # pytest 
 - **PNG-кодирование:** `optimize=False` также в `ai_bg`/`ai_scan`/`ai_upscale` (самое дорогое —
   `ai_upscale`).
 
-## 14. CI и покрытие (v2.4.0)
+## 14. CI и покрытие (v2.5.2)
 
 `ci.yml`: Python 3.14 (кэш pip) → `requirements-dev.txt` → `bump_version.py --check` + `compileall`
-→ `fetch_models.py` → `ruff check` → `pytest -q` (скриптовые наборы мост запускает под
-`coverage run --parallel-mode`, т.к. `COPYSHIFT_COVERAGE=1`) + `desktop_app.py --smoke-test`
-→ `coverage combine/report/xml` → pyright (informational, `continue-on-error`).
-Внешний `coverage run -m pytest` не используется: вложенный coverage ломает subprocess-мост
-(`tests/test_runner_bridge.py:82`, child exit ≠ 0). Окружение CI: `PYTHONUTF8=1`, `PYTHONPATH=.`,
+→ `fetch_models.py` → `ruff check` → `coverage run --parallel-mode -m pytest -q` (все наборы
+нативные, субпроцессов-мостов больше нет) + `desktop_app.py --smoke-test`
+→ `coverage combine/report/xml` → pyright. Окружение CI: `PYTHONUTF8=1`, `PYTHONPATH=.`,
 `QT_QPA_PLATFORM=offscreen`, `PYTHONWARNINGS=default::DeprecationWarning:app`.
 
 ## 15. Рефакторинги 2.4.0 (без изменения поведения)

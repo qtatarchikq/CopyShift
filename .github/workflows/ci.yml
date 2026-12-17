@@ -15,7 +15,6 @@ jobs:
       PYTHONPATH: "."
       QT_QPA_PLATFORM: "offscreen"
       COPYSHIFT_DISABLE_AUTO_UPDATE: "1"
-      COPYSHIFT_COVERAGE: "1"
       PYTHONWARNINGS: "default::DeprecationWarning:app"
     steps:
       - name: Checkout repository
@@ -55,11 +54,9 @@ jobs:
       - name: Run full regression, AI studio & conversion test suites (with coverage)
         shell: pwsh
         run: |
-          # Unit tests run in-process; legacy suite scripts are spawned by the bridge
-          # under `coverage run --parallel-mode` (COPYSHIFT_COVERAGE=1 in job env).
-          # Wrapping pytest itself in coverage breaks the bridge subprocesses, so the
-          # outer run stays a plain pytest and coverage data is merged afterwards.
-          pytest -q
+          # All suites are pytest-native now: collect coverage in one wrapped run
+          # (no nested coverage subprocesses anymore).
+          coverage run --parallel-mode -m pytest -q
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python desktop_app.py --smoke-test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
